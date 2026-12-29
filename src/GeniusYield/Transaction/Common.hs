@@ -162,6 +162,8 @@ data GYBuildTxError
       !Natural
   | -- | Couldn't find a UTxO to use as collateral.
     GYBuildTxNoSuitableCollateral
+  | -- | The transaction runs a Plutus V4 script, or one of its inputs, reference inputs or outputs has one as reference script. The Conway format cannot represent that.
+    GYBuildTxPlutusV4NotSupported
   | GYBuildTxCborSimplificationError !CborSimplificationError
   | GYBuildTxCollapseExtraOutError !Api.TxBodyError
   deriving stock Show

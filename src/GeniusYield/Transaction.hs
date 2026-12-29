@@ -212,7 +212,8 @@ buildUnsignedTxBody env cstrat insOld outsOld refIns mmint wdrls certs lb ub sig
   f stepStrat pessimisticFee = do
     stepRes <- step stepStrat pessimisticFee
     pure $
-      stepRes >>= \(ins, collaterals, outs) ->
+      stepRes >>= \(ins, collaterals, outs) -> do
+        when (usesPlutusV4 ins) $ Left GYBuildTxPlutusV4NotSupported
         finalizeGYBalancedTx
           env
           GYBalancedTx
@@ -232,6 +233,27 @@ buildUnsignedTxBody env cstrat insOld outsOld refIns mmint wdrls certs lb ub sig
             , gybtxDonation = donation
             }
           (length outsOld)
+
+  -- cardano-api silently leaves a Plutus V4 reference script out of a Conway transaction, and the fee is then too low.
+  usesPlutusV4 :: [GYTxInDetailed v] -> Bool
+  usesPlutusV4 ins =
+    PlutusV4
+      `elem` ( [buildPlutusScriptVersion s | GYTxInWitnessScript s _ _ <- map (gyTxInWitness . gyTxInDet) ins]
+                <> [buildPlutusScriptVersion s | (GYBuildPlutusScript s, _) <- maybe [] snd mmint]
+                <> [ buildPlutusScriptVersion s
+                   | GYTxBuildWitnessPlutusScript s _ <-
+                      map gyTxWdrlWitness wdrls
+                        <> mapMaybe gyTxCertWitness' certsFinalised
+                        <> map fst (Map.elems vps)
+                        <> map snd pps
+                   ]
+                <> [ scriptVersion' s
+                   | Just (GYPlutusScript s) <-
+                      map gyTxInDetScriptRef ins
+                        <> map gyTxOutRefS outsOld
+                        <> map utxoRefScript (utxosToList refIns)
+                   ]
+             )
 
   retryIfRandomImprove GYRandomImproveMultiAsset n _ = buildTxLoop GYLargestFirstMultiAsset (if n == extraLovelaceStart then extraLovelaceStart else n `div` 2)
   retryIfRandomImprove _ _ err = pure $ Left err

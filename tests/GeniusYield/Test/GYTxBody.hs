@@ -10,6 +10,7 @@ import Cardano.Ledger.BaseTypes (Version, boundRational, natVersion)
 import Cardano.Ledger.Coin (compactCoinOrError)
 import Control.Lens ((&), (.~))
 import Data.ByteString qualified as BS
+import Data.ByteString.Short qualified as SBS
 import Data.Maybe (fromJust)
 import Data.Set qualified as Set (empty)
 import Data.Time.Clock.POSIX (posixSecondsToUTCTime)
@@ -31,7 +32,7 @@ import GeniusYield.Types.Address (
  )
 import GeniusYield.Types.BuildScript
 import GeniusYield.Types.PaymentKeyHash (GYPaymentKeyHash)
-import GeniusYield.Types.PlutusVersion (PlutusVersion (PlutusV2))
+import GeniusYield.Types.PlutusVersion (PlutusVersion (..))
 import GeniusYield.Types.PubKeyHash (AsPubKeyHash (fromPubKeyHash))
 import GeniusYield.Types.Redeemer (unitRedeemer)
 import GeniusYield.Types.Script
@@ -43,7 +44,7 @@ import GeniusYield.Types.Tx (GYTxId, txFromCBOR, txToCBOR)
 import GeniusYield.Types.TxBody (getTxBody, txBodyFee, unsignedTx)
 import GeniusYield.Types.TxIn (GYTxInWitness (GYTxInWitnessScript))
 import GeniusYield.Types.TxOut (
-  GYTxOut,
+  GYTxOut (..),
   mkGYTxOutNoDatum,
  )
 import GeniusYield.Types.TxOutRef (
@@ -75,6 +76,7 @@ import GeniusYield.Transaction (
  )
 import GeniusYield.Transaction.Common (
   GYBalancingError (..),
+  GYBuildTxError (..),
   GYTxExtraConfiguration (..),
   adjustTxOut,
   minimumUTxO,
@@ -93,6 +95,7 @@ gyTxBodyTests =
     [ testGroup "AdjustTx" adjustTxTests
     , testGroup "BalanceTxStep" balanceTxStepTests
     , testGroup "Transaction format" transactionFormatTests
+    , testGroup "Plutus V4" plutusV4Tests
     , testCase "Maximum required collateral" $
         -- 150% of the highest fee: 44 * 16384 + 155381 for the size, 807800 for the memory and 721000 for the steps.
         maximumRequiredCollateralLovelace feeProtocolParams 0 @?= 3_607_616
@@ -322,6 +325,49 @@ transactionFormatTests =
     let cbor = txToCBOR tx
     BS.head cbor @?= 0x84
     either (assertFailure . show) (@?= getTxBody tx) $ getTxBody <$> txFromCBOR cbor
+
+plutusV4Tests :: [TestTree]
+plutusV4Tests =
+  [ testCase "Hash and size" $ do
+      let bytes = SBS.toShort $ BS.pack [0x46, 0x01, 0x01, 0x00, 0x22, 0x00, 0x11]
+          v4 = scriptFromSerialisedScript @'PlutusV4 bytes
+          v3 = scriptFromSerialisedScript @'PlutusV3 bytes
+      -- Blake2b-224 of the language tag 4 and the bytes.
+      scriptHash v4 @?= "ad0a6b486c3b83b4ab845ff24b272b4fe8eb5df66b2a334d1a9dc816"
+      scriptSize (GYPlutusScript v4) @?= scriptSize (GYPlutusScript v3)
+  , testCase "Refused as minting policy" $
+      build [] (Just (valueSingleton (GYToken (mintingPolicyId alwaysSucceedsV4) "A") 1, [(GYBuildPlutusScript $ GYBuildPlutusScriptInlined alwaysSucceedsV4, unitRedeemer)])) mempty
+  , testCase "Refused in an output" $
+      build [(mockTxOutFromLovelace 5_000_000) {gyTxOutRefS = Just $ GYPlutusScript alwaysSucceedsV4}] Nothing mempty
+  , testCase "Refused in a reference input" $
+      build [] Nothing $
+        utxosFromList [collateralUtxo {utxoRefScript = Just $ GYPlutusScript alwaysSucceedsV4}]
+  ]
+ where
+  alwaysSucceedsV4 :: GYScript 'PlutusV4
+  alwaysSucceedsV4 = fromJust $ scriptFromCBOR "4e4d01000033222220051200120011"
+
+  build outs mint refIns = do
+    res <-
+      buildUnsignedTxBody
+        (mockBuildTxEnv @'PlutusV2 [valueFromLovelace 100_000_000]) {gyBTxEnvProtocolParams = feeProtocolParams}
+        GYRandomImproveMultiAsset
+        []
+        outs
+        refIns
+        mint
+        []
+        []
+        Nothing
+        Nothing
+        mempty
+        Nothing
+        mempty
+        []
+        0
+    case res of
+      Left GYBuildTxPlutusV4NotSupported -> pure ()
+      other -> assertFailure $ "Expected GYBuildTxPlutusV4NotSupported, but got " <> show other
 
 -------------------------------------------------------------------------------
 -- Mock Values

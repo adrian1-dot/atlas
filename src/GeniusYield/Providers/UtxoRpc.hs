@@ -1589,8 +1589,11 @@ convertScript script = do
         GYPlutusScript $
           scriptFromSerialisedScript @'PlutusV3 $
             SBS.toShort bytes
-    Script'PlutusV4 _ ->
-      Left "UTxO-RPC Plutus V4 reference script is not supported by Atlas"
+    Script'PlutusV4 bytes ->
+      pure $
+        GYPlutusScript $
+          scriptFromSerialisedScript @'PlutusV4 $
+            SBS.toShort bytes
     Script'Native nativeScript ->
       GYSimpleScript <$> convertNativeScript nativeScript
 

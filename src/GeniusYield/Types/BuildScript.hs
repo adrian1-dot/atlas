@@ -74,10 +74,12 @@ instance Ord (GYBuildPlutusScript v) where
 buildPlutusScriptVersion :: GYBuildPlutusScript v -> PlutusVersion
 buildPlutusScriptVersion (GYBuildPlutusScriptReference _ s) = case scriptVersion s of
   SingPlutusV3 -> PlutusV3
+  SingPlutusV4 -> PlutusV4
   SingPlutusV2 -> PlutusV2
   SingPlutusV1 -> PlutusV1
 buildPlutusScriptVersion (GYBuildPlutusScriptInlined v) = case validatorVersion v of
   SingPlutusV3 -> PlutusV3
+  SingPlutusV4 -> PlutusV4
   SingPlutusV2 -> PlutusV2
   SingPlutusV1 -> PlutusV1
 

@@ -87,6 +87,7 @@ txOutToApi (GYTxOut addr v md mrs) =
           SingPlutusV1 -> Api.ScriptInAnyLang (Api.PlutusScriptLanguage version) (Api.PlutusScript version (scriptToApi s))
           SingPlutusV2 -> Api.ScriptInAnyLang (Api.PlutusScriptLanguage version) (Api.PlutusScript version (scriptToApi s))
           SingPlutusV3 -> Api.ScriptInAnyLang (Api.PlutusScriptLanguage version) (Api.PlutusScript version (scriptToApi s))
+          SingPlutusV4 -> Api.ScriptInAnyLang (Api.PlutusScriptLanguage version) (Api.PlutusScript version (scriptToApi s))
 
   mkDatum :: Maybe (GYDatum, GYTxOutUseInlineDatum v) -> Api.TxOutDatum Api.CtxTx ApiEra
   mkDatum Nothing = Api.TxOutDatumNone

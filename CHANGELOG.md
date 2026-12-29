@@ -29,6 +29,8 @@
     * `BlockfrostProviderException`, `KupoProviderException` and `MaestroProviderException` are exported.
     * Maestro: looking up the UTxOs of an empty list of addresses or payment credentials returns none, instead of failing.
 * The era histories we parse may have eight eras, including Dijkstra.
+* Added `PlutusV4`. Its scripts can be read, hashed, written to files, used in blueprints and looked up as reference scripts, except with Maestro and Blockfrost, whose clients do not know them yet. Transactions are still built in the Conway format, which cannot carry them, so building one with such a script returns the new `GYBuildTxPlutusV4NotSupported`.
+* UTxO-RPC: one UTxO with a Plutus V4 reference script no longer fails the lookup for its whole address.
 
 ## 0.14.1
 

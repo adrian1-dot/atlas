@@ -146,9 +146,9 @@ scriptTests =
     , testCase "PlutusV3" $
         convertScript (mkScript $ PC.Script'PlutusV3 mockScriptBytes)
           @?= Right (GYPlutusScript $ scriptFromSerialisedScript @'PlutusV3 $ SBS.toShort mockScriptBytes)
-    , testCase "PlutusV4 unsupported" $
+    , testCase "PlutusV4" $
         convertScript (mkScript $ PC.Script'PlutusV4 mockScriptBytes)
-          @?= Left "UTxO-RPC Plutus V4 reference script is not supported by Atlas"
+          @?= Right (GYPlutusScript $ scriptFromSerialisedScript @'PlutusV4 $ SBS.toShort mockScriptBytes)
     , testCase "Native" $
         convertScript (mkScript $ PC.Script'Native mockPubkeyNativeScript)
           @?= (GYSimpleScript <$> convertNativeScript mockPubkeyNativeScript)
