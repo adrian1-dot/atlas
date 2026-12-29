@@ -11,10 +11,10 @@
 - [x] Fix the privnet sub-library and the tests; replace the `clb` values in `GYTxBody.hs`
 - [x] Port the deleted fee-tracking and reference-input tests to the private testnet
 - [x] Add a test: protocol version 12 parameters are accepted and output stays in Conway format
-- [ ] No compiler warnings: fix them all, then make every warning an error in this repo's builds and CI
-- [ ] Build and test with optimisation on (the check builds so far run without it)
+- [x] No compiler warnings: fix them all, then make every warning an error in this repo's builds and CI
+- [x] Build and test with optimisation on (the check builds so far run without it)
 - [x] Move `cabal` to 3.12.1 everywhere: 3.10.1 can't build `io-classes`
-- [ ] CI: turn the commented-out test steps back on, build with our GHC 9.6.5 and `cabal` 3.12.1, and make tests that need provider keys skip without them
+- [x] CI: turn the commented-out test steps back on, build with our GHC 9.6.5 and `cabal` 3.12.1, and make tests that need provider keys skip without them
 - [ ] CI: update its outdated secp256k1 (`ac83be3`) and blst (0.3.11) to node 12's 0.3.2 and 0.3.14. Can only be proven by a push
 
 ### 2. Provider cleanup
