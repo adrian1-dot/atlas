@@ -7,6 +7,7 @@ Maintainer  : support@geniusyield.co
 Stability   : develop
 -}
 module GeniusYield.Providers.Maestro (
+  MaestroProviderException (..),
   networkIdToMaestroEnv,
   maestroSubmitTx,
   maestroAwaitTxConfirmed,
@@ -21,6 +22,7 @@ module GeniusYield.Providers.Maestro (
   maestroUtxosAtAddressesWithDatums,
   maestroUtxosAtPaymentCredentialsWithDatums,
   maestroStakeAddressInfo,
+  maestroGovState,
   maestroDRepState,
   maestroDRepsState,
   maestroConstitution,
@@ -313,6 +315,8 @@ maestroUtxosAtAddressWithDatums env addr mAssetClass = do
 
 -- | Query UTxOs present at multiple addresses.
 maestroUtxosAtAddresses :: Maestro.MaestroEnv 'Maestro.V1 -> [GYAddress] -> IO GYUTxOs
+-- Maestro rejects a query without addresses.
+maestroUtxosAtAddresses _ [] = pure mempty
 maestroUtxosAtAddresses env addrs = do
   let addrsInText = map addressToText addrs
   -- Here one would not get `MaestroNotFound` error.
@@ -680,6 +684,9 @@ maestroStakeAddressInfo env saddr = do
 -------------------------------------------------------------------------------
 -- Governance
 -------------------------------------------------------------------------------
+
+maestroGovState :: Maestro.MaestroEnv 'Maestro.V1 -> IO (Maybe GYGovState)
+maestroGovState _env = throwIO $ GYProviderUnsupportedOperation "Maestro" "fetching the governance state"
 
 maestroDRepState :: Maestro.MaestroEnv 'Maestro.V1 -> GYCredential 'GYKeyRoleDRep -> IO (Maybe GYDRepState)
 maestroDRepState _p _c = throwIO $ GYProviderUnsupportedOperation "Maestro" "fetching the DRep state"

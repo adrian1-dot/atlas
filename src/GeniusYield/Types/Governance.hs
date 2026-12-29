@@ -9,12 +9,16 @@ module GeniusYield.Types.Governance (
   GYVote (..),
   voteFromLedger,
   voteToLedger,
+  voteFromPlutus,
+  voteToPlutus,
   GYVoter (..),
   voterFromLedger,
   voterToLedger,
   GYGovActionId (..),
   govActionIdFromLedger,
   govActionIdToLedger,
+  govActionIdFromPlutus,
+  govActionIdToPlutus,
   GYVotingProcedure (..),
   votingProcedureFromLedger,
   votingProcedureToLedger,
@@ -38,14 +42,24 @@ module GeniusYield.Types.Governance (
   GYGovActionState (..),
   govActionStateToLedger,
   govActionStateFromLedger,
+  GYGovState (..),
+  govStateFromLedger,
+  GYProposals (..),
+  proposalsFromLedger,
 ) where
 
 import Cardano.Api.Ledger (maybeToStrictMaybe, strictMaybeToMaybe)
 import Cardano.Api.Ledger qualified as Ledger
 import Cardano.Api qualified as Api
 import Cardano.Ledger.Conway qualified as Conway
+import Cardano.Ledger.Conway.Governance qualified as Conway
+import Cardano.Ledger.State qualified as Ledger (FuturePParams)
+import Control.Lens ((^.))
+import Data.Aeson (FromJSON (..), ToJSON (..), object, withObject, withText, (.:), (.=))
+import Data.Bits (toIntegralSized)
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
+import Data.Text qualified as Text
 import Data.Word (Word16)
 import GeniusYield.Imports (Map, Natural, Set, (&))
 import GeniusYield.Types.Address (GYStakeAddress, stakeAddressFromLedger, stakeAddressToLedger)
@@ -55,13 +69,38 @@ import GeniusYield.Types.Credential (GYCredential, credentialFromLedger, credent
 import GeniusYield.Types.Epoch (GYEpochNo, epochNoFromLedger, epochNoToLedger)
 import GeniusYield.Types.KeyHash
 import GeniusYield.Types.KeyRole (GYKeyRole (..))
+import GeniusYield.Types.Ledger (PlutusToCardanoError (..))
 import GeniusYield.Types.Reexpose (ProtVer, UnitInterval)
 import GeniusYield.Types.Script (GYScriptHash, scriptHashFromLedger, scriptHashToLedger)
 import GeniusYield.Types.Tx (GYTxId, txIdFromApi, txIdToApi)
+import PlutusLedgerApi.V3 qualified as PlutusV3
+import PlutusTx.Builtins qualified as PlutusTx
 
 -- | Vote on a governance proposal.
 data GYVote = Yes | No | Abstain
   deriving (Eq, Show, Ord, Enum, Bounded)
+
+instance FromJSON GYVote where
+  parseJSON = withText "GYVote" $ \case
+    "yes" -> pure Yes
+    "no" -> pure No
+    "abstain" -> pure Abstain
+    other -> fail $ "unknown vote: " <> Text.unpack other
+
+instance ToJSON GYVote where
+  toJSON Yes = "yes"
+  toJSON No = "no"
+  toJSON Abstain = "abstain"
+
+voteToPlutus :: GYVote -> PlutusV3.Vote
+voteToPlutus Yes = PlutusV3.VoteYes
+voteToPlutus No = PlutusV3.VoteNo
+voteToPlutus Abstain = PlutusV3.Abstain
+
+voteFromPlutus :: PlutusV3.Vote -> GYVote
+voteFromPlutus PlutusV3.VoteYes = Yes
+voteFromPlutus PlutusV3.VoteNo = No
+voteFromPlutus PlutusV3.Abstain = Abstain
 
 voteToLedger :: GYVote -> Ledger.Vote
 voteToLedger Yes = Ledger.VoteYes
@@ -93,6 +132,22 @@ voterFromLedger (Ledger.StakePoolVoter k) = StakePoolVoter (keyHashFromLedger k)
 data GYGovActionId = GYGovActionId
   {gaidTxId :: !GYTxId, gaidIx :: !Word16}
   deriving (Eq, Show, Ord)
+
+instance FromJSON GYGovActionId where
+  parseJSON = withObject "GYGovActionId" $ \v -> GYGovActionId <$> v .: "txId" <*> v .: "ix"
+
+instance ToJSON GYGovActionId where
+  toJSON GYGovActionId {gaidTxId, gaidIx} = object ["txId" .= gaidTxId, "ix" .= gaidIx]
+
+govActionIdFromPlutus :: PlutusV3.GovernanceActionId -> Either PlutusToCardanoError GYGovActionId
+govActionIdFromPlutus (PlutusV3.GovernanceActionId (PlutusV3.TxId tid) ix) = GYGovActionId <$> etid <*> eix
+ where
+  err = Left . UnknownPlutusToCardanoError . ("govActionIdFromPlutus: " <>)
+  etid = either (\e -> err $ "invalid transaction ID, error: " <> Text.pack (show e)) (Right . txIdFromApi) $ Api.deserialiseFromRawBytes Api.AsTxId $ PlutusTx.fromBuiltin tid
+  eix = maybe (err $ "index out of bounds: " <> Text.pack (show ix)) Right $ toIntegralSized ix
+
+govActionIdToPlutus :: GYGovActionId -> PlutusV3.GovernanceActionId
+govActionIdToPlutus (GYGovActionId tid ix) = PlutusV3.GovernanceActionId (PlutusV3.TxId $ PlutusTx.toBuiltin $ Api.serialiseToRawBytes $ txIdToApi tid) (toInteger ix)
 
 govActionIdToLedger :: GYGovActionId -> Ledger.GovActionId
 govActionIdToLedger (GYGovActionId txId ix) = Ledger.GovActionId (txIdToApi txId & Api.toShelleyTxId) (Ledger.GovActionIx ix)
@@ -286,4 +341,40 @@ govActionStateFromLedger Ledger.GovActionState {..} =
     , gasProposalProcedure = propProcFromLedger gasProposalProcedure
     , gasProposedIn = epochNoFromLedger gasProposedIn
     , gasExpiresAfter = epochNoFromLedger gasExpiresAfter
+    }
+
+-- | The full governance state.
+data GYGovState = GYGovState
+  { cgsProposals :: !GYProposals
+  , cgsCommittee :: !(Maybe (Ledger.Committee Conway.ConwayEra))
+  , cgsConstitution :: !(Ledger.Constitution Conway.ConwayEra)
+  , cgsCurPParams :: !(Ledger.PParams Conway.ConwayEra)
+  , cgsPrevPParams :: !(Ledger.PParams Conway.ConwayEra)
+  , cgsFuturePParams :: !(Ledger.FuturePParams Conway.ConwayEra)
+  , cgsDRepPulsingState :: !(Conway.DRepPulsingState Conway.ConwayEra)
+  }
+  deriving stock (Eq, Show)
+
+govStateFromLedger :: Conway.ConwayGovState Conway.ConwayEra -> GYGovState
+govStateFromLedger Conway.ConwayGovState {..} =
+  GYGovState
+    { cgsProposals = proposalsFromLedger cgsProposals
+    , cgsCommittee = strictMaybeToMaybe cgsCommittee
+    , ..
+    }
+
+-- | The active proposals. Those with the same purpose build on one another, which the roots and the graph describe.
+data GYProposals = GYProposals
+  { pProps :: !(Map GYGovActionId GYGovActionState)
+  , pRoots :: !(Conway.GovRelation Conway.PRoot)
+  , pGraph :: !(Conway.GovRelation Conway.PGraph)
+  }
+  deriving stock (Eq, Show)
+
+proposalsFromLedger :: Conway.Proposals Conway.ConwayEra -> GYProposals
+proposalsFromLedger proposals =
+  GYProposals
+    { pProps = Map.mapKeys govActionIdFromLedger $ Map.map govActionStateFromLedger $ Conway.proposalsActionsMap proposals
+    , pRoots = proposals ^. Conway.pRootsL
+    , pGraph = proposals ^. Conway.pGraphL
     }

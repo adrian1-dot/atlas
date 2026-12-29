@@ -1,4 +1,5 @@
 module GeniusYield.Providers.Blockfrost (
+  BlockfrostProviderException (..),
   Blockfrost.Project,
   blockfrostProtocolParams,
   blockfrostStakePools,
@@ -10,6 +11,7 @@ module GeniusYield.Providers.Blockfrost (
   blockfrostSubmitTx,
   blockfrostAwaitTxConfirmed,
   blockfrostStakeAddressInfo,
+  blockfrostGovState,
   blockfrostDRepState,
   blockfrostDRepsState,
   blockfrostConstitution,
@@ -619,6 +621,9 @@ blockfrostStakeAddressInfo p saddr = do
 -------------------------------------------------------------------------------
 -- Governance
 -------------------------------------------------------------------------------
+
+blockfrostGovState :: Blockfrost.Project -> IO (Maybe GYGovState)
+blockfrostGovState _env = throwIO $ GYProviderUnsupportedOperation "Blockfrost" "fetching the governance state"
 
 blockfrostDRepState :: Blockfrost.Project -> GYCredential 'GYKeyRoleDRep -> IO (Maybe GYDRepState)
 blockfrostDRepState _p _c = throwIO $ GYProviderUnsupportedOperation "Blockfrost" "fetching the DRep state"

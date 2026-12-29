@@ -423,6 +423,7 @@ withCfgProviders
             , gySubmitTx = submitTx
             , gyAwaitTxConfirmed = KupoApi.kupoAwaitTxConfirmed kEnv
             , gyGetStakeAddressInfo = nodeStakeAddressInfo info
+            , gyGetGovState = Node.nodeGetGovState info
             , gyGetDRepState = nodeGetDRepState info
             , gyGetDRepsState = nodeGetDRepsState info
             , gyGetStakePools = Node.nodeStakePools info
@@ -461,6 +462,7 @@ withCfgProviders
             , gySubmitTx = submitTx
             , gyAwaitTxConfirmed = KupoApi.kupoAwaitTxConfirmed kEnv
             , gyGetStakeAddressInfo = OgmiosApi.ogmiosStakeAddressInfo oEnv
+            , gyGetGovState = OgmiosApi.ogmiosGovState oEnv
             , gyGetDRepState = OgmiosApi.ogmiosGetDRepState oEnv
             , gyGetDRepsState = OgmiosApi.ogmiosGetDRepsState oEnv
             , gyGetStakePools = OgmiosApi.ogmiosStakePools oEnv
@@ -488,6 +490,7 @@ withCfgProviders
             , gySubmitTx = MaestroApi.maestroSubmitTx (Just True == turboSubmit) maestroApiEnv
             , gyAwaitTxConfirmed = MaestroApi.maestroAwaitTxConfirmed maestroApiEnv
             , gyGetStakeAddressInfo = MaestroApi.maestroStakeAddressInfo maestroApiEnv
+            , gyGetGovState = MaestroApi.maestroGovState maestroApiEnv
             , gyGetDRepState = MaestroApi.maestroDRepState maestroApiEnv
             , gyGetDRepsState = MaestroApi.maestroDRepsState maestroApiEnv
             , gyGetStakePools = MaestroApi.maestroStakePools maestroApiEnv
@@ -516,6 +519,7 @@ withCfgProviders
             , gySubmitTx = Blockfrost.blockfrostSubmitTx proj
             , gyAwaitTxConfirmed = Blockfrost.blockfrostAwaitTxConfirmed proj
             , gyGetStakeAddressInfo = Blockfrost.blockfrostStakeAddressInfo proj
+            , gyGetGovState = Blockfrost.blockfrostGovState proj
             , gyGetDRepState = Blockfrost.blockfrostDRepState proj
             , gyGetDRepsState = Blockfrost.blockfrostDRepsState proj
             , gyGetStakePools = Blockfrost.blockfrostStakePools proj
@@ -576,6 +580,7 @@ withCfgProviders
               -- 'SyncService'/'QueryService'/'SubmitService'/'WatchService' --
               -- none of them return this state.
               , gyGetStakeAddressInfo = \_ -> throwIO $ GYProviderUnsupportedOperation "UTxO-RPC" "stake address info: no RPC exposes reward-account state"
+              , gyGetGovState = throwIO $ GYProviderUnsupportedOperation "UTxO-RPC" "governance state: no RPC exposes it"
               , gyGetDRepState = \_ -> throwIO $ GYProviderUnsupportedOperation "UTxO-RPC" "DRep state: no RPC exposes current DRep registry"
               , gyGetDRepsState = \_ -> throwIO $ GYProviderUnsupportedOperation "UTxO-RPC" "DRep states: no RPC exposes current DRep registry"
               , gyGetStakePools = throwIO $ GYProviderUnsupportedOperation "UTxO-RPC" "stake pools: no RPC exposes the pool registry"
@@ -616,6 +621,7 @@ logTiming providers@GYProviders {..} =
     , gyGetParameters = gyGetParameters'
     , gyQueryUTxO = gyQueryUTxO'
     , gyGetStakeAddressInfo = gyGetStakeAddressInfo'
+    , gyGetGovState = gyGetGovState'
     , gyGetDRepState = gyGetDRepState'
     , gyGetDRepsState = gyGetDRepsState'
     , gyLog' = gyLog'
@@ -689,6 +695,9 @@ logTiming providers@GYProviders {..} =
 
   gyGetStakeAddressInfo' :: GYStakeAddress -> IO (Maybe GYStakeAddressInfo)
   gyGetStakeAddressInfo' = wrap "gyGetStakeAddressInfo" . gyGetStakeAddressInfo
+
+  gyGetGovState' :: IO (Maybe GYGovState)
+  gyGetGovState' = wrap "gyGetGovState" gyGetGovState
 
   gyGetDRepState' :: GYCredential 'GYKeyRoleDRep -> IO (Maybe GYDRepState)
   gyGetDRepState' = wrap "gyGetDRepState" . gyGetDRepState

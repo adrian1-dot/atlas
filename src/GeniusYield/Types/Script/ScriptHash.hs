@@ -12,6 +12,7 @@ module GeniusYield.Types.Script.ScriptHash (
   scriptHashToLedger,
   scriptHashFromLedger,
   apiHashToPlutus,
+  scriptHashFromPlutus,
   scriptHashToPlutus,
   GYValidatorHash,
   validatorHashToPlutus,
@@ -86,6 +87,19 @@ apiHashToPlutus h = PlutusV1.ScriptHash $ PlutusTx.toBuiltin $ Api.serialiseToRa
 
 scriptHashToPlutus :: GYScriptHash -> PlutusV1.ScriptHash
 scriptHashToPlutus = scriptHashToApi >>> apiHashToPlutus
+
+{- |
+
+>>> scriptHashFromPlutus "cabdd19b58d4299fde05b53c2c0baf978bf9ade734b490fc0cc8b7d0"
+Right (GYScriptHash "cabdd19b58d4299fde05b53c2c0baf978bf9ade734b490fc0cc8b7d0")
+-}
+scriptHashFromPlutus :: PlutusV1.ScriptHash -> Either PlutusToCardanoError GYScriptHash
+scriptHashFromPlutus sh@(PlutusV1.ScriptHash ibs) =
+  bimap
+    (\e -> DeserialiseRawBytesError $ Text.pack $ "scriptHashFromPlutus: " <> show sh <> ", error: " <> show e)
+    scriptHashFromApi
+    $ Api.deserialiseFromRawBytes Api.AsScriptHash
+    $ PlutusTx.fromBuiltin ibs
 
 {-# DEPRECATED GYValidatorHash "Use GYScriptHash." #-}
 type GYValidatorHash = GYScriptHash

@@ -7,6 +7,7 @@ Maintainer  : support@geniusyield.co
 Stability   : develop
 -}
 module GeniusYield.Providers.Kupo (
+  KupoProviderException (..),
   KupoApiEnv,
   newKupoApiEnv,
   kupoLookupDatum,
