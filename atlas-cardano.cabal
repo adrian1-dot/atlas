@@ -88,9 +88,6 @@ library
     GeniusYield.ReadJSON
     GeniusYield.Scripts.TestToken
     GeniusYield.Swagger.Utils
-    GeniusYield.Test.FakeCoin
-    GeniusYield.Test.FeeTracker
-    GeniusYield.Test.Utils
     GeniusYield.Transaction
     GeniusYield.Transaction.CBOR
     GeniusYield.Transaction.CoinSelection
@@ -200,10 +197,10 @@ library
     cborg,
     containers,
     data-default,
+    deepseq,
     deriving-aeson,
     either,
     extra,
-    file-embed,
     generic-lens,
     hashable,
     http-api-data,
@@ -220,7 +217,6 @@ library
     postgresql-simple,
     random,
     raven-haskell,
-    resourcet,
     safe-money,
     scientific,
     servant,
@@ -232,9 +228,6 @@ library
     io-classes:strict-mvar,
     string-conv,
     swagger2,
-    tasty,
-    tasty-hunit,
-    tasty-quickcheck,
     template-haskell,
     text,
     time,
@@ -263,7 +256,6 @@ library
     cardano-ledger-byron,
     cardano-ledger-conway,
     cardano-ledger-core,
-    cardano-ledger-core:{cardano-ledger-core, testlib},
     cardano-ledger-shelley,
     cardano-slotting,
     ouroboros-consensus:{ouroboros-consensus, cardano},
@@ -276,6 +268,30 @@ library
   -- needed for examples
   -- Version of @plutus-core@ is pinned in @cabal.project@ file.
   build-depends: plutus-core
+
+-- Helpers for tests, without the dependency on a node that the @privnet@ library has.
+library testlib
+  import: common
+  visibility: public
+  hs-source-dirs: src-testlib
+  exposed-modules:
+    GeniusYield.Test.FakeCoin
+    GeniusYield.Test.FeeTracker
+    GeniusYield.Test.KeyPair
+    GeniusYield.Test.Utils
+
+  build-depends:
+    MonadRandom,
+    aeson,
+    atlas-cardano,
+    base,
+    cardano-ledger-core:testlib,
+    containers,
+    file-embed,
+    mtl,
+    tasty,
+    tasty-quickcheck,
+    text,
 
 library privnet
   import: common
@@ -296,6 +312,7 @@ library privnet
   build-depends:
     aeson,
     atlas-cardano,
+    atlas-cardano:testlib,
     base,
     bytestring,
     cardano-api,
@@ -316,7 +333,6 @@ library privnet
     tasty,
     tasty-hunit,
     text,
-    transformers,
     vector,
 
 test-suite atlas-tests
@@ -350,7 +366,6 @@ test-suite atlas-tests
     MonadRandom,
     aeson,
     atlas-cardano,
-    atlas-onchain-common,
     base,
     base16-bytestring,
     bytestring,
@@ -360,14 +375,12 @@ test-suite atlas-tests
     containers,
     data-default,
     directory,
-    file-embed,
     filepath,
     grapesy,
     http-api-data,
     lens,
     maestro-sdk,
     ouroboros-consensus,
-    plutus-tx,
     tasty,
     tasty-hunit,
     tasty-quickcheck,
@@ -409,6 +422,7 @@ test-suite atlas-privnet-tests
   build-depends:
     atlas-cardano,
     atlas-cardano:privnet,
+    atlas-cardano:testlib,
     atlas-onchain-common,
     base,
     base16-bytestring,
@@ -440,6 +454,7 @@ test-suite atlas-unified-tests
   build-depends:
     atlas-cardano,
     atlas-cardano:privnet,
+    atlas-cardano:testlib,
     atlas-onchain-common,
     base,
     containers,

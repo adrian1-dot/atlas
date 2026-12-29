@@ -23,8 +23,6 @@ module GeniusYield.Types.Key (
   generateSigningKey,
   writeSigningKey,
   readSigningKey,
-  signingKeyToLedgerKeyPair,
-  signingKeyFromLedgerKeyPair,
 
   -- * Verification key
   GYVerificationKey,
@@ -84,8 +82,6 @@ module GeniusYield.Types.Key (
   paymentSigningKeyToApi,
   extendedPaymentSigningKeyToApi,
   paymentSigningKeyToLedger,
-  paymentSigningKeyToLedgerKeyPair,
-  paymentSigningKeyFromLedgerKeyPair,
   readPaymentSigningKey,
   readExtendedPaymentSigningKey,
   writePaymentSigningKey,
@@ -108,8 +104,6 @@ module GeniusYield.Types.Key (
   stakeSigningKeyToApi,
   extendedStakeSigningKeyToApi,
   stakeSigningKeyToLedger,
-  stakeSigningKeyToLedgerKeyPair,
-  stakeSigningKeyFromLedgerKeyPair,
   readStakeSigningKey,
   readExtendedStakeSigningKey,
   writeStakeSigningKey,
@@ -136,7 +130,6 @@ import Data.ByteString.Lazy qualified as LBS
 import Data.Csv qualified as Csv
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
-import Test.Cardano.Ledger.Core.KeyPair qualified as TLedger
 import Text.Printf qualified as Printf
 
 import Cardano.Crypto.DSIGN qualified as Crypto
@@ -325,16 +318,6 @@ readSigningKey fp = do
       SingGYKeyRoleStakePool -> [Api.FromSomeType (Api.proxyToAsType Proxy) id, Api.FromSomeType (Api.AsSigningKey Api.AsGenesisDelegateKey) Api.castSigningKey]
       SingGYKeyRoleHotCommittee -> [Api.FromSomeType (Api.proxyToAsType Proxy) id]
       SingGYKeyRoleColdCommittee -> [Api.FromSomeType (Api.proxyToAsType Proxy) id]
-
-signingKeyToLedgerKeyPair :: GYSigningKey kr -> TLedger.KeyPair (GYKeyRoleToLedger kr)
-signingKeyToLedgerKeyPair skey =
-  TLedger.KeyPair
-    { TLedger.vKey = verificationKeyToLedger $ getVerificationKey skey
-    , TLedger.sKey = signingKeyToLedger skey
-    }
-
-signingKeyFromLedgerKeyPair :: TLedger.KeyPair (GYKeyRoleToLedger kr) -> GYSigningKey kr
-signingKeyFromLedgerKeyPair = signingKeyFromLedger . TLedger.sKey
 
 newtype GYVerificationKey (kr :: GYKeyRole) = GYVerificationKey (Ledger.VKey (GYKeyRoleToLedger kr))
   deriving newtype Eq
@@ -712,12 +695,6 @@ extendedPaymentSigningKeyToApi = extendedSigningKeyToApi
 paymentSigningKeyToLedger :: GYPaymentSigningKey -> Crypto.SignKeyDSIGN Ledger.DSIGN
 paymentSigningKeyToLedger = signingKeyToLedger
 
-paymentSigningKeyToLedgerKeyPair :: GYPaymentSigningKey -> TLedger.KeyPair Ledger.Payment
-paymentSigningKeyToLedgerKeyPair = signingKeyToLedgerKeyPair
-
-paymentSigningKeyFromLedgerKeyPair :: TLedger.KeyPair Ledger.Payment -> GYPaymentSigningKey
-paymentSigningKeyFromLedgerKeyPair = signingKeyFromLedgerKeyPair
-
 -- | Reads a payment signing key from a file.
 readPaymentSigningKey :: FilePath -> IO GYPaymentSigningKey
 readPaymentSigningKey = readSigningKey
@@ -821,12 +798,6 @@ extendedStakeSigningKeyToApi = extendedSigningKeyToApi
 
 stakeSigningKeyToLedger :: GYStakeSigningKey -> Crypto.SignKeyDSIGN Ledger.DSIGN
 stakeSigningKeyToLedger = signingKeyToLedger
-
-stakeSigningKeyToLedgerKeyPair :: GYStakeSigningKey -> TLedger.KeyPair Ledger.Staking
-stakeSigningKeyToLedgerKeyPair = signingKeyToLedgerKeyPair
-
-stakeSigningKeyFromLedgerKeyPair :: TLedger.KeyPair Ledger.Staking -> GYStakeSigningKey
-stakeSigningKeyFromLedgerKeyPair = signingKeyFromLedgerKeyPair
 
 -- | Reads a stake signing key from a file.
 readStakeSigningKey :: FilePath -> IO GYStakeSigningKey
