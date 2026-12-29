@@ -9,6 +9,8 @@
 * Upgraded to the cardano-node 12 package set (`cardano-api` 12.0, `grapesy` 1.3), so protocol parameters with protocol version 12 are accepted. Transactions are still written in the Conway format.
 * `certificateToApi`, `certificateFromApiMaybe` and `GYInvalidCertificate` use `cardano-api`'s new `Certificate` type from `Cardano.Api.Experimental.Certificate`.
 * Collateral is no longer added to transactions that mint only with simple scripts: it was never needed, and `cardano-api` 12 rejects it.
+* The private testnet runs on `cardano-testnet` 12. `withPrivnet` takes a single `TestnetCreationOptions`, and it stops the nodes before it returns.
+* `GeniusYield.Providers.LiteChainIndex`, `GeniusYield.Providers.Node.AwaitTx` and `GeniusYield.Providers.Node.Query` are exposed, because the private-testnet helpers use them.
 * Private-testnet helpers moved to the public sub-library `atlas-cardano:privnet`, so the main library no longer depends on `cardano-testnet`.
 * Test helpers (`GeniusYield.Test.Utils`, `GeniusYield.Test.FakeCoin`, `GeniusYield.Test.FeeTracker`) moved to the public sub-library `atlas-cardano:testlib`, so the main library no longer depends on `tasty` or the ledger's test packages. `signingKeyToLedgerKeyPair` and `signingKeyFromLedgerKeyPair` are now in its `GeniusYield.Test.KeyPair`; their payment and stake variants are gone, because these work for every kind of key.
 * Removed the `clb` emulator and `GeniusYield.Test.Clb`.
@@ -17,6 +19,12 @@
 * Removed the provider for the hosted Blockfrost service, which is shutting down: `GYBlockfrost`, its `{ blockfrostKey }` config and `networkIdToProject`. Such a config is now rejected with a message that says what to use instead. `GYBlockfrostCustom` still works with any other service that has the Blockfrost API.
 * Providers no longer crash on unexpected answers or on operations that they do not support. They throw the new `GYProviderException` instead, which names the provider and the value or operation. Protocol parameters are checked when they are queried, not when they are first used.
 * UTxO-RPC: looking up UTxOs at an address or payment credential with ada as the asset now returns all of them, like the other providers do.
+* Brought in from upstream Atlas:
+    * The full governance state from a local node: `gyGetGovState`, `govState` and `GYGovState`. Every instance of `GYTxQueryMonad` has to define `govState`.
+    * `scriptHashFromPlutus`, `txOutRefToPlutusV3`, `voteToPlutus`, `voteFromPlutus`, `govActionIdToPlutus` and `govActionIdFromPlutus`, and JSON instances for `GYVote` and `GYGovActionId`.
+    * Support for the stake address information of Ogmios 6.14. Older versions of Ogmios no longer work for this query.
+    * `BlockfrostProviderException`, `KupoProviderException` and `MaestroProviderException` are exported.
+    * Maestro: looking up the UTxOs of an empty list of addresses returns none, instead of failing.
 * The era histories we parse may have eight eras, including Dijkstra.
 
 ## 0.14.1

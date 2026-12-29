@@ -8,12 +8,12 @@
 - [x] Move the private-testnet helpers to `atlas-cardano:privnet`; remove `clb`
 - [x] Build the dependencies
 - [x] Fix the library: `cardano-api` changes, grapesy keep-alive settings, OpenAPI conversion
-- [ ] Fix the privnet sub-library and the tests; replace the `clb` values in `GYTxBody.hs`
-- [ ] Port the deleted fee-tracking and reference-input tests to the private testnet
+- [x] Fix the privnet sub-library and the tests; replace the `clb` values in `GYTxBody.hs`
+- [x] Port the deleted fee-tracking and reference-input tests to the private testnet
 - [x] Add a test: protocol version 12 parameters are accepted and output stays in Conway format
 - [ ] No compiler warnings: fix them all, then make every warning an error in this repo's builds and CI
 - [ ] Build and test with optimisation on (the check builds so far run without it)
-- [ ] Move `cabal` to 3.12.1 everywhere: 3.10.1 can't build `io-classes`
+- [x] Move `cabal` to 3.12.1 everywhere: 3.10.1 can't build `io-classes`
 - [ ] CI: turn the commented-out test steps back on, build with our GHC 9.6.5 and `cabal` 3.12.1, and make tests that need provider keys skip without them
 - [ ] CI: update its outdated secp256k1 (`ac83be3`) and blst (0.3.11) to node 12's 0.3.2 and 0.3.14. Can only be proven by a push
 
@@ -24,7 +24,7 @@
 - [x] Replace the repeated 13-part provider block in `GYConfig.hs` with one shared record, only if it stays simple
 - [x] Move test code (`tasty`, `hedgehog`, ledger test packages) out of the main library
 - [x] Replace crashes with proper errors: Blockfrost, Maestro and Ogmios (about 30 calls each, not fixed upstream); in UTxO-RPC one live call, the asset lookup given ADA
-- [ ] Bring in upstream fixes after the bump: `scriptHashFromPlutus`, governance queries, Ogmios 6.14, exported exceptions
+- [x] Bring in upstream fixes after the bump: `scriptHashFromPlutus`, governance queries, Ogmios 6.14, exported exceptions
 - Sentry, the database types and the examples stay: this is a general-purpose package
 
 ### 2b. UTxO-RPC

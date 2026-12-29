@@ -80,8 +80,11 @@ library
     GeniusYield.Providers.Common
     GeniusYield.Providers.GCP
     GeniusYield.Providers.Kupo
+    GeniusYield.Providers.LiteChainIndex
     GeniusYield.Providers.Maestro
     GeniusYield.Providers.Node
+    GeniusYield.Providers.Node.AwaitTx
+    GeniusYield.Providers.Node.Query
     GeniusYield.Providers.Ogmios
     GeniusYield.Providers.Sentry
     GeniusYield.Providers.UtxoRpc
@@ -174,9 +177,6 @@ library
     GeniusYield.Types.Wallet
 
   other-modules:
-    GeniusYield.Providers.LiteChainIndex
-    GeniusYield.Providers.Node.AwaitTx
-    GeniusYield.Providers.Node.Query
     GeniusYield.TxBuilder.IO.Builder
     GeniusYield.TxBuilder.IO.Query
     GeniusYield.Utils
@@ -404,6 +404,11 @@ test-suite atlas-privnet-tests
 
   hs-source-dirs: tests-privnet
   main-is: atlas-privnet-tests.hs
+  -- The programs that the private testnet runs.
+  build-tool-depends:
+    cardano-cli:cardano-cli,
+    cardano-node:cardano-node,
+
   other-modules:
     GeniusYield.Test.Privnet.Blueprint
     GeniusYield.Test.Privnet.Committee
@@ -439,6 +444,11 @@ test-suite atlas-unified-tests
   import: common
   type: exitcode-stdio-1.0
   main-is: atlas-unified-tests.hs
+  -- The programs that the private testnet runs.
+  build-tool-depends:
+    cardano-cli:cardano-cli,
+    cardano-node:cardano-node,
+
   hs-source-dirs: tests-unified
   ghc-options:
     -threaded

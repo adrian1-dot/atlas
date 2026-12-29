@@ -34,6 +34,7 @@ import Control.Concurrent (
   threadDelay,
  )
 import Control.Concurrent.STM qualified as STM
+import GHC.Conc (ThreadStatus (..), threadStatus)
 import Control.Exception (finally)
 import Control.Monad (forever, replicateM)
 import Control.Monad.IO.Class (liftIO)
@@ -66,7 +67,7 @@ import System.FilePath ((</>))
 import Test.Cardano.Ledger.Core.Rational (unsafeBoundRational, (%!))
 import Test.Tasty (TestName, TestTree)
 import Test.Tasty.HUnit (testCaseSteps)
-import Testnet.Components.Configuration (refreshConfigurationHashes)
+
 import Testnet.Defaults (defaultConwayGenesis)
 import Testnet.Property.Util
 import Testnet.Start.Cardano (liftToIntegration)
@@ -267,7 +268,7 @@ withPrivnet testnetOpts setupUser = do
   let runtimeNetworkId = GYPrivnet runtimeNetworkInfo
 
   -- Kill the resource holding thread at the end of all this to stop the privnet.
-  (`finally` killThread runtimeThreadId) $ do
+  (`finally` stopPrivnet runtimeThreadId) $ do
     -- Read pre-existing users.
     -- NOTE: As of writing, cardano-testnet creates three (3) users.
     genesisUsers <- fmap V.fromList . liftIO . forM (zip [1 :: Int ..] runtimeWallets) $
@@ -382,12 +383,20 @@ withPrivnet testnetOpts setupUser = do
       let setup = Setup $ \targetSev putLog kont -> kont $ ctx {ctxLog = simpleLogging targetSev (putLog . Txt.unpack)}
       setupUser setup
  where
+  -- The thread stops the nodes when it is killed. Wait for that (at most 30 seconds), otherwise they keep running if the
+  -- program exits first.
+  stopPrivnet threadId = do
+    killThread threadId
+    let wait n = do
+          status <- threadStatus threadId
+          unless (n == 0 || status `elem` [ThreadFinished, ThreadDied]) $ threadDelay 100_000 >> wait (n - 1)
+    wait (300 :: Int)
+
   -- Same as `createAndRunTestnet`, except that we use our own conway genesis parameters.
   cardanoTestnet' testnetOptions conf@Conf {tempAbsPath = TmpAbsolutePath dir} ctxCommittee =
     liftToIntegration $ do
       createTestnetEnv testnetOptions conf
       liftIO . LBS.writeFile (dir </> "conway-genesis.json") . Aeson.encode $ conwayGenesis defaultConwayGenesis ctxCommittee
-      refreshConfigurationHashes $ dir </> "configuration.json"
       cardanoTestnet (creationNodes testnetOptions) def conf
 
 -------------------------------------------------------------------------------

@@ -13,7 +13,7 @@ import GeniusYield.Transaction.CoinSelection
 import GeniusYield.TxBuilder
 import GeniusYield.Types
 import Test.Tasty (TestTree, testGroup)
-import Test.Tasty.HUnit (testCaseSteps)
+import Test.Tasty.HUnit (assertBool, testCaseSteps)
 
 govTests :: Setup -> TestTree
 govTests setup =
@@ -43,6 +43,9 @@ exerciseGov ctx info = do
     gyLogInfo' "" $ "Balance lost: " <> show (valueMinus fundBalI fundBalF)
     pure tid
   info $ "Successfully exercised proposal procedure, with tx id: " <> show txId
+  mgovState <- ctxRunQuery ctx govState
+  assertBool "The governance state does not have the proposal" $
+    any (Map.member GYGovActionId {gaidTxId = txId, gaidIx = 0} . pProps . cgsProposals) mgovState
   (_, hotSKey) <- delegateHotKey ctx info newUser 1
   txIdVote <- ctxRun ctx newUser $ do
     fundAddr <- ownChangeAddress

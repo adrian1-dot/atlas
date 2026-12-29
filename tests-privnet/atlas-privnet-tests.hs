@@ -11,9 +11,13 @@ import GeniusYield.CardanoApi.EraHistory
 import GeniusYield.Imports
 import GeniusYield.Providers.Node (nodeCommitteeMembersState)
 import GeniusYield.Test.Privnet.Blueprint qualified
+import GeniusYield.Test.Privnet.Committee qualified
 import GeniusYield.Test.Privnet.Ctx
 import GeniusYield.Test.Privnet.DRep qualified
 import GeniusYield.Test.Privnet.Examples qualified
+import GeniusYield.Test.Privnet.FeeTracking qualified
+import GeniusYield.Test.Privnet.Gov qualified
+import GeniusYield.Test.Privnet.RefInput qualified
 import GeniusYield.Test.Privnet.Setup
 import GeniusYield.Test.Privnet.SimpleScripts qualified
 import GeniusYield.Test.Privnet.Stake qualified
@@ -70,6 +74,8 @@ main = do
         , GeniusYield.Test.Privnet.SimpleScripts.simpleScriptsTests setup
         , GeniusYield.Test.Privnet.DRep.drepTests setup
         , GeniusYield.Test.Privnet.StakePool.stakePoolTests setup
-        -- , GeniusYield.Test.Privnet.Committee.committeeTests setup
-        -- , GeniusYield.Test.Privnet.Gov.govTests setup
+        , GeniusYield.Test.Privnet.FeeTracking.feeTrackingTests setup
+        , GeniusYield.Test.Privnet.RefInput.refInputTests setup
+        , GeniusYield.Test.Privnet.Committee.committeeTests setup
+        , GeniusYield.Test.Privnet.Gov.govTests setup
         ]
