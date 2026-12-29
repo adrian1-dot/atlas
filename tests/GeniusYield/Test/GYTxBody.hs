@@ -6,7 +6,7 @@ module GeniusYield.Test.GYTxBody (
 import Cardano.Api qualified as Api
 import Cardano.Api.Ledger qualified as Ledger
 import Cardano.Ledger.Api qualified as Ledger
-import Cardano.Ledger.BaseTypes (Version, natVersion)
+import Cardano.Ledger.BaseTypes (Version, boundRational, natVersion)
 import Cardano.Ledger.Coin (compactCoinOrError)
 import Control.Lens ((&), (.~))
 import Data.ByteString qualified as BS
@@ -22,6 +22,7 @@ import Test.Tasty.HUnit (
   (@?=),
  )
 
+import GeniusYield.TxBuilder.Common (maximumRequiredCollateralLovelace)
 import GeniusYield.Types.Address (
   GYAddress,
   unsafeAddressFromText,
@@ -85,6 +86,9 @@ gyTxBodyTests =
     [ testGroup "AdjustTx" adjustTxTests
     , testGroup "BalanceTxStep" balanceTxStepTests
     , testGroup "Transaction format" transactionFormatTests
+    , testCase "Maximum required collateral" $
+        -- 150% of the highest fee: 44 * 16384 + 155381 for the size, 807800 for the memory and 721000 for the steps.
+        maximumRequiredCollateralLovelace feeProtocolParams 0 @?= 3_607_616
     ]
 
 adjustTxTests :: [TestTree]
@@ -226,11 +230,8 @@ transactionFormatTests =
   buildsConwayTx version = do
     let env = mockBuildTxEnv @'PlutusV2 [valueFromLovelace 100_000_000]
         params =
-          gyBTxEnvProtocolParams env
+          feeProtocolParams
             & Ledger.ppProtocolVersionL .~ Ledger.ProtVer version 0
-            & Ledger.ppMaxTxSizeL .~ 16_384
-            & Ledger.ppTxFeePerByteL .~ Ledger.CoinPerByte (compactCoinOrError (Ledger.Coin 44))
-            & Ledger.ppTxFeeFixedL .~ Ledger.Coin 155_381
     res <-
       buildUnsignedTxBody
         env {gyBTxEnvProtocolParams = params}
@@ -287,6 +288,17 @@ mockProtocolParams =
   Ledger.emptyPParams
     & Ledger.ppCoinsPerUTxOByteL .~ Ledger.CoinPerByte (compactCoinOrError (Ledger.Coin 4_310))
     & Ledger.ppMaxValSizeL .~ 5_000
+
+-- | 'mockProtocolParams' with fees and limits like those of mainnet.
+feeProtocolParams :: ApiProtocolParameters
+feeProtocolParams =
+  mockProtocolParams
+    & Ledger.ppMaxTxSizeL .~ 16_384
+    & Ledger.ppTxFeePerByteL .~ Ledger.CoinPerByte (compactCoinOrError (Ledger.Coin 44))
+    & Ledger.ppTxFeeFixedL .~ Ledger.Coin 155_381
+    & Ledger.ppPricesL .~ Ledger.Prices {prMem = fromJust $ boundRational 0.0577, prSteps = fromJust $ boundRational 0.0000721}
+    & Ledger.ppMaxTxExUnitsL .~ Ledger.ExUnits {exUnitsMem = 14_000_000, exUnitsSteps = 10_000_000_000}
+    & Ledger.ppCollateralPercentageL .~ 150
 
 collateralUtxo :: GYUTxO
 collateralUtxo =

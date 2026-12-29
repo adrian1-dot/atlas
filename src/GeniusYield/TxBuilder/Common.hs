@@ -415,9 +415,12 @@ collateralValue = valueFromLovelace collateralLovelace
 
 {-# INLINEABLE maximumRequiredCollateralLovelace #-}
 
--- | What is the maximum possible collateral requirement as per current protocol parameters?
+{- | What is the maximum possible collateral requirement as per current protocol parameters?
+
+The percentage is a 'Word16', which the fee does not fit in, so it has to be converted before calculating with it.
+-}
 maximumRequiredCollateralLovelace :: ApiProtocolParameters -> Int -> Integer
-maximumRequiredCollateralLovelace pp refScriptSize = ceiling $ fromIntegral (maximumFee pp refScriptSize) * ((pp ^. Ledger.ppCollateralPercentageL) % 100)
+maximumRequiredCollateralLovelace pp refScriptSize = ceiling $ (maximumFee pp refScriptSize * toInteger (pp ^. Ledger.ppCollateralPercentageL)) % 100
 
 {-# INLINEABLE maximumFee #-}
 
