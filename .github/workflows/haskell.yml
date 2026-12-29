@@ -67,22 +67,6 @@ jobs:
       uses: pre-commit/action@v3.0.0
       with:
         extra_args: --verbose --all-files
-    - name: Prepare config files
-      env:
-        MAESTRO_CONFIG: ${{secrets.MAESTRO_CONFIG}}
-        PREPROD_SUBMIT_TEST_WALLET_SKEY: ${{secrets.PREPROD_SUBMIT_TEST_WALLET_SKEY}}
-      run: |
-          # Tests that query live providers are skipped when any of these is missing.
-          write_secret () {
-            if [[ -n "$2" ]] ; then
-              printf '%s\n' "$2" > "$1"
-            else
-              echo "No secret for $1, skipping it."
-            fi
-          }
-          write_secret maestro-config.json "$MAESTRO_CONFIG"
-          write_secret preprod-submit-test-wallet.skey "$PREPROD_SUBMIT_TEST_WALLET_SKEY"
-
     - name: Setup haskell tooling
       id: haskell
       uses: haskell-actions/setup@v2
@@ -114,7 +98,7 @@ jobs:
       run: |
         git clone https://github.com/bitcoin-core/secp256k1
         cd secp256k1
-        git checkout v0.3.2
+        git checkout acf5c55ae6a94e5ca847e07def40427547876101 # v0.3.2
         ./autogen.sh
         ./configure --prefix=/usr --enable-module-schnorrsig --enable-experimental
         make
@@ -123,8 +107,9 @@ jobs:
     - name: Install BLST
       run: |
         : ${BLST_VERSION:='v0.3.14'}
-        git clone --depth 1 --branch ${BLST_VERSION} https://github.com/supranational/blst
+        git clone https://github.com/supranational/blst
         cd blst
+        git checkout 8c7db7fe8d2ce6e76dc398ebd4d475c0ec564355 # v0.3.14
         ./build.sh
         cat > libblst.pc << EOF
         prefix=/usr/local
@@ -160,8 +145,26 @@ jobs:
       run: cabal run atlas-unified-tests -- -j1 --hide-successes
     - name: Run privnet tests
       run: cabal run atlas-privnet-tests -- -j1 --hide-successes
+    - name: Prepare config files
+      env:
+        MAESTRO_CONFIG: ${{secrets.MAESTRO_CONFIG}}
+        PREPROD_SUBMIT_TEST_WALLET_SKEY: ${{secrets.PREPROD_SUBMIT_TEST_WALLET_SKEY}}
+      run: |
+          # Tests that query live providers are skipped when any of these is missing.
+          write_secret () {
+            if [[ -n "$2" ]] ; then
+              printf '%s\n' "$2" > "$1"
+            else
+              echo "No secret for $1, skipping it."
+            fi
+          }
+          write_secret maestro-config.json "$MAESTRO_CONFIG"
+          write_secret preprod-submit-test-wallet.skey "$PREPROD_SUBMIT_TEST_WALLET_SKEY"
     - name: Run all tests (cabal)
       run: cabal run atlas-tests -- -j1 --hide-successes
+    - name: Remove config files
+      if: always()
+      run: rm -f maestro-config.json preprod-submit-test-wallet.skey
     - name: Run doctest (docspec)
       run: |
         # Install docspec and run doctests.
@@ -170,6 +173,7 @@ jobs:
         curl -sL https://github.com/phadej/cabal-extras/releases/download/cabal-docspec-0.0.0.20240703/cabal-docspec-0.0.0.20240703-x86_64-linux.xz > ./cabal-docspec.xz
         xz -d < ./cabal-docspec.xz > ./cabal-docspec
         rm -f ./cabal-docspec.xz
+        echo "fe42078dba896bf6bfd900aefa55e423a9ded3600ce6b4017a74bcb1c719db1d  ./cabal-docspec" | sha256sum --check
         chmod a+x ./cabal-docspec
         echo " -> Docspec has been installed."
         echo "===========================[ RUN DOCSPEC ]==========================="
