@@ -74,7 +74,6 @@ module GeniusYield.Types.Providers (
 ) where
 
 import Cardano.Api qualified as Api
-import Cardano.Api.Shelley qualified as Api.S
 import Cardano.Slotting.Time (SystemStart)
 import Control.AutoUpdate (
   UpdateSettings (..),
@@ -160,7 +159,7 @@ data GYProviders = GYProviders
     gyGetDRepsState :: Set (GYCredential 'GYKeyRoleDRep) -> IO (Map (GYCredential 'GYKeyRoleDRep) (Maybe GYDRepState))
   , -- Don't make this strict since it's not defined for all providers!
     gyLog' :: !GYLogConfiguration
-  , gyGetStakePools :: !(IO (Set Api.S.PoolId))
+  , gyGetStakePools :: !(IO (Set (Api.Hash Api.StakePoolKey)))
   , gyGetConstitution :: IO GYConstitution
   , -- Don't make this strict since it's not defined for all providers!
     gyGetProposals :: Set GYGovActionId -> IO (Seq.Seq GYGovActionState)

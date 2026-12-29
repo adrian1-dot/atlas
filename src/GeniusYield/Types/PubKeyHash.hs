@@ -22,7 +22,6 @@ import GeniusYield.Imports
 
 import Cardano.Api qualified as Api
 import Cardano.Api.Ledger qualified as Ledger
-import Cardano.Api.Shelley qualified as Api
 import Cardano.Ledger.Keys qualified as Ledger
 import Data.Aeson.Types qualified as Aeson
 import Data.Csv qualified as Csv
@@ -47,7 +46,10 @@ import Text.Printf qualified as Printf
 
 newtype GYPubKeyHash = GYPubKeyHash (Api.Hash Api.PaymentKey)
   deriving stock Show
-  deriving newtype (Eq, Ord, IsString)
+  deriving newtype (Eq, Ord)
+
+instance IsString GYPubKeyHash where
+  fromString = either (error . show) GYPubKeyHash . Api.deserialiseFromRawBytesHex . Text.encodeUtf8 . Text.pack
 
 class AsPubKeyHash a where
   toPubKeyHash :: a -> GYPubKeyHash
@@ -139,7 +141,7 @@ instance Aeson.FromJSON GYPubKeyHash where
       either
         (fail . show)
         (return . GYPubKeyHash)
-        . Api.deserialiseFromRawBytesHex (Api.AsHash Api.AsPaymentKey)
+        . Api.deserialiseFromRawBytesHex @(Api.Hash Api.PaymentKey)
         . Text.encodeUtf8
 
 {- |
@@ -167,7 +169,7 @@ Right (GYPubKeyHash "e1cbb80db89e292269aeb93ec15eb963dda5176b66949fe1c2a6a38d")
 Left "RawBytesHexErrorBase16DecodeFail \"not a pubkey hash\" \"invalid bytestring size\""
 -}
 instance Csv.FromField GYPubKeyHash where
-  parseField = either (fail . show) (return . pubKeyHashFromApi) . Api.deserialiseFromRawBytesHex (Api.AsHash Api.AsPaymentKey)
+  parseField = either (fail . show) (return . pubKeyHashFromApi) . Api.deserialiseFromRawBytesHex @(Api.Hash Api.PaymentKey)
 
 -------------------------------------------------------------------------------
 -- swagger schema

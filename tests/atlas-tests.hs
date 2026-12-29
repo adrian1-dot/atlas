@@ -15,6 +15,7 @@ import Test.Tasty.HUnit (
 
 import GeniusYield.Examples.Gift
 import GeniusYield.GYConfig (
+  GYCoreConfig,
   coreConfigIO,
   findMaestroTokenAndNetId,
  )
@@ -22,15 +23,14 @@ import GeniusYield.Imports
 import GeniusYield.Test.Blueprint (blueprintTests)
 import GeniusYield.Test.CoinSelection (coinSelectionTests)
 import GeniusYield.Test.Config (configTests)
-import GeniusYield.Test.FeeTracking (feeTrackingTests)
 import GeniusYield.Test.GYTxBody (gyTxBodyTests)
 import GeniusYield.Test.GYTxOutRefCbor (gyTxOutRefCborTests)
 import GeniusYield.Test.GYTxSkeleton (gyTxSkeletonTests)
-import GeniusYield.Test.Providers (providersTests)
-import GeniusYield.Test.RefInput (refInputTests)
+import GeniusYield.Test.Providers (providersOnlineTests, providersTests)
 import GeniusYield.Test.SimpleScript (simpleScriptTests)
 import GeniusYield.Test.SlotConfig (slotConversionTests)
 import GeniusYield.Test.Stake (stakeTests)
+import GeniusYield.Test.Wallet (walletTests)
 import GeniusYield.Types
 
 -------------------------------------------------------------------------------
@@ -39,12 +39,15 @@ import GeniusYield.Types
 
 main :: IO ()
 main = do
-  configs <- forM ["maestro-config.json", "blockfrost-config.json"] coreConfigIO
-  (providerToken, netId) <- findMaestroTokenAndNetId configs
+  configs <- loadProviderConfigs
+  onlineTests <- case configs of
+    [] -> [] <$ putStrLn "Skipping tests that query live providers: config files or test wallet key missing."
+    config : _ -> do
+      (providerToken, netId) <- findMaestroTokenAndNetId configs
+      pure [stakeTests config, providersOnlineTests configs providerToken netId]
   rootDir <- findPackageRoot
   defaultMain $
-    testGroup
-      "atlas"
+    testGroup "atlas" $
       [ testGroup
           "serializeToRawBytes"
           [ goldenVsString "serialized-v1" (rootDir </> "fixtures" </> "script-v1.cbor") $ do
@@ -68,10 +71,10 @@ main = do
               pure giftValidatorV2 @=? envelopeContentsParsed
           , -- we can deserialize v1 as v1.
             testCase "deserialize v1" $ do
-              e <- Api.readFileTextEnvelope (Api.proxyToAsType Proxy) (Api.File $ rootDir </> "fixtures" </> "script-env-v1.json")
+              e <- Api.readFileTextEnvelope (Api.File $ rootDir </> "fixtures" </> "script-env-v1.json")
               Right simpleScriptAPIv1 @=? first show e
           , testCase "deserialize v1" $ do
-              e <- Api.readFileTextEnvelope (Api.proxyToAsType Proxy) (Api.File $ rootDir </> "fixtures" </> "script-env-v1.json")
+              e <- Api.readFileTextEnvelope (Api.File $ rootDir </> "fixtures" </> "script-env-v1.json")
 
               let expected :: Either String (Api.PlutusScript Api.PlutusScriptV2)
                   expected = Left "(TextEnvelopeTypeError [TextEnvelopeType \"PlutusScriptV2\"] (TextEnvelopeType \"PlutusScriptV1\"))"
@@ -81,16 +84,15 @@ main = do
       , blueprintTests
       , slotConversionTests
       , coinSelectionTests
+      , walletTests
       , gyTxBodyTests
       , configTests
       , gyTxSkeletonTests
       , gyTxOutRefCborTests
-      , refInputTests
-      , feeTrackingTests
-      , stakeTests (head configs)
       , simpleScriptTests configs
-      , providersTests configs providerToken netId
+      , providersTests
       ]
+        <> onlineTests
 
 -------------------------------------------------------------------------------
 -- simple script
@@ -105,6 +107,13 @@ simpleScriptAPIv2 = validatorToApi giftValidatorV2
 -------------------------------------------------------------------------------
 -- utilities
 -------------------------------------------------------------------------------
+
+-- | Configs for the live providers, or none unless all of them and the test wallet key are present.
+loadProviderConfigs :: IO [GYCoreConfig]
+loadProviderConfigs = do
+  let configFiles = ["maestro-config.json", "blockfrost-config.json"]
+  available <- and <$> traverse doesFileExist ("preprod-submit-test-wallet.skey" : configFiles)
+  if available then traverse coreConfigIO configFiles else pure []
 
 {- | Useful when tests are run with @cabal run@ from the root of the project,
 not the package.

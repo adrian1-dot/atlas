@@ -12,10 +12,12 @@ module GeniusYield.Types.Pool (
   poolParamsFromLedger,
 ) where
 
-import Cardano.Api.Internal.Address qualified as Api
+import Cardano.Api qualified as Api
+import Cardano.Base.Bytes (byteArrayFromByteString, byteArrayToByteString)
+import Cardano.Base.IP (mkIPv4, mkIPv6, unIPv4, unIPv6)
 import Cardano.Ledger.Address qualified as Ledger
 import Cardano.Ledger.BaseTypes
-import Cardano.Ledger.PoolParams qualified as Ledger
+import Cardano.Ledger.State qualified as Ledger
 import Data.IP (IPv4, IPv6)
 import Data.Maybe (fromMaybe)
 import Data.Set qualified as Set
@@ -50,24 +52,25 @@ data GYPoolParams = GYPoolParams
   }
   deriving stock (Show, Eq, Ord)
 
-poolParamsToLedger :: GYPoolParams -> Ledger.PoolParams
+poolParamsToLedger :: GYPoolParams -> Ledger.StakePoolParams era
 poolParamsToLedger GYPoolParams {..} =
-  Ledger.PoolParams
-    { Ledger.ppId = keyHashToLedger poolId
-    , Ledger.ppVrf = vrfVerKeyHashToLedger poolVrf
-    , Ledger.ppPledge = fromIntegral poolPledge
-    , Ledger.ppCost = fromIntegral poolCost
-    , Ledger.ppMargin = poolMargin
-    , Ledger.ppRewardAccount = stakeAddressToLedger poolRewardAccount
-    , Ledger.ppOwners = Set.map keyHashToLedger poolOwners
-    , Ledger.ppRelays = fromList $ relayToLedger <$> poolRelays
-    , Ledger.ppMetadata = ms $ anchorToLedgerPoolMetadata <$> poolMetadata
+  Ledger.StakePoolParams
+    { Ledger.sppId = keyHashToLedger poolId
+    , Ledger.sppVrf = vrfVerKeyHashToLedger poolVrf
+    , Ledger.sppBlsKey = SNothing -- Dijkstra only
+    , Ledger.sppPledge = fromIntegral poolPledge
+    , Ledger.sppCost = fromIntegral poolCost
+    , Ledger.sppMargin = poolMargin
+    , Ledger.sppAccountAddress = stakeAddressToLedger poolRewardAccount
+    , Ledger.sppOwners = Set.map keyHashToLedger poolOwners
+    , Ledger.sppRelays = fromList $ relayToLedger <$> poolRelays
+    , Ledger.sppMetadata = ms $ anchorToLedgerPoolMetadata <$> poolMetadata
     }
  where
   relayToLedger :: GYStakePoolRelay -> Ledger.StakePoolRelay
   relayToLedger = \case
     GYSingleHostAddr port ipv4 ipv6 ->
-      Ledger.SingleHostAddr (ms port) (ms ipv4) (ms ipv6)
+      Ledger.SingleHostAddr (ms port) (ms $ mkIPv4 <$> ipv4) (ms $ mkIPv6 <$> ipv6)
     GYSingleHostName port dnsName ->
       Ledger.SingleHostName (ms port) dnsName
     GYMultiHostName dnsName ->
@@ -77,28 +80,28 @@ poolParamsToLedger GYPoolParams {..} =
   anchorToLedgerPoolMetadata GYAnchor {..} =
     Ledger.PoolMetadata
       { Ledger.pmUrl = urlToLedger anchorUrl
-      , Ledger.pmHash = anchorDataHashToByteString anchorDataHash
+      , Ledger.pmHash = byteArrayFromByteString $ anchorDataHashToByteString anchorDataHash
       }
   ms = maybeToStrictMaybe
 
-poolParamsFromLedger :: Ledger.PoolParams -> GYPoolParams
-poolParamsFromLedger Ledger.PoolParams {..} =
+poolParamsFromLedger :: Ledger.StakePoolParams era -> GYPoolParams
+poolParamsFromLedger Ledger.StakePoolParams {..} =
   GYPoolParams
-    { poolId = keyHashFromLedger ppId
-    , poolVrf = vrfVerKeyHashFromLedger ppVrf
-    , poolPledge = fromIntegral ppPledge
-    , poolCost = fromIntegral ppCost
-    , poolMargin = ppMargin
+    { poolId = keyHashFromLedger sppId
+    , poolVrf = vrfVerKeyHashFromLedger sppVrf
+    , poolPledge = fromIntegral sppPledge
+    , poolCost = fromIntegral sppCost
+    , poolMargin = sppMargin
     , poolRewardAccount = stakeAddressFromApi $ Api.StakeAddress nw sc
-    , poolOwners = Set.map keyHashFromLedger ppOwners
-    , poolRelays = toList $ relayFromLedger <$> ppRelays
-    , poolMetadata = sm $ anchorFromLedgerPoolMetadata <$> ppMetadata
+    , poolOwners = Set.map keyHashFromLedger sppOwners
+    , poolRelays = toList $ relayFromLedger <$> sppRelays
+    , poolMetadata = sm $ anchorFromLedgerPoolMetadata <$> sppMetadata
     }
  where
   relayFromLedger :: Ledger.StakePoolRelay -> GYStakePoolRelay
   relayFromLedger = \case
     Ledger.SingleHostAddr port ipv4 ipv6 ->
-      GYSingleHostAddr (sm port) (sm ipv4) (sm ipv6)
+      GYSingleHostAddr (sm port) (unIPv4 <$> sm ipv4) (unIPv6 <$> sm ipv6)
     Ledger.SingleHostName port dnsName ->
       GYSingleHostName (sm port) dnsName
     Ledger.MultiHostName dnsName ->
@@ -110,6 +113,6 @@ poolParamsFromLedger Ledger.PoolParams {..} =
   anchorFromLedgerPoolMetadata Ledger.PoolMetadata {..} =
     GYAnchor
       { anchorUrl = urlFromLedger pmUrl
-      , anchorDataHash = fromMaybe (error "GeniusYield.Types.Pool.anchorFromLedgerPoolMetadata: Invalid metadata hash") (anchorDataHashFromByteString pmHash)
+      , anchorDataHash = fromMaybe (error "GeniusYield.Types.Pool.anchorFromLedgerPoolMetadata: Invalid metadata hash") (anchorDataHashFromByteString $ byteArrayToByteString pmHash)
       }
-  Ledger.RewardAccount nw sc = ppRewardAccount
+  Ledger.RewardAccount nw sc = sppAccountAddress

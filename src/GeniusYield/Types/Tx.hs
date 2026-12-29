@@ -40,7 +40,7 @@ module GeniusYield.Types.Tx (
 ) where
 
 import Cardano.Api qualified as Api
-import Cardano.Api.Shelley qualified as Api.S
+import Cardano.Api qualified as Api.S
 import Cardano.Ledger.Alonzo.TxWits (
   AlonzoTxWits,
   addrAlonzoTxWitsL,
@@ -68,7 +68,6 @@ import Text.Printf qualified as Printf
 import Web.HttpApiData qualified as Web
 
 import Cardano.Api.Ledger qualified as Ledger
-import Cardano.Api.Shelley qualified as Api
 import Cardano.Ledger.Core (eraProtVerHigh)
 import GeniusYield.Imports
 import GeniusYield.Types.Era (ApiEra)
@@ -137,7 +136,7 @@ txFromApi = coerce
 txToApi :: GYTx -> Api.Tx ApiEra
 txToApi = coerce
 
-txFromLedger :: Ledger.Tx (Api.ShelleyLedgerEra ApiEra) -> GYTx
+txFromLedger :: Ledger.Tx Ledger.TopTx (Api.ShelleyLedgerEra ApiEra) -> GYTx
 txFromLedger = txFromApi . Api.ShelleyTx Api.ShelleyBasedEraConway
 
 instance Web.FromHttpApiData GYTx where
@@ -275,7 +274,7 @@ txIdFromHex :: String -> Maybe GYTxId
 txIdFromHex = rightToMaybe . txIdFromHexE
 
 txIdFromHexE :: String -> Either String GYTxId
-txIdFromHexE = coerce . first show . Api.deserialiseFromRawBytesHex (Api.proxyToAsType @Api.TxId Proxy) . BS8.pack
+txIdFromHexE = coerce . first show . Api.deserialiseFromRawBytesHex @Api.TxId . BS8.pack
 
 txIdToApi :: GYTxId -> Api.TxId
 txIdToApi = coerce

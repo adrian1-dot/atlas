@@ -16,10 +16,11 @@ module GeniusYield.Test.Privnet.Setup (
 
   -- * "Cardano.Testnet" re-exports
   cardanoDefaultTestnetOptionsConway,
-  cardanoDefaultTestnetNodeOptions,
-  CardanoTestnetOptions (..),
-  TestnetNodeOptions (..),
-  NodeLoggingFormat (..),
+  cardanoDefaultTestnetNodesWithOptions,
+  TestnetCreationOptions (..),
+  TestnetNodesWithOptions (..),
+  NodeWithOptions (..),
+  GenesisOptions (..),
 ) where
 
 import Cardano.Api qualified as Api
@@ -40,8 +41,11 @@ import Control.Monad.Trans.Resource (
   MonadResource (liftResourceT),
   resourceForkIO,
  )
+import Data.Aeson qualified as Aeson
+import Data.ByteString.Lazy qualified as LBS
 import Data.Default (Default (..))
 import Data.Default.Class qualified as DefaultClass
+import Data.List.NonEmpty qualified as NonEmpty
 import Data.Map.Strict qualified as Map
 import Data.Text qualified as Txt
 import Data.Vector qualified as V
@@ -58,12 +62,15 @@ import GeniusYield.TxBuilder
 import GeniusYield.Types
 import Hedgehog qualified as H
 import Hedgehog.Extras.Stock qualified as H'
+import System.FilePath ((</>))
 import Test.Cardano.Ledger.Core.Rational (unsafeBoundRational, (%!))
 import Test.Tasty (TestName, TestTree)
 import Test.Tasty.HUnit (testCaseSteps)
+import Testnet.Components.Configuration (refreshConfigurationHashes)
 import Testnet.Defaults (defaultConwayGenesis)
 import Testnet.Property.Util
-import Testnet.Start.Types (GenesisOptions (..), UserProvidedData (NoUserProvidedData, UserProvidedData))
+import Testnet.Start.Cardano (liftToIntegration)
+import Testnet.Start.Types (GenesisOptions (..))
 import Testnet.Types hiding (shelleyGenesis)
 
 -------------------------------------------------------------------------------
@@ -78,8 +85,13 @@ The first argument is the log severity filter. Only logs of this severity or hig
 -}
 newtype Setup = Setup (GYLogSeverity -> (String -> IO ()) -> (Ctx -> IO ()) -> IO ())
 
-cardanoDefaultTestnetOptionsConway :: (CardanoTestnetOptions, GenesisOptions)
-cardanoDefaultTestnetOptionsConway = (def {cardanoNodeEra = Api.AnyShelleyBasedEra Api.ShelleyBasedEraConway}, def {genesisEpochLength = 2000})
+cardanoDefaultTestnetOptionsConway :: TestnetCreationOptions
+cardanoDefaultTestnetOptionsConway =
+  def
+    { creationEra = Api.AnyShelleyBasedEra Api.ShelleyBasedEraConway
+    , creationGenesisOptions = def {genesisEpochLength = 2000}
+    }
+
 data PrivnetRuntime = PrivnetRuntime
   { runtimeNodeSocket :: !FilePath
   , runtimeNetworkInfo :: !GYNetworkInfo
@@ -182,16 +194,16 @@ conwayGenesis cg ctxCommittee =
 
 {- | Spawn a resource managed privnet and do things with it (closing it in the end).
 
-Privnet can be configured using "Cardano.Testnet.CardanoTestnetOptions". Pass 'cardanoDefaultTestnetOptionsConway'
+Privnet can be configured using "Cardano.Testnet.TestnetCreationOptions". Pass 'cardanoDefaultTestnetOptionsConway'
 for default configuration.
 
-Note that passed @CardanoTestnetOptions@ must imply Conway era.
+Note that passed @TestnetCreationOptions@ must imply Conway era.
 
 Returns continuation on `Setup`, which is essentially a function that performs an action
 given a logging -- function and the action itself (which receives the Privnet Ctx).
 -}
-withPrivnet :: (CardanoTestnetOptions, GenesisOptions) -> (Setup -> IO ()) -> IO ()
-withPrivnet (testnetOpts, genesisOpts) setupUser = do
+withPrivnet :: TestnetCreationOptions -> (Setup -> IO ()) -> IO ()
+withPrivnet testnetOpts setupUser = do
   coldCommitteeMembers :: [GYSigningKey 'GYKeyRoleColdCommittee] <- replicateM 3 generateSigningKey
   let ctxCommittee :: CtxCommittee
       ctxCommittee =
@@ -206,7 +218,7 @@ withPrivnet (testnetOpts, genesisOpts) setupUser = do
   tmvRuntime <- STM.newEmptyTMVarIO
 
   void . H.check $ integrationWorkspace "tn" $ \workspaceDir -> do
-    conf <- mkConf workspaceDir
+    let conf = mkConfig workspaceDir
 
     -- Fork a thread to keep alive indefinitely any resources allocated by testnet.
     threadId <- H.evalM . liftResourceT . resourceForkIO . forever . liftIO $ threadDelay 10000000
@@ -216,7 +228,7 @@ withPrivnet (testnetOpts, genesisOpts) setupUser = do
       , testnetNodes
       , testnetMagic
       } <-
-      cardanoTestnet' testnetOpts genesisOpts conf ctxCommittee
+      cardanoTestnet' testnetOpts conf ctxCommittee
 
     liftIO . STM.atomically $
       STM.writeTMVar
@@ -228,10 +240,10 @@ withPrivnet (testnetOpts, genesisOpts) setupUser = do
             runtimeNodeSocket =
               H'.sprocketSystemName
                 . nodeSprocket
-                $ head testnetNodes
+                $ NonEmpty.head testnetNodes
           , runtimeNetworkInfo =
               GYNetworkInfo
-                { gyNetworkEpochSlots = fromIntegral $ genesisEpochLength genesisOpts
+                { gyNetworkEpochSlots = fromIntegral . genesisEpochLength $ creationGenesisOptions testnetOpts
                 , gyNetworkMagic = fromIntegral testnetMagic
                 }
           , runtimeWallets = wallets
@@ -370,16 +382,13 @@ withPrivnet (testnetOpts, genesisOpts) setupUser = do
       let setup = Setup $ \targetSev putLog kont -> kont $ ctx {ctxLog = simpleLogging targetSev (putLog . Txt.unpack)}
       setupUser setup
  where
-  -- \| This is defined same as `cardanoTestnetDefault` except we use our own conway genesis parameters.
-  cardanoTestnet' testnetOptions genesisOptions conf ctxCommittee = do
-    -- -- FIXME: Instead of `DefaultedOrigin`, this should be `UserProvidedOrigin` but for now that is leading to issues, see https://github.com/IntersectMBO/cardano-node/issues/6130#issuecomment-2692010489. Issue at Atlas side: https://github.com/geniusyield/atlas/issues/415.
-    cardanoTestnet
-      testnetOptions
-      genesisOptions
-      NoUserProvidedData
-      NoUserProvidedData
-      (UserProvidedData (conwayGenesis defaultConwayGenesis ctxCommittee))
-      conf
+  -- Same as `createAndRunTestnet`, except that we use our own conway genesis parameters.
+  cardanoTestnet' testnetOptions conf@Conf {tempAbsPath = TmpAbsolutePath dir} ctxCommittee =
+    liftToIntegration $ do
+      createTestnetEnv testnetOptions conf
+      liftIO . LBS.writeFile (dir </> "conway-genesis.json") . Aeson.encode $ conwayGenesis defaultConwayGenesis ctxCommittee
+      refreshConfigurationHashes $ dir </> "configuration.json"
+      cardanoTestnet (creationNodes testnetOptions) def conf
 
 -------------------------------------------------------------------------------
 -- Generating users

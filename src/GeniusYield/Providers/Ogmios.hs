@@ -27,8 +27,7 @@ module GeniusYield.Providers.Ogmios (
 import Cardano.Api qualified as Api
 import Cardano.Api.Ledger qualified as Api.L
 import Cardano.Api.Ledger qualified as Ledger
-import Cardano.Api.Shelley qualified as Api.S
-import Cardano.Ledger.Alonzo.PParams qualified as Ledger
+import Cardano.Ledger.Coin qualified as Ledger
 import Cardano.Ledger.Conway qualified as Conway
 import Cardano.Ledger.Conway.PParams (
   ConwayPParams (..),
@@ -667,19 +666,19 @@ protocolVersionFromOgmios :: String -> ProtocolVersion -> Ledger.ProtVer
 protocolVersionFromOgmios errPath protocolParametersVersion =
   Ledger.ProtVer
     { Ledger.pvMajor = Ledger.mkVersion (Maestro.protocolVersionMajor protocolParametersVersion) & fromMaybe (error (errPath <> "Major version received from Maestro is out of bounds"))
-    , Ledger.pvMinor = Maestro.protocolVersionMinor protocolParametersVersion
+    , Ledger.pvMinor = fromIntegral $ Maestro.protocolVersionMinor protocolParametersVersion
     }
 
 pparamsFromOgmios :: forall f. HKDFunctor f => String -> ProtocolParametersHKD f -> ConwayPParams f Conway.ConwayEra
 pparamsFromOgmios errPath ProtocolParameters {..} =
   ConwayPParams
-    { cppMinFeeA = THKD $ hkdMap prxy (Ledger.Coin . (toInteger @Natural)) protocolParametersMinFeeCoefficient
-    , cppMinFeeB = THKD $ hkdMap prxy (Ledger.Coin . toInteger . Maestro.asLovelaceLovelace . Maestro.asAdaAda) protocolParametersMinFeeConstant
+    { cppTxFeePerByte = THKD $ hkdMap prxy (Api.L.CoinPerByte . Ledger.compactCoinOrError . Ledger.Coin . (toInteger @Natural)) protocolParametersMinFeeCoefficient
+    , cppTxFeeFixed = THKD $ hkdMap prxy (Ledger.compactCoinOrError . Ledger.Coin . toInteger . Maestro.asLovelaceLovelace . Maestro.asAdaAda) protocolParametersMinFeeConstant
     , cppMaxBBSize = THKD $ hkdMap prxy ((fromIntegral @Natural @Word32) . Maestro.asBytesBytes) protocolParametersMaxBlockBodySize
     , cppMaxTxSize = THKD $ hkdMap prxy ((fromIntegral @Natural @Word32) . Maestro.asBytesBytes) protocolParametersMaxTransactionSize
     , cppMaxBHSize = THKD $ hkdMap prxy (fromIntegral @Natural @Word16 . Maestro.asBytesBytes) protocolParametersMaxBlockHeaderSize
-    , cppKeyDeposit = THKD $ hkdMap prxy (Ledger.Coin . toInteger . Maestro.asLovelaceLovelace . Maestro.asAdaAda) protocolParametersStakeCredentialDeposit
-    , cppPoolDeposit = THKD $ hkdMap prxy (Ledger.Coin . toInteger . Maestro.asLovelaceLovelace . Maestro.asAdaAda) protocolParametersStakePoolDeposit
+    , cppKeyDeposit = THKD $ hkdMap prxy (Ledger.compactCoinOrError . Ledger.Coin . toInteger . Maestro.asLovelaceLovelace . Maestro.asAdaAda) protocolParametersStakeCredentialDeposit
+    , cppPoolDeposit = THKD $ hkdMap prxy (Ledger.compactCoinOrError . Ledger.Coin . toInteger . Maestro.asLovelaceLovelace . Maestro.asAdaAda) protocolParametersStakePoolDeposit
     , cppEMax =
         THKD $
           hkdMap
@@ -694,8 +693,8 @@ pparamsFromOgmios errPath ProtocolParameters {..} =
     , cppRho = THKD $ hkdMap prxy (fromMaybe (error (errPath <> "Monetory expansion parameter received from Maestro is out of bounds")) . Ledger.boundRational @Ledger.UnitInterval . Maestro.unMaestroRational) protocolParametersMonetaryExpansion
     , cppTau = THKD $ hkdMap prxy (fromMaybe (error (errPath <> "Treasury expansion parameter received from Maestro is out of bounds")) . Ledger.boundRational @Ledger.UnitInterval . Maestro.unMaestroRational) protocolParametersTreasuryExpansion
     , cppProtocolVersion = toNoUpdate @f @Ledger.ProtVer $ hkdMap prxy (protocolVersionFromOgmios errPath) protocolParametersVersion
-    , cppMinPoolCost = THKD $ hkdMap prxy (Ledger.Coin . toInteger . Maestro.asLovelaceLovelace . Maestro.asAdaAda) protocolParametersMinStakePoolCost
-    , cppCoinsPerUTxOByte = THKD $ hkdMap prxy (Api.L.CoinPerByte . Ledger.Coin . toInteger @Natural) protocolParametersMinUtxoDepositCoefficient
+    , cppMinPoolCost = THKD $ hkdMap prxy (Ledger.compactCoinOrError . Ledger.Coin . toInteger . Maestro.asLovelaceLovelace . Maestro.asAdaAda) protocolParametersMinStakePoolCost
+    , cppCoinsPerUTxOByte = THKD $ hkdMap prxy (Api.L.CoinPerByte . Ledger.compactCoinOrError . Ledger.Coin . toInteger @Natural) protocolParametersMinUtxoDepositCoefficient
     , cppCostModels =
         THKD $
           hkdMap
@@ -796,8 +795,8 @@ pparamsFromOgmios errPath ProtocolParameters {..} =
     , cppCommitteeMinSize = THKD $ hkdMap prxy (fromIntegral @Natural @Word16) protocolParametersConstitutionalCommitteeMinSize
     , cppCommitteeMaxTermLength = THKD $ hkdMap prxy (Ledger.EpochInterval . fromIntegral @Natural) protocolParametersConstitutionalCommitteeMaxTermLength
     , cppGovActionLifetime = THKD $ hkdMap prxy (Ledger.EpochInterval . fromIntegral @Natural) protocolParametersGovernanceActionLifetime
-    , cppGovActionDeposit = THKD $ hkdMap prxy (Ledger.Coin . fromIntegral . Maestro.asLovelaceLovelace . Maestro.asAdaAda) protocolParametersGovernanceActionDeposit
-    , cppDRepDeposit = THKD $ hkdMap prxy (Ledger.Coin . fromIntegral . Maestro.asLovelaceLovelace . Maestro.asAdaAda) protocolParametersDelegateRepresentativeDeposit
+    , cppGovActionDeposit = THKD $ hkdMap prxy (Ledger.compactCoinOrError . Ledger.Coin . fromIntegral . Maestro.asLovelaceLovelace . Maestro.asAdaAda) protocolParametersGovernanceActionDeposit
+    , cppDRepDeposit = THKD $ hkdMap prxy (Ledger.compactCoinOrError . Ledger.Coin . fromIntegral . Maestro.asLovelaceLovelace . Maestro.asAdaAda) protocolParametersDelegateRepresentativeDeposit
     , cppDRepActivity = THKD $ hkdMap prxy (Ledger.EpochInterval . fromIntegral @Natural) protocolParametersDelegateRepresentativeMaxIdleTime
     , cppMinFeeRefScriptCostPerByte = THKD $ hkdMap prxy (unsafeBoundRational @Ledger.NonNegativeInterval . Maestro.minFeeReferenceScriptsBase) protocolParametersMinFeeReferenceScripts
     }
@@ -829,7 +828,7 @@ ogmiosGetSlotOfCurrentBlock env = do
  where
   fn = "ogmiosGetSlotOfCurrentBlock"
 
-ogmiosStakePools :: OgmiosApiEnv -> IO (Set.Set Api.S.PoolId)
+ogmiosStakePools :: OgmiosApiEnv -> IO (Set.Set (Api.Hash Api.StakePoolKey))
 ogmiosStakePools env = do
   sps <- handleOgmiosError fn <=< runOgmiosClient env $ stakePools (OgmiosRequest OgmiosStakePools)
   pure $ Set.map (stakePoolIdToApi . stakePoolIdFromBech32) $ Map.keysSet sps
@@ -910,6 +909,7 @@ ogmiosEraSummaries env = do
       { boundTime = CTime.RelativeTime $ Maestro.eraBoundTimeSeconds eraBoundTime
       , boundSlot = CSlot.SlotNo $ fromIntegral eraBoundSlot
       , boundEpoch = CSlot.EpochNo $ fromIntegral eraBoundEpoch
+      , boundNextPerasRound = 0
       }
   mkEraParams EraParameters {eraParametersEpochLength, eraParametersSlotLength, eraParametersSafeZone} =
     Ouroboros.EraParams
@@ -917,6 +917,7 @@ ogmiosEraSummaries env = do
       , eraSlotLength = CTime.mkSlotLength $ Maestro.epochSlotLengthMilliseconds eraParametersSlotLength / 1000
       , eraSafeZone = Ouroboros.StandardSafeZone $ fromJust eraParametersSafeZone
       , eraGenesisWin = fromIntegral $ fromJust eraParametersSafeZone -- TODO: Get it from provider? It is supposed to be 3k/f where k is security parameter (at present 2160) and f is active slot coefficient. Usually ledger set the safe zone size such that it guarantees at least k blocks...
+      , eraPerasRoundLength = Ouroboros.NoPerasEnabled
       }
   mkEra EraSummary {eraSummaryStart, eraSummaryEnd, eraSummaryParameters} =
     Ouroboros.EraSummary

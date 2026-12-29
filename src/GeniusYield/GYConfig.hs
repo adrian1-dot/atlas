@@ -25,8 +25,7 @@ module GeniusYield.GYConfig (
 
 import Control.Concurrent (threadDelay)
 import Control.Exception (SomeException, bracket, try)
-import Network.GRPC.Client (Timeout (..), TimeoutUnit (..), TimeoutValue (TimeoutValue), ReconnectPolicy (..), ReconnectDecision (..), Reconnect (..), ReconnectTo (..))
-import Network.GRPC.Common (HTTP2Settings (..), defaultHTTP2Settings)
+import Network.GRPC.Client (KeepAlive (..), Timeout (..), TimeoutUnit (..), TimeoutValue (TimeoutValue), ReconnectPolicy (..), ReconnectDecision (..), Reconnect (..), ReconnectTo (..))
 import System.Random (randomRIO)
 import Data.Aeson qualified as Aeson
 import Data.Aeson.TH
@@ -185,10 +184,11 @@ data GYUtxoRpcRetryConfig = GYUtxoRpcRetryConfig
   , urrcDelayCapSec :: !Double
   , urrcTimeoutSec :: !Word
   , urrcKeepAlivePingIntervalSec :: !(Maybe Double)
-  -- ^ HTTP/2 keepalive PING interval. 'Nothing' disables it (grapesy default).
+  -- ^ HTTP/2 keepalive PING interval, rounded up to whole seconds.
   , urrcIdleTimeoutSec :: !(Maybe Double)
-  -- ^ Idle-connection timeout override (backstop for the ping above).
-  -- 'Nothing' keeps grapesy's default (30s).
+  -- ^ How long a connection may stay silent, pings included, before it is
+  -- closed. Healthy idle connections answer the pings and stay open.
+  -- Without this and the ping interval, keep-alive is off.
   }
   deriving stock Show
 
@@ -224,9 +224,22 @@ cappedIndefiniteBackoff waitFor e = go
         , nextPolicy = go (min capSec (lo * e), min capSec (hi * e)) capSec
         }
 
--- | Seconds to microseconds, for grapesy's 'HTTP2Settings'.
-secondsToMicros :: Double -> Int
-secondsToMicros = round . (* 1_000_000)
+-- | Keep-alive settings from a ping interval and a limit on how long an
+-- unresponsive connection is kept, both in seconds.
+--
+-- grapesy only takes whole seconds and measures the limit from the ping, so
+-- the interval is subtracted from it. With just the limit, half of it is used
+-- as the interval. With just the interval, the limit is gRPC's usual 20s
+-- after the ping.
+keepAliveSettings :: Maybe Double -> Maybe Double -> Maybe KeepAlive
+keepAliveSettings mInterval mLimit = case (mInterval, mLimit) of
+  (Nothing, Nothing) -> Nothing
+  (Just interval, Nothing) -> Just $ mk interval 20
+  (Just interval, Just limit) -> Just $ mk interval (limit - interval)
+  (Nothing, Just limit) -> Just $ mk (limit / 2) (limit / 2)
+ where
+  mk interval window = KeepAlive {keepAliveInterval = wholeSeconds interval, keepAliveAckWindow = wholeSeconds window}
+  wholeSeconds = max 1 . ceiling
 
 {- |
 The supported providers. The options are:
@@ -616,11 +629,7 @@ withCfgProviders
                 (UtxoRpcApi.defaultUtxoRpcConfig (Text.unpack cpiUtxoRpcHost) cpiUtxoRpcPort cpiUtxoRpcUseTls slotCachingTime)
                   { UtxoRpcApi.utxoRpcReconnectPolicy = cappedIndefiniteBackoff threadDelay urrcExponent (urrcDelayLoSec, urrcDelayHiSec) urrcDelayCapSec
                   , UtxoRpcApi.utxoRpcDefaultTimeout = Just (Timeout Second (TimeoutValue urrcTimeoutSec))
-                  , UtxoRpcApi.utxoRpcHTTP2Settings =
-                      defaultHTTP2Settings
-                        { http2ClientKeepAlivePingInterval = secondsToMicros <$> urrcKeepAlivePingIntervalSec
-                        , http2ClientIdleTimeout = secondsToMicros <$> urrcIdleTimeoutSec
-                        }
+                  , UtxoRpcApi.utxoRpcKeepAlive = keepAliveSettings urrcKeepAlivePingIntervalSec urrcIdleTimeoutSec
                   }
         provider <- UtxoRpcApi.mkUtxoRpc urconf
         eraHistory <- utxoRpcNetworkEraHistory cfgNetworkId

@@ -62,8 +62,7 @@ module GeniusYield.Transaction (
 
 import Cardano.Api qualified as Api
 import Cardano.Api.Ledger qualified as Ledger
-import Cardano.Api.Shelley qualified as Api
-import Cardano.Api.Shelley qualified as Api.S
+import Cardano.Api qualified as Api.S
 import Cardano.Crypto.DSIGN (
   sizeSigDSIGN,
   sizeVerKeyDSIGN,
@@ -109,7 +108,7 @@ data GYBuildTxEnv v = GYBuildTxEnv
   { gyBTxEnvSystemStart :: !SystemStart
   , gyBTxEnvEraHistory :: !Api.EraHistory
   , gyBTxEnvProtocolParams :: !ApiProtocolParameters
-  , gyBTxEnvPools :: !(Set Api.S.PoolId)
+  , gyBTxEnvPools :: !(Set (Api.Hash Api.StakePoolKey))
   , gyBTxEnvOwnUtxos :: !GYUTxOs
   -- ^ own utxos available for use as _additional_ input
   , gyBTxEnvChangeAddr :: !GYAddress
@@ -177,7 +176,7 @@ buildUnsignedTxBody env cstrat insOld outsOld refIns mmint wdrls certs lb ub sig
         case res of
           {- These errors generally indicate the input selection process selected less ada
           than necessary. Try again with double the extra lovelace amount -}
-          Left (GYBuildTxBodyErrorAutoBalance Api.TxBodyErrorAdaBalanceNegative {}) -> buildTxLoop stepStrat (n * 2)
+          Left (GYBuildTxBodyErrorAutoBalance (Api.TxBodyErrorBalanceNegative lovelace _)) | lovelace < 0 -> buildTxLoop stepStrat (n * 2)
           Left (GYBuildTxBodyErrorAutoBalance Api.TxBodyErrorAdaBalanceTooSmall {}) -> buildTxLoop stepStrat (n * 2)
           -- @RandomImprove@ may result into many change outputs, where their minimum ada requirements might be unsatisfiable with available ada.
           Left (GYBuildTxBalancingError err@(GYBalancingErrorChangeShortFall _)) ->
@@ -292,7 +291,7 @@ balanceTxStep
   cstrat =
     let adjustedOuts = map (adjustTxOut (minimumUTxO pp)) outs
         valueMint = maybe mempty fst mmint
-        needsCollateral = valueMint /= mempty || any (isScriptWitness . gyTxInWitness . gyTxInDet) ins || any (isCertScriptWitness . gyTxCertWitness') certs || any (isPlutusScriptWitness . gyTxWdrlWitness) wdrls || any (isPlutusScriptWitness . fst) (Map.elems vps) || any (isPlutusScriptWitness . snd) pps
+        needsCollateral = maybe False (any (isPlutusMint . fst) . snd) mmint || any (isScriptWitness . gyTxInWitness . gyTxInDet) ins || any (isCertScriptWitness . gyTxCertWitness') certs || any (isPlutusScriptWitness . gyTxWdrlWitness) wdrls || any (isPlutusScriptWitness . fst) (Map.elems vps) || any (isPlutusScriptWitness . snd) pps
         (stakeCredDeregsAmt :: Natural, stakeCredRegsAmt :: Natural) =
           foldl'
             ( \acc@(!accDeregsAmt, !accRegsAmt) (gyTxCertCertificate' -> cert) -> case cert of
@@ -355,7 +354,7 @@ balanceTxStep
                       . flip valueAssetClass GYLovelace
                       . gyTxOutValue
                       . adjustTxOut (minimumUTxO pp)
-                , maxValueSize = pp ^. Ledger.ppMaxValSizeL
+                , maxValueSize = fromIntegral $ pp ^. Ledger.ppMaxValSizeL
                 , adaSource = adaSource
                 , adaSink = adaSink
                 , inputMapper = gytxecUtxoInputMapper ec
@@ -368,6 +367,9 @@ balanceTxStep
     isScriptWitness GYTxInWitnessSimpleScript {} = False -- Simple (native) scripts don't require collateral.
     isCertScriptWitness (Just p) = isPlutusScriptWitness p
     isCertScriptWitness Nothing = False
+
+    isPlutusMint GYBuildPlutusScript {} = True
+    isPlutusMint GYBuildSimpleScript {} = False
 
     isPlutusScriptWitness GYTxBuildWitnessPlutusScript {} = True
     isPlutusScriptWitness _ = False
@@ -414,7 +416,6 @@ finalizeGYBalancedTx
           (gytxecPreBodyContentMapper ec body)
           (maybe changeAddr utxoAddress $ gytxecFeeUtxo ec)
           unregisteredStakeCredsMap
-          unregisteredDRepCredsMap
           estimateKeyWitnesses
           numSkeletonOuts
           (isJust $ gytxecFeeUtxo ec)
@@ -464,10 +465,10 @@ finalizeGYBalancedTx
             GYBuildSimpleScriptReference _ s -> getTotalKeysInSimpleScript s <> acc
         estimateKeyWitnessesFromNativeScripts acc _ = acc
 
-    inRefs :: Api.TxInsReference ApiEra
+    inRefs :: Api.TxInsReference Api.BuildTx ApiEra
     inRefs = case inRefs' of
       [] -> Api.TxInsReferenceNone
-      _ -> Api.TxInsReference Api.BabbageEraOnwardsConway inRefs'
+      _ -> Api.TxInsReference Api.BabbageEraOnwardsConway inRefs' (Api.BuildTxWith mempty)
 
     inRefs' :: [Api.TxIn]
     inRefs' = [txOutRefToApi r | r <- utxosRefs utxosRefInputs]
@@ -583,8 +584,6 @@ finalizeGYBalancedTx
 
     unregisteredStakeCredsMap = Map.fromList [(stakeCredentialToApi sc, fromIntegral amt) | GYStakeAddressDeregistrationCertificate amt sc <- map gyTxCertCertificate' certs]
 
-    unregisteredDRepCredsMap = Map.fromList [(credentialToLedger sc, fromIntegral amt) | GYDRepUnregistrationCertificate sc amt <- map gyTxCertCertificate' certs]
-
     vps' =
       if vps == mempty
         then Nothing
@@ -660,18 +659,17 @@ makeTransactionBodyAutoBalanceWrapper ::
   SystemStart ->
   Api.S.EraHistory ->
   ApiProtocolParameters ->
-  Set Api.S.PoolId ->
+  Set (Api.Hash Api.StakePoolKey) ->
   Api.S.UTxO ApiEra ->
   Api.S.TxBodyContent Api.S.BuildTx ApiEra ->
   GYAddress ->
   Map.Map Api.StakeCredential Ledger.Coin ->
-  Map.Map (Ledger.Credential Ledger.DRepRole) Ledger.Coin ->
   Word ->
   Int ->
   -- | Whether we are using a separate UTxO solely for fees.
   Bool ->
   Either GYBuildTxError (Api.S.TxBodyContent Api.S.BuildTx ApiEra)
-makeTransactionBodyAutoBalanceWrapper collaterals ss eh pp poolids utxos body changeAddr stakeDelegDeposits drepDelegDeposits nkeys numSkeletonOuts isFeeUtxo = do
+makeTransactionBodyAutoBalanceWrapper collaterals ss eh pp poolids utxos body changeAddr stakeDelegDeposits nkeys numSkeletonOuts isFeeUtxo = do
   let Ledger.ExUnits
         { exUnitsSteps = maxSteps
         , exUnitsMem = maxMemory
@@ -688,14 +686,13 @@ makeTransactionBodyAutoBalanceWrapper collaterals ss eh pp poolids utxos body ch
       (Api.LedgerProtocolParameters pp)
       poolids
       stakeDelegDeposits
-      drepDelegDeposits
       utxos
       body
       changeAddrApi
       (Just nkeys)
       & first
         ( \case
-            e@Api.TxBodyErrorAdaBalanceNegative {} -> if isFeeUtxo then GYBuildTxFeeUtxoAdaInsufficient e else GYBuildTxBodyErrorAutoBalance e
+            e@(Api.TxBodyErrorBalanceNegative lovelace _) | lovelace < 0 -> if isFeeUtxo then GYBuildTxFeeUtxoAdaInsufficient e else GYBuildTxBodyErrorAutoBalance e
             e@Api.TxBodyErrorAdaBalanceTooSmall {} -> if isFeeUtxo then GYBuildTxFeeUtxoAdaInsufficient e else GYBuildTxBodyErrorAutoBalance e
             anyOtherBuildError -> GYBuildTxBodyErrorAutoBalance anyOtherBuildError
         )
@@ -731,7 +728,6 @@ makeTransactionBodyAutoBalanceWrapper collaterals ss eh pp poolids utxos body ch
                 (Api.LedgerProtocolParameters pp)
                 poolids
                 stakeDelegDeposits
-                drepDelegDeposits
                 utxos
                 body {Api.txTotalCollateral = txColl, Api.txReturnCollateral = collRet}
                 changeAddrApi
@@ -767,7 +763,7 @@ makeTransactionBodyAutoBalanceWrapper collaterals ss eh pp poolids utxos body ch
               keyBytes = CBOR.serialize version $ padding <> sw
            in fromRight (error "corrupt dummy vkey") (CBOR.decodeFull version keyBytes)
        in
-        fromInteger $ view sizeTxF $ Shelley.addKeyWitnesses ltx (Set.fromList [WitVKey (dummyVKey x) dummySig | x <- [1 .. nkeys]])
+        fromIntegral $ view sizeTxF $ Shelley.addKeyWitnesses ltx (Set.fromList [WitVKey (dummyVKey x) dummySig | x <- [1 .. nkeys]])
   -- See: Cardano.Ledger.Alonzo.Rules.validateExUnitsTooBigUTxO
   unless (steps <= maxSteps && mem <= maxMemory) $
     Left $

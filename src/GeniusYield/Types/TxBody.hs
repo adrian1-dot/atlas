@@ -49,7 +49,7 @@ module GeniusYield.Types.TxBody (
 ) where
 
 import Cardano.Api qualified as Api
-import Cardano.Api.Shelley qualified as Api.S
+import Cardano.Api qualified as Api.S
 import Cardano.Ledger.Coin qualified as Ledger
 import Data.ByteString qualified as BS
 import Data.ByteString.Base16 qualified as BS16
@@ -191,7 +191,7 @@ txBodyUTxOsWithDatums (GYTxBody body) =
   txId = Api.getTxId body
 
   f :: Word -> Api.TxOut Api.CtxTx ApiEra -> (GYUTxO, Maybe GYDatum)
-  f i = utxoFromApiWithDatum (Api.TxIn txId (Api.TxIx i))
+  f i = utxoFromApiWithDatum (Api.TxIn txId (wordToApiIx i))
 
 -- | Returns the 'GYTxOutRef' consumed by the tx.
 txBodyTxIns :: GYTxBody -> [GYTxOutRef]
@@ -203,7 +203,7 @@ txBodyTxInsReference :: GYTxBody -> [GYTxOutRef]
 txBodyTxInsReference (GYTxBody body) =
   case Api.txInsReference $ Api.getTxBodyContent body of
     Api.TxInsReferenceNone -> []
-    Api.TxInsReference Api.S.BabbageEraOnwardsConway inRefs -> map txOutRefFromApi inRefs
+    Api.TxInsReference Api.S.BabbageEraOnwardsConway inRefs _ -> map txOutRefFromApi inRefs
 
 -- | Returns the 'GYTxId' of the given 'GYTxBody'.
 txBodyTxId :: GYTxBody -> GYTxId

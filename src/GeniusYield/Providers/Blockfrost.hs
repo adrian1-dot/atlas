@@ -24,8 +24,8 @@ import Blockfrost.Client qualified as Blockfrost
 import Cardano.Api qualified as Api
 import Cardano.Api.Ledger qualified as Api.L
 import Cardano.Api.Ledger qualified as Ledger
-import Cardano.Api.Shelley qualified as Api.S
-import Cardano.Ledger.Alonzo.PParams qualified as Ledger
+import Cardano.Api qualified as Api.S
+import Cardano.Ledger.Coin qualified as Ledger
 import Cardano.Ledger.Conway.PParams (
   ConwayPParams (..),
   THKD (..),
@@ -398,9 +398,10 @@ transformUtxoOutput txId (Blockfrost.UtxoOutput {..}, ms) = do
   val <- bimap DeserializeErrorAssetClass fold $ traverse amountToValue _utxoOutputAmount
   addr <- maybeToRight DeserializeErrorAddress . addressFromTextMaybe $ Blockfrost.unAddress _utxoOutputAddress
   d <- outDatumFromBlockfrost _utxoOutputDataHash _utxoOutputInlineDatum
+  ix <- maybeToRight (DeserializeErrorImpossibleBranch "output index too large") $ integralToApiIx _utxoOutputOutputIndex
   pure
     GYUTxO
-      { utxoRef = txOutRefFromApi . Api.TxIn txId . Api.TxIx $ fromInteger _utxoOutputOutputIndex
+      { utxoRef = txOutRefFromApi $ Api.TxIn txId ix
       , utxoAddress = addr
       , utxoValue = val
       , utxoOutDatum = d
@@ -419,13 +420,13 @@ blockfrostProtocolParams proj = do
   pure $
     Ledger.PParams $
       ConwayPParams
-        { cppMinFeeA = THKD $ Ledger.Coin _protocolParamsMinFeeA
-        , cppMinFeeB = THKD $ Ledger.Coin _protocolParamsMinFeeB
+        { cppTxFeePerByte = THKD $ Api.L.CoinPerByte $ Ledger.compactCoinOrError $ Ledger.Coin _protocolParamsMinFeeA
+        , cppTxFeeFixed = THKD $ Ledger.compactCoinOrError $ Ledger.Coin _protocolParamsMinFeeB
         , cppMaxBBSize = THKD $ fromIntegral _protocolParamsMaxBlockSize
         , cppMaxTxSize = THKD $ fromIntegral _protocolParamsMaxTxSize
         , cppMaxBHSize = THKD $ fromIntegral _protocolParamsMaxBlockHeaderSize
-        , cppKeyDeposit = THKD $ Ledger.Coin $ lovelacesToInteger _protocolParamsKeyDeposit
-        , cppPoolDeposit = THKD $ Ledger.Coin $ lovelacesToInteger _protocolParamsPoolDeposit
+        , cppKeyDeposit = THKD $ Ledger.compactCoinOrError $ Ledger.Coin $ lovelacesToInteger _protocolParamsKeyDeposit
+        , cppPoolDeposit = THKD $ Ledger.compactCoinOrError $ Ledger.Coin $ lovelacesToInteger _protocolParamsPoolDeposit
         , cppEMax =
             THKD $
               Ledger.EpochInterval . fromIntegral $
@@ -439,8 +440,8 @@ blockfrostProtocolParams proj = do
               { Ledger.pvMajor = Ledger.mkVersion _protocolParamsProtocolMajorVer & fromMaybe (error "GeniusYield.Providers.Blockfrost.blockfrostProtocolParams: major version received from Blockfrost is out of bounds")
               , Ledger.pvMinor = fromIntegral _protocolParamsProtocolMinorVer
               }
-        , cppMinPoolCost = THKD $ Ledger.Coin $ lovelacesToInteger _protocolParamsMinPoolCost
-        , cppCoinsPerUTxOByte = THKD $ Api.L.CoinPerByte $ Ledger.Coin $ lovelacesToInteger _protocolParamsCoinsPerUtxoSize
+        , cppMinPoolCost = THKD $ Ledger.compactCoinOrError $ Ledger.Coin $ lovelacesToInteger _protocolParamsMinPoolCost
+        , cppCoinsPerUTxOByte = THKD $ Api.L.CoinPerByte $ Ledger.compactCoinOrError $ Ledger.Coin $ lovelacesToInteger _protocolParamsCoinsPerUtxoSize
         , cppCostModels =
             THKD $
               Ledger.mkCostModels $
@@ -503,8 +504,8 @@ blockfrostProtocolParams proj = do
         , cppCommitteeMinSize = THKD $ fromIntegral $ unQuantity $ fj _protocolParamsCommitteeMinSize
         , cppCommitteeMaxTermLength = THKD (Ledger.EpochInterval $ fromIntegral $ unQuantity $ fj _protocolParamsCommitteeMaxTermLength)
         , cppGovActionLifetime = THKD (Ledger.EpochInterval $ fromIntegral $ unQuantity $ fj _protocolParamsGovActionLifetime)
-        , cppGovActionDeposit = THKD $ Ledger.Coin $ fromIntegral $ lovelacesToInteger $ fj _protocolParamsGovActionDeposit
-        , cppDRepDeposit = THKD $ Ledger.Coin $ fromIntegral $ lovelacesToInteger $ fj _protocolParamsDrepDeposit
+        , cppGovActionDeposit = THKD $ Ledger.compactCoinOrError $ Ledger.Coin $ fromIntegral $ lovelacesToInteger $ fj _protocolParamsGovActionDeposit
+        , cppDRepDeposit = THKD $ Ledger.compactCoinOrError $ Ledger.Coin $ fromIntegral $ lovelacesToInteger $ fj _protocolParamsDrepDeposit
         , cppDRepActivity = THKD (Ledger.EpochInterval $ fromIntegral $ unQuantity $ fj _protocolParamsDrepActivity)
         , cppMinFeeRefScriptCostPerByte = THKD $ unsafeBoundRational $ fj _protocolParamsMinFeeRefScriptCostPerByte
         }
@@ -512,7 +513,7 @@ blockfrostProtocolParams proj = do
   errPath = "GeniusYield.Providers.Blockfrost.blockfrostProtocolParams: "
   fj = fromJust
 
-blockfrostStakePools :: Blockfrost.Project -> IO (Set Api.S.PoolId)
+blockfrostStakePools :: Blockfrost.Project -> IO (Set (Api.Hash Api.StakePoolKey))
 blockfrostStakePools proj = do
   {- 'Blockfrost.listPools' doesn't actually return all pools, only the first 100 or so.
   Have to handle paging manually for all. -}
@@ -523,7 +524,7 @@ blockfrostStakePools proj = do
   -- The pool ids returned by blockfrost are in bech32.
   let poolIdsEith =
         traverse
-          (Api.deserialiseFromBech32 (Api.proxyToAsType $ Proxy @Api.S.PoolId) . Blockfrost.unPoolId)
+          (Api.deserialiseFromBech32 @(Api.Hash Api.StakePoolKey) . Blockfrost.unPoolId)
           stkPools
   case poolIdsEith of
     -- Deserialization failure shouldn't happen on blockfrost returned pool id.
@@ -547,6 +548,7 @@ blockfrostEraHistory proj = do
       { boundTime = CTime.RelativeTime _boundTime
       , boundSlot = CSlot.SlotNo $ fromIntegral _boundSlot
       , boundEpoch = CSlot.EpochNo $ fromIntegral _boundEpoch
+      , boundNextPerasRound = 0
       }
   mkEraParams Blockfrost.NetworkEraParameters {_parametersEpochLength, _parametersSlotLength, _parametersSafeZone} =
     Ouroboros.EraParams
@@ -554,6 +556,7 @@ blockfrostEraHistory proj = do
       , eraSlotLength = CTime.mkSlotLength _parametersSlotLength
       , eraSafeZone = Ouroboros.StandardSafeZone _parametersSafeZone
       , eraGenesisWin = fromIntegral _parametersSafeZone -- TODO: Get it from provider? It is supposed to be 3k/f where k is security parameter (at present 2160) and f is active slot coefficient. Usually ledger set the safe zone size such that it guarantees at least k blocks...
+      , eraPerasRoundLength = Ouroboros.NoPerasEnabled
       }
   mkEra Blockfrost.NetworkEraSummary {_networkEraStart, _networkEraEnd, _networkEraParameters} =
     Ouroboros.EraSummary

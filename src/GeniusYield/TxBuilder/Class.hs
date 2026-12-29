@@ -109,8 +109,8 @@ module GeniusYield.TxBuilder.Class (
 
 import Cardano.Api qualified as CApi
 import Cardano.Api.Ledger qualified as Ledger
-import Cardano.Api.Shelley qualified as CApi
-import Cardano.Api.Shelley qualified as CApi.S
+import Cardano.Api qualified as CApi.S
+import Cardano.Base.Bytes (byteArrayToShortByteString)
 import Cardano.Ledger.Alonzo.Scripts qualified as Ledger
 import Cardano.Ledger.Alonzo.TxWits qualified as Ledger
 import Cardano.Ledger.Api qualified as Ledger
@@ -1080,7 +1080,7 @@ obtainTxBodyContentBuildTx' (txBodyToApi -> txBody@(CApi.ShelleyTxBody _sbe _ltx
   resolvedSpendIns <- utxosAtTxOutRefsWithDatums $ map (txOutRefFromApi . fst) (CApi.txIns txBodyContentViewTx)
   resolvedRefIns <- utxosAtTxOutRefs $ map txOutRefFromApi $ case CApi.txInsReference txBodyContentViewTx of
     CApi.TxInsReferenceNone -> []
-    CApi.TxInsReference _ refIns -> refIns
+    CApi.TxInsReference _ refIns _ -> refIns
 
   let totalIns = resolvedRefIns <> utxosFromList (map fst resolvedSpendIns)
       refScripts :: Map GYScriptHash (GYTxOutRef, GYAnyScript) =
@@ -1124,7 +1124,9 @@ obtainTxBodyContentBuildTx' (txBodyToApi -> txBody@(CApi.ShelleyTxBody _sbe _ltx
         , txOuts = CApi.txOuts txBodyContentViewTx
         , txMintValue = mints'
         , txMetadata = CApi.txMetadata txBodyContentViewTx
-        , txInsReference = CApi.txInsReference txBodyContentViewTx
+        , txInsReference = case CApi.txInsReference txBodyContentViewTx of
+              CApi.TxInsReferenceNone -> CApi.TxInsReferenceNone
+              CApi.TxInsReference era refIns _ -> CApi.TxInsReference era refIns (CApi.BuildTxWith mempty)
         , txInsCollateral = CApi.txInsCollateral txBodyContentViewTx
         , txIns = ins'
         , txFee = CApi.txFee txBodyContentViewTx
@@ -1139,7 +1141,7 @@ obtainTxBodyContentBuildTx' (txBodyToApi -> txBody@(CApi.ShelleyTxBody _sbe _ltx
   findScript sh =
     find
       ( \case
-          Ledger.TimelockScript ts -> CApi.fromAllegraTimelock ts & simpleScriptFromApi & hashSimpleScript & \sh' -> sh' == sh
+          Ledger.NativeScript ts -> CApi.fromAllegraTimelock ts & simpleScriptFromApi & hashSimpleScript & \sh' -> sh' == sh
           Ledger.PlutusScript ps ->
             Ledger.withPlutusScript
               ps
@@ -1169,15 +1171,15 @@ obtainTxBodyContentBuildTx' (txBodyToApi -> txBody@(CApi.ShelleyTxBody _sbe _ltx
       Nothing ->
         case findScript sh of
           Nothing -> throwError $ GYObtainTxBodyContentException $ GYNoScriptForHash sh
-          Just (Ledger.TimelockScript ts) ->
+          Just (Ledger.NativeScript ts) ->
             pure $ CApi.BuildTxWith $ CApi.SimpleScriptWitness CApi.SimpleScriptInConway $ CApi.SScript (CApi.fromAllegraTimelock ts)
           Just (Ledger.PlutusScript ps) ->
             pure $
               CApi.BuildTxWith $
                 ( case ps of
-                    Ledger.ConwayPlutusV1 ps' -> Ledger.plutusBinary ps' & Ledger.unPlutusBinary & scriptFromSerialisedScript @'PlutusV1 & scriptToApiPlutusScriptWitness
-                    Ledger.ConwayPlutusV2 ps' -> Ledger.plutusBinary ps' & Ledger.unPlutusBinary & scriptFromSerialisedScript @'PlutusV2 & scriptToApiPlutusScriptWitness
-                    Ledger.ConwayPlutusV3 ps' -> Ledger.plutusBinary ps' & Ledger.unPlutusBinary & scriptFromSerialisedScript @'PlutusV3 & scriptToApiPlutusScriptWitness
+                    Ledger.ConwayPlutusV1 ps' -> Ledger.plutusBinary ps' & Ledger.unPlutusBinary & byteArrayToShortByteString & scriptFromSerialisedScript @'PlutusV1 & scriptToApiPlutusScriptWitness
+                    Ledger.ConwayPlutusV2 ps' -> Ledger.plutusBinary ps' & Ledger.unPlutusBinary & byteArrayToShortByteString & scriptFromSerialisedScript @'PlutusV2 & scriptToApiPlutusScriptWitness
+                    Ledger.ConwayPlutusV3 ps' -> Ledger.plutusBinary ps' & Ledger.unPlutusBinary & byteArrayToShortByteString & scriptFromSerialisedScript @'PlutusV3 & scriptToApiPlutusScriptWitness
                 )
                   dat
                   red

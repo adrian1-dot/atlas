@@ -10,7 +10,7 @@ module GeniusYield.Types.Era (
   apiSBE,
 ) where
 
-import Cardano.Api.Shelley qualified as Api.S
+import Cardano.Api qualified as Api.S
 
 -- TODO: Make this module internal.
 type ApiEra = Api.S.ConwayEra

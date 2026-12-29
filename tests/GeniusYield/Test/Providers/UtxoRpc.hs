@@ -35,6 +35,7 @@ utxoRpcProviderTests =
     , nativeScriptTests
     , txOutputTests
     , votingThresholdsTests
+    , protocolVersionTests
     ]
 
 --------------------------------------------------------------------------------
@@ -311,6 +312,20 @@ votingThresholdsTests =
     defMessage
       & PCF.numerator .~ fromIntegral (numerator r)
       & PCF.denominator .~ fromIntegral (denominator r)
+
+--------------------------------------------------------------------------------
+-- Protocol version. 12 is the Dijkstra hard fork.
+--------------------------------------------------------------------------------
+
+protocolVersionTests :: TestTree
+protocolVersionTests =
+  testGroup
+    "Protocol version conversion"
+    [ testCase "Version 11" $ convert 11 @?= Right (Ledger.ProtVer (natVersion @11) 0)
+    , testCase "Version 12" $ convert 12 @?= Right (Ledger.ProtVer (natVersion @12) 0)
+    ]
+ where
+  convert major = convertProtocolVersion $ Just $ defMessage & PCF.major .~ major
 
 --------------------------------------------------------------------------------
 -- Mock values

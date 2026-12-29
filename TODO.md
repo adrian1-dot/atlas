@@ -1,5 +1,53 @@
 # TODO
 
+## Node 12 bump, cleanup and Plutus V4
+
+### 1. Bump to the cardano-node 12 packages
+- [x] Resolve `cardano-api` 12.0 on GHC 9.6.5
+- [x] Drop the grapesy, `cardano-addresses` and `blockfrost` git pins and all version constraints
+- [x] Move the private-testnet helpers to `atlas-cardano:privnet`; remove `clb`
+- [x] Build the dependencies
+- [x] Fix the library: `cardano-api` changes, grapesy keep-alive settings, OpenAPI conversion
+- [ ] Fix the privnet sub-library and the tests; replace the `clb` values in `GYTxBody.hs`
+- [ ] Port the deleted fee-tracking and reference-input tests to the private testnet
+- [x] Add a test: protocol version 12 parameters are accepted and output stays in Conway format
+- [ ] No compiler warnings: fix them all, then make every warning an error in this repo's builds and CI
+- [ ] Build and test with optimisation on (the check builds so far run without it)
+- [ ] Move `cabal` to 3.12.1 everywhere: 3.10.1 can't build `io-classes`
+- [ ] CI: turn the commented-out test steps back on, build with our GHC 9.6.5 and `cabal` 3.12.1, and make tests that need provider keys skip without them
+- [ ] CI: update its outdated secp256k1 (`ac83be3`) and blst (0.3.11) to node 12's 0.3.2 and 0.3.14. Can only be proven by a push
+
+### 2. Provider cleanup
+- [ ] Remove `GYBlockfrost` (blockfrost.io is shutting down), its `{ blockfrostKey }` config form and `networkIdToProject`
+- [ ] Keep `GYBlockfrostCustom` (`{ blockfrostUrl, maybeBlockfrostKey? }`) and the shared query code; `blockfrost-client` stays
+- [ ] Update `isBlockfrost`, config docs, tests and changelog; an old key-only config gets a clear error
+- [ ] Replace the repeated 13-part provider block in `GYConfig.hs` with one shared record, only if it stays simple
+- [ ] Move test code (`tasty`, `hedgehog`, ledger test packages) out of the main library
+- [ ] Replace crashes with proper errors: Blockfrost, Maestro and Ogmios (about 30 calls each, not fixed upstream); in UTxO-RPC one live call, the asset lookup given ADA
+- [ ] Bring in upstream fixes after the bump: `scriptHashFromPlutus`, governance queries, Ogmios 6.14, exported exceptions
+- Sentry, the database types and the examples stay: this is a general-purpose package
+
+### 2b. UTxO-RPC
+- [ ] Follow the standard's paging in `searchUtxos` (`next_token` / `start_token`)
+- Not in this plan: v1beta and v1 support. That comes after the upstream Haskell `utxorpc` package offers them
+
+### 3. Remove the hardcoded chain values (needs Dolos v2)
+- [ ] Era history: restore `utxoRpcEraHistory`, accept 7 or 8 eras, handle preview's zero-length eras
+- [ ] V3 cost model: compare Dolos v2's answer with the live chain on preprod and mainnet, then drop the copy
+
+### 4. Plutus V4, output format selectable
+- [ ] Support the Dijkstra era next to Conway, with its new parameters and fee rules
+- [ ] First: read V4 reference scripts from UTxO-RPC, because one such UTxO now fails the lookup for its whole address
+- [ ] V4 scripts: types, reference scripts, blueprints, cost models, redeemers
+- [ ] Test on a private testnet; submitting through Dolos waits until it accepts Dijkstra-format transactions
+
+### 5. The other Dijkstra features
+- [ ] Guards: key and script guards in the transaction builder, with their redeemers
+- [ ] Direct deposits and account balance checks, including balancing
+- [ ] Nested transactions: write a short design in the repo first, then build, balance, sign and calculate fees across the batch
+- [ ] Clear error when a V1-V3 script is combined with a feature it can't run with
+- [ ] Private-testnet test for each feature
+
 Open items tracking upstream Dolos/UTxO-RPC behavior this provider works around. Referenced from `src/GeniusYield/Providers/UtxoRpc.hs`.
 
 ## Not implemented: staking/governance state queries

@@ -23,6 +23,7 @@ import Cardano.Slotting.Time (SystemStart)
 import PlutusLedgerApi.V1.Value qualified as Plutus (Value)
 
 import Cardano.Api qualified as Api
+import Cardano.Api.Experimental.Certificate qualified as Exp
 import Cardano.Api.Ledger qualified as Ledger
 import Cardano.Ledger.Conway qualified as Ledger
 import GeniusYield.HTTP.Errors
@@ -90,7 +91,7 @@ data GYObtainTxBodyContentError
   | -- | No redeemer found for given purpose.
     GYNoRedeemerForPurpose !(Ledger.ConwayPlutusPurpose Ledger.AsIx Ledger.ConwayEra)
   | -- | 'GYCertificate' can't be obtained from given api certificate.
-    GYInvalidCertificate !(Api.Certificate ApiEra)
+    GYInvalidCertificate !(Exp.Certificate (Api.ShelleyLedgerEra ApiEra))
   deriving stock Show
 
 {- | Exceptions raised within the 'GeniusYield.TxBuilder.Class.GYTxMonad' computation.

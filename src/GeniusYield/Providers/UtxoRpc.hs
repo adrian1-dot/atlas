@@ -33,6 +33,7 @@ module GeniusYield.Providers.UtxoRpc (
   convertScriptNOfK,
   convertPParams,
   convertPoolVotingThresholds,
+  convertProtocolVersion,
   convertDRepVotingThresholds
 ) where
 
@@ -79,7 +80,6 @@ import Proto.Utxorpc.V1alpha.Submit.Submit_Fields qualified as Submit_Fields
 
 import Cardano.Api.Ledger qualified as Api.L
 import Cardano.Api.Ledger qualified as Ledger
-import Cardano.Ledger.Alonzo.PParams qualified as Ledger
 import Cardano.Ledger.Conway.PParams
   ( ConwayPParams (..)
   , THKD (..)
@@ -161,20 +161,10 @@ utxoRpcGetSlotOfCurrentBlock timeout uc = do
 -- raw immutable value. grapesy's own reconnect machinery
 -- ('connReconnectPolicy'\/'stayConnected') only ever re-triggers when a
 -- /new/ connection attempt fails -- it never notices an established
--- connection dying silently between calls. Stock grapesy 1.2.0 has no
--- keepalive/ping to catch this (see
--- <https://github.com/well-typed/grapesy/issues/228>); our patched fork
--- adds one ('GYUtxoRpcRetryConfig''s @urrcKeepAlivePingIntervalSec@\/
--- @urrcIdleTimeoutSec@, wired in 'GeniusYield.GYConfig'; upstream PR
--- <https://github.com/well-typed/grapesy/pull/380 #380>, not merged --
--- fork branch pinned in @cabal.project@), but as of this writing both
--- fields default to 'Nothing' downstream (grapesy default), and whether a
--- configured idle-timeout close now also flips 'ucConnected' automatically
--- (via 'stayConnected'\/'trackConnectivity' below) rather than only being
--- caught reactively is unverified -- not yet exercised against a live
--- silent-death repro. Until that's confirmed, treat the wedged-connection
--- case as still relying on 'callTimeout' below: the wedged call fails fast
--- via 'callTimeout' ('GrpcException' with 'GrpcDeadlineExceeded'), and
+-- connection dying silently between calls. Keep-alive pings
+-- ('utxoRpcKeepAlive') catch that, but they are off by default, so
+-- 'callTimeout' below stays the backstop: a call on a dead connection fails
+-- fast ('GrpcException' with 'GrpcDeadlineExceeded'), and
 -- 'utxoRpcCallWithReconnect' below explicitly closes the dead connection
 -- and opens a fresh one, so the /next/ call gets a working connection
 -- instead of hanging forever on the same dead one. The failing call itself
@@ -344,6 +334,7 @@ withUtxoRpcConnection config action = do
         { connReconnectPolicy = utxoRpcReconnectPolicy config
         , connDefaultTimeout = utxoRpcDefaultTimeout config
         , connHTTP2Settings = utxoRpcHTTP2Settings config
+        , connKeepAlive = utxoRpcKeepAlive config
         }
 
     address' =
@@ -368,10 +359,10 @@ withUtxoRpcConnection config action = do
 -- UTxO-RPC protocol, not Dolos specifically.
 --
 -- The gRPC connection fields ('utxoRpcReconnectPolicy',
--- 'utxoRpcDefaultTimeout', 'utxoRpcHTTP2Settings') are required, not
+-- 'utxoRpcDefaultTimeout', 'utxoRpcHTTP2Settings', 'utxoRpcKeepAlive') are required, not
 -- defaulted, so callers must consciously decide them. Use
 -- 'defaultUtxoRpcConfig' to fall back to grapesy's own defaults (no
--- reconnect, no timeout, default HTTP/2 tuning).
+-- reconnect, no timeout, default HTTP/2 tuning, no keep-alive).
 data UtxoRpcConfig = UtxoRpcConfig
   { utxoRpcHost :: !String
   , utxoRpcPort :: !Int
@@ -388,6 +379,9 @@ data UtxoRpcConfig = UtxoRpcConfig
   , utxoRpcHTTP2Settings :: !HTTP2Settings
   -- ^ HTTP/2 tuning (window sizes, @TCP_NODELAY@, frame rate limits).
   -- Build via @grapesy@ (@Network.GRPC.Common@) directly.
+  , utxoRpcKeepAlive :: !(Maybe KeepAlive)
+  -- ^ HTTP\/2 keep-alive pings. 'Nothing' disables them, so a connection
+  -- that dies silently is only noticed when a call times out.
   }
 
 -- | 'UtxoRpcConfig' with grapesy's defaults: no reconnect, no timeout,
@@ -405,6 +399,7 @@ defaultUtxoRpcConfig host port useTls slotCacheTime =
     , utxoRpcReconnectPolicy = def
     , utxoRpcDefaultTimeout = Nothing
     , utxoRpcHTTP2Settings = def
+    , utxoRpcKeepAlive = Nothing
     }
 
 --------------------------------------------------------------------------------
@@ -523,6 +518,7 @@ utxoRpcSystemStart provider =
          { Ouroboros.boundTime = CTime.RelativeTime (fromIntegral (b ^. Cardano_Fields.time))
          , Ouroboros.boundSlot = CSlot.SlotNo (b ^. Cardano_Fields.slot)
          , Ouroboros.boundEpoch = CSlot.EpochNo (fromIntegral (b ^. Cardano_Fields.epoch))
+         , Ouroboros.boundNextPerasRound = 0
          }
 
      -- | The spec doesn't hand us epoch/slot length per era, so: for the
@@ -537,6 +533,7 @@ utxoRpcSystemStart provider =
              , Ouroboros.eraSlotLength = CTime.mkSlotLength (fromIntegral (genesis ^. Cardano_Fields.slotLength))
              , Ouroboros.eraSafeZone = Ouroboros.StandardSafeZone genesisWin
              , Ouroboros.eraGenesisWin = GenesisWindow genesisWin
+             , Ouroboros.eraPerasRoundLength = Ouroboros.NoPerasEnabled
              }
          Just end ->
            let start' =
@@ -563,6 +560,7 @@ utxoRpcSystemStart provider =
                , Ouroboros.eraSlotLength = CTime.mkSlotLength (realToFrac slotLenSecs)
                , Ouroboros.eraSafeZone = Ouroboros.StandardSafeZone genesisWin
                , Ouroboros.eraGenesisWin = GenesisWindow genesisWin
+               , Ouroboros.eraPerasRoundLength = Ouroboros.NoPerasEnabled
                }
 
      mkEra :: Genesis -> Word64 -> EraSummary -> Ouroboros.EraSummary
@@ -780,9 +778,9 @@ convertPParams plutusV3CostModel pparams = do
   pure $
     Ledger.PParams $
       ConwayPParams
-        { cppMinFeeA =
-            THKD minFeeA
-        , cppMinFeeB =
+        { cppTxFeePerByte =
+            THKD $ Api.L.CoinPerByte minFeeA
+        , cppTxFeeFixed =
             THKD minFeeB
         , cppMaxBBSize =
             THKD $
@@ -876,19 +874,15 @@ convertPParams plutusV3CostModel pparams = do
 convertCoin ::
   String ->
   Maybe ProtoCardano.BigInt ->
-  Either String Ledger.Coin
+  Either String (Ledger.CompactForm Ledger.Coin)
 convertCoin fieldName value = do
   amount <-
     convertBigIntField fieldName value
 
-  if amount < 0
-    then
-      Left $
-        "UTxO-RPC protocol parameter "
-          <> fieldName
-          <> " is negative"
-    else
-      pure $ Ledger.Coin amount
+  maybe
+    (Left $ "UTxO-RPC protocol parameter " <> fieldName <> " is negative or too large")
+    Right
+    (Ledger.toCompact $ Ledger.Coin amount)
 
 convertBigIntField ::
   String ->
@@ -1118,7 +1112,7 @@ convertDRepVotingThresholds (Just vt) =
 convertExUnits ::
   String ->
   Maybe ProtoCardano.ExUnits ->
-  Either String Ledger.OrdExUnits
+  Either String LedgerPlutus.OrdExUnits
 convertExUnits fieldName value =
   case value of
     Nothing ->
@@ -1129,7 +1123,7 @@ convertExUnits fieldName value =
 
     Just exUnits ->
       pure $
-        Ledger.OrdExUnits $
+        LedgerPlutus.OrdExUnits $
           Ledger.ExUnits
             { Ledger.exUnitsSteps =
                 fromIntegral $
@@ -1477,10 +1471,9 @@ convertTxoRef ref = do
         Api.AsTxId
         (ref ^. hash)
 
-  pure $
-    txOutRefFromApiTxIdIx
-      txId
-      (Api.TxIx $ fromIntegral (ref ^. index))
+  ix <- maybe (Left "UTxO-RPC output index is too large") Right $ integralToApiIx (ref ^. index)
+
+  pure $ txOutRefFromApiTxIdIx txId ix
 
 --------------------------------------------------------------------------------
 -- TxOutput conversion

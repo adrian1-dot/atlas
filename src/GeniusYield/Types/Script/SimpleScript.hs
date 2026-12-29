@@ -14,6 +14,7 @@ module GeniusYield.Types.Script.SimpleScript (
   GYSimpleScript (..),
   simpleScriptToApi,
   simpleScriptFromApi,
+  simpleScriptFromApiMaybe,
   readSimpleScript,
   getTotalKeysInSimpleScript,
   hashSimpleScript,
@@ -24,6 +25,7 @@ module GeniusYield.Types.Script.SimpleScript (
 ) where
 
 import Cardano.Api qualified as Api
+import Control.Monad ((>=>))
 import Data.Aeson qualified as Aeson
 import Data.Aeson.Types qualified as Aeson
 import Data.ByteString (ByteString)
@@ -74,20 +76,31 @@ simpleScriptToApi s = case s of
   RequireAnyOf ss -> Api.RequireAnyOf $ map simpleScriptToApi ss
   RequireMOf m ss -> Api.RequireMOf m $ map simpleScriptToApi ss
 
+{- | Throws for a script with a guard, which only exists from the Dijkstra era onwards and is not supported yet. See
+'simpleScriptFromApiMaybe'.
+-}
 simpleScriptFromApi :: Api.SimpleScript -> GYSimpleScript
-simpleScriptFromApi s = case s of
-  Api.RequireSignature pkh -> RequireSignature $ paymentKeyHashFromApi pkh
-  Api.RequireTimeBefore slot -> RequireTimeBefore $ slotFromApi slot
-  Api.RequireTimeAfter slot -> RequireTimeAfter $ slotFromApi slot
-  Api.RequireAllOf ss -> RequireAllOf $ map simpleScriptFromApi ss
-  Api.RequireAnyOf ss -> RequireAnyOf $ map simpleScriptFromApi ss
-  Api.RequireMOf m ss -> RequireMOf m $ map simpleScriptFromApi ss
+simpleScriptFromApi = fromMaybe (error $ "simpleScriptFromApi: " <> guardUnsupported) . simpleScriptFromApiMaybe
+
+-- | 'Nothing' for a script with a guard, which only exists from the Dijkstra era onwards and is not supported yet.
+simpleScriptFromApiMaybe :: Api.SimpleScript -> Maybe GYSimpleScript
+simpleScriptFromApiMaybe s = case s of
+  Api.RequireSignature pkh -> Just $ RequireSignature $ paymentKeyHashFromApi pkh
+  Api.RequireTimeBefore slot -> Just $ RequireTimeBefore $ slotFromApi slot
+  Api.RequireTimeAfter slot -> Just $ RequireTimeAfter $ slotFromApi slot
+  Api.RequireAllOf ss -> RequireAllOf <$> traverse simpleScriptFromApiMaybe ss
+  Api.RequireAnyOf ss -> RequireAnyOf <$> traverse simpleScriptFromApiMaybe ss
+  Api.RequireMOf m ss -> RequireMOf m <$> traverse simpleScriptFromApiMaybe ss
+  Api.RequireGuard _ -> Nothing
+
+guardUnsupported :: String
+guardUnsupported = "simple scripts with a guard are not supported yet"
 
 instance ToJSON GYSimpleScript where
   toJSON = toJSON . simpleScriptToApi
 
 instance FromJSON GYSimpleScript where
-  parseJSON = fmap simpleScriptFromApi . parseJSON
+  parseJSON = parseJSON >=> maybe (fail guardUnsupported) pure . simpleScriptFromApiMaybe
 
 -- | Read a 'GYSimpleScript' represented as JSON from a file.
 readSimpleScript :: FilePath -> IO GYSimpleScript
@@ -129,7 +142,7 @@ simpleScriptFromCBOR' :: ByteString -> Maybe GYSimpleScript
 simpleScriptFromCBOR' b = do
   bs <- rightToMaybe (BS16.decode b)
   Api.SimpleScript s <- rightToMaybe $ Api.deserialiseFromCBOR (Api.AsScript Api.AsSimpleScript) bs
-  Just $ simpleScriptFromApi s
+  simpleScriptFromApiMaybe s
 
 simpleScriptFromJSON :: Aeson.Value -> Maybe GYSimpleScript
 simpleScriptFromJSON = Aeson.parseMaybe parseJSON

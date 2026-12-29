@@ -4,35 +4,38 @@ module GeniusYield.Test.GYTxBody (
 ) where
 
 import Cardano.Api qualified as Api
+import Cardano.Api.Ledger qualified as Ledger
+import Cardano.Ledger.Api qualified as Ledger
+import Cardano.Ledger.BaseTypes (Version, natVersion)
+import Cardano.Ledger.Coin (compactCoinOrError)
+import Control.Lens ((&), (.~))
+import Data.ByteString qualified as BS
+import Data.Maybe (fromJust)
 import Data.Set qualified as Set (empty)
 import Data.Time.Clock.POSIX (posixSecondsToUTCTime)
 import Numeric.Natural (Natural)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (
   Assertion,
+  assertFailure,
   testCase,
   (@?=),
  )
-
-import Clb.Config (
-  defaultConwayParams,
-  defaultSlotConfig,
- )
-import Clb.TimeSlot (SlotConfig (..))
 
 import GeniusYield.Types.Address (
   GYAddress,
   unsafeAddressFromText,
  )
+import GeniusYield.Types.BuildScript
+import GeniusYield.Types.PlutusVersion (PlutusVersion (PlutusV2))
+import GeniusYield.Types.Redeemer (unitRedeemer)
+import GeniusYield.Types.Script
 import GeniusYield.Types.SlotConfig (
   gyscSystemStart,
   simpleSlotConfig,
  )
-import GeniusYield.Types.Time (
-  timeFromPlutus,
-  timeToPOSIX,
- )
-import GeniusYield.Types.Tx (GYTxId)
+import GeniusYield.Types.Tx (GYTxId, txFromCBOR, txToCBOR)
+import GeniusYield.Types.TxBody (getTxBody, unsignedTx)
 import GeniusYield.Types.TxOut (
   GYTxOut,
   mkGYTxOutNoDatum,
@@ -62,6 +65,7 @@ import GeniusYield.Transaction (
   GYBuildTxEnv (..),
   GYCoinSelectionStrategy (..),
   balanceTxStep,
+  buildUnsignedTxBody,
  )
 import GeniusYield.Transaction.Common (
   GYBalancingError (..),
@@ -80,6 +84,7 @@ gyTxBodyTests =
     "GYTxBody"
     [ testGroup "AdjustTx" adjustTxTests
     , testGroup "BalanceTxStep" balanceTxStepTests
+    , testGroup "Transaction format" transactionFormatTests
     ]
 
 adjustTxTests :: [TestTree]
@@ -179,8 +184,8 @@ balanceTxStepTests =
   , testCase "Collateral Needed" $ do
       Right (_, collaterals, _) <-
         balanceTxStep
-          (mockBuildTxEnv [valueFromLovelace 10_000_000])
-          (Just (valueSingleton (mockAsset "A") 100, []))
+          (mockBuildTxEnv @'PlutusV2 [valueFromLovelace 10_000_000])
+          (Just (valueSingleton (mockAsset "A") 100, [(GYBuildPlutusScript $ GYBuildPlutusScriptInlined alwaysSucceeds, unitRedeemer)]))
           []
           []
           mempty
@@ -191,7 +196,62 @@ balanceTxStepTests =
           GYRandomImproveMultiAsset
           2_000_000
       collaterals @?= utxosFromList [collateralUtxo]
+  , testCase "No collateral needed to mint with a simple script" $ do
+      Right (_, collaterals, _) <-
+        balanceTxStep
+          (mockBuildTxEnv [valueFromLovelace 10_000_000])
+          (Just (valueSingleton (mockAsset "A") 100, [(GYBuildSimpleScript $ GYBuildSimpleScriptInlined $ RequireAllOf [], unitRedeemer)]))
+          []
+          []
+          mempty
+          mempty
+          0
+          []
+          []
+          GYRandomImproveMultiAsset
+          2_000_000
+      collaterals @?= utxosFromList []
   ]
+
+{- | The Dijkstra hard fork (protocol version 12) still accepts transactions in the Conway format, and that is the
+format we build: an array of four elements, body, witnesses, validity flag and auxiliary data.
+-}
+transactionFormatTests :: [TestTree]
+transactionFormatTests =
+  [ testCase "Protocol version 11 parameters" $ buildsConwayTx (natVersion @11)
+  , testCase "Protocol version 12 parameters" $ buildsConwayTx (natVersion @12)
+  ]
+ where
+  buildsConwayTx :: Version -> Assertion
+  buildsConwayTx version = do
+    let env = mockBuildTxEnv @'PlutusV2 [valueFromLovelace 100_000_000]
+        params =
+          gyBTxEnvProtocolParams env
+            & Ledger.ppProtocolVersionL .~ Ledger.ProtVer version 0
+            & Ledger.ppMaxTxSizeL .~ 16_384
+            & Ledger.ppTxFeePerByteL .~ Ledger.CoinPerByte (compactCoinOrError (Ledger.Coin 44))
+            & Ledger.ppTxFeeFixedL .~ Ledger.Coin 155_381
+    res <-
+      buildUnsignedTxBody
+        env {gyBTxEnvProtocolParams = params}
+        GYRandomImproveMultiAsset
+        []
+        [mockTxOutFromLovelace 5_000_000]
+        mempty
+        Nothing
+        []
+        []
+        Nothing
+        Nothing
+        mempty
+        Nothing
+        mempty
+        []
+        0
+    tx <- either (assertFailure . show) (pure . unsignedTx) res
+    let cbor = txToCBOR tx
+    BS.head cbor @?= 0x84
+    either (assertFailure . show) (@?= getTxBody tx) $ getTxBody <$> txFromCBOR cbor
 
 -------------------------------------------------------------------------------
 -- Mock Values
@@ -218,8 +278,15 @@ mockTxOutRef = "4293386fef391299c9886dc0ef3e8676cbdbc2c9f2773507f1f838e00043a189
 mockAsset :: GYTokenName -> GYAssetClass
 mockAsset = GYToken "005eaf690cba88f441494e42f5edce9bd7f595c56f99687e2fa0aad4"
 
+-- | A Plutus V2 script that always succeeds.
+alwaysSucceeds :: GYScript 'PlutusV2
+alwaysSucceeds = fromJust $ scriptFromCBOR "4e4d01000033222220051200120011"
+
 mockProtocolParams :: ApiProtocolParameters
-mockProtocolParams = defaultConwayParams
+mockProtocolParams =
+  Ledger.emptyPParams
+    & Ledger.ppCoinsPerUTxOByteL .~ Ledger.CoinPerByte (compactCoinOrError (Ledger.Coin 4_310))
+    & Ledger.ppMaxValSizeL .~ 5_000
 
 collateralUtxo :: GYUTxO
 collateralUtxo =
@@ -231,7 +298,7 @@ collateralUtxo =
     , utxoRefScript = Nothing
     }
 
-mockBuildTxEnv :: [GYValue] -> GYBuildTxEnv v
+mockBuildTxEnv :: forall v. [GYValue] -> GYBuildTxEnv v
 mockBuildTxEnv wallet =
   GYBuildTxEnv
     { gyBTxEnvSystemStart = mockSystemStart
@@ -244,13 +311,7 @@ mockBuildTxEnv wallet =
     , gyBTxEnvExtraConfiguration = def
     }
  where
-  slotLen = fromInteger (scSlotLength defaultSlotConfig) / 1000
-  slotZero =
-    posixSecondsToUTCTime $
-      timeToPOSIX $
-        timeFromPlutus $
-          scSlotZeroTime defaultSlotConfig
-  mockSystemStart = gyscSystemStart $ simpleSlotConfig slotZero slotLen
+  mockSystemStart = gyscSystemStart $ simpleSlotConfig (posixSecondsToUTCTime 0) 1
 
 buildOwnUtxos :: [GYValue] -> GYUTxOs
 buildOwnUtxos =

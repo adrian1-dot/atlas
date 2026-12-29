@@ -24,7 +24,7 @@ import GeniusYield.Imports
 import GeniusYield.Types
 
 import Cardano.Api qualified as Api
-import Cardano.Api.ChainSync.Client qualified as Api.Sync
+import Ouroboros.Network.Protocol.ChainSync.Client qualified as Api.Sync
 import Control.Concurrent.Async qualified as Async
 import Control.Concurrent.STM qualified as STM
 import Data.Map.Strict qualified as Map
@@ -194,11 +194,8 @@ chainSyncClient resumePoints cb =
 -------------------------------------------------------------------------------
 
 blockDatums :: Api.BlockInMode -> [Api.HashableScriptData]
-blockDatums (Api.BlockInMode _ block) = goBlock block
+blockDatums (Api.BlockInMode _ block) = concatMap goTx $ Api.getBlockTxs block
  where
-  goBlock :: Api.Block era -> [Api.HashableScriptData]
-  goBlock (Api.Block _header txs) = concatMap goTx txs
-
   goTx :: Api.Tx era -> [Api.HashableScriptData]
   goTx (Api.Tx (Api.TxBody body) _witnesses) = goTxBody body
 

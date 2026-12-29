@@ -24,7 +24,6 @@ module GeniusYield.TxBuilder.Common (
 
 import Cardano.Api qualified as Api
 import Cardano.Api.Ledger qualified as Ledger
-import Cardano.Api.Shelley qualified as Api.S
 import Cardano.Ledger.Alonzo.Core qualified as Ledger
 import Cardano.Ledger.Conway.PParams qualified as Ledger
 import Cardano.Ledger.Conway.Tx qualified as Ledger
@@ -231,7 +230,7 @@ buildTxCore ::
   Api.SystemStart ->
   Api.EraHistory ->
   ApiProtocolParameters ->
-  Set Api.S.PoolId ->
+  Set (Api.Hash Api.StakePoolKey) ->
   GYCoinSelectionStrategy ->
   (GYTxBody -> GYUTxOs -> GYUTxOs) ->
   [GYAddress] ->

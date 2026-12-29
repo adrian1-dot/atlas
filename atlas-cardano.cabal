@@ -88,19 +88,8 @@ library
     GeniusYield.ReadJSON
     GeniusYield.Scripts.TestToken
     GeniusYield.Swagger.Utils
-    GeniusYield.Test.Clb
     GeniusYield.Test.FakeCoin
     GeniusYield.Test.FeeTracker
-    GeniusYield.Test.Privnet.Asserts
-    GeniusYield.Test.Privnet.Ctx
-    GeniusYield.Test.Privnet.Examples
-    GeniusYield.Test.Privnet.Examples.Common
-    GeniusYield.Test.Privnet.Examples.Gift
-    GeniusYield.Test.Privnet.Examples.Misc
-    GeniusYield.Test.Privnet.Examples.Oracle
-    GeniusYield.Test.Privnet.Examples.Treat
-    GeniusYield.Test.Privnet.Setup
-    GeniusYield.Test.Privnet.Utils
     GeniusYield.Test.Utils
     GeniusYield.Transaction
     GeniusYield.Transaction.CBOR
@@ -211,15 +200,12 @@ library
     cborg,
     containers,
     data-default,
-    data-default-class,
     deriving-aeson,
     either,
     extra,
     file-embed,
     generic-lens,
     hashable,
-    hedgehog,
-    hedgehog-extras,
     http-api-data,
     http-client,
     http-client-tls,
@@ -232,7 +218,6 @@ library
     mtl,
     network-uri,
     postgresql-simple,
-    prettyprinter,
     random,
     raven-haskell,
     resourcet,
@@ -244,7 +229,7 @@ library
     some,
     sop-extras,
     stm,
-    strict-mvar,
+    io-classes:strict-mvar,
     string-conv,
     swagger2,
     tasty,
@@ -262,14 +247,14 @@ library
   -- Dependencies whose version is fixed/constrained by @cabal.project@ file.
   build-depends:
     bech32,
-    clb,
     maestro-sdk,
     openapi3,
 
   -- Cardano libraries which are not on hackage. Their version is pinned in @cabal.project@ file or derived from other related dependencies.
   build-depends:
     cardano-addresses,
-    cardano-api ^>=10.13.1,
+    cardano-api ^>=12.0,
+    cardano-base,
     cardano-crypto,
     cardano-crypto-class,
     cardano-ledger-alonzo,
@@ -281,10 +266,8 @@ library
     cardano-ledger-core:{cardano-ledger-core, testlib},
     cardano-ledger-shelley,
     cardano-slotting,
-    cardano-testnet,
-    ouroboros-consensus,
-    ouroboros-consensus-cardano,
-    ouroboros-network-protocols,
+    ouroboros-consensus:{ouroboros-consensus, cardano},
+    ouroboros-network:protocols,
     plutus-ledger-api,
     plutus-tx,
     utxorpc >= 0.0.19 && < 0.0.20,
@@ -293,6 +276,48 @@ library
   -- needed for examples
   -- Version of @plutus-core@ is pinned in @cabal.project@ file.
   build-depends: plutus-core
+
+library privnet
+  import: common
+  visibility: public
+  hs-source-dirs: src-privnet
+  exposed-modules:
+    GeniusYield.Test.Privnet.Asserts
+    GeniusYield.Test.Privnet.Ctx
+    GeniusYield.Test.Privnet.Examples
+    GeniusYield.Test.Privnet.Examples.Common
+    GeniusYield.Test.Privnet.Examples.Gift
+    GeniusYield.Test.Privnet.Examples.Misc
+    GeniusYield.Test.Privnet.Examples.Oracle
+    GeniusYield.Test.Privnet.Examples.Treat
+    GeniusYield.Test.Privnet.Setup
+    GeniusYield.Test.Privnet.Utils
+
+  build-depends:
+    aeson,
+    atlas-cardano,
+    base,
+    bytestring,
+    cardano-api,
+    cardano-ledger-conway,
+    cardano-ledger-core:{cardano-ledger-core, testlib},
+    cardano-testnet,
+    containers,
+    data-default,
+    data-default-class,
+    file-embed,
+    filepath,
+    hedgehog,
+    hedgehog-extras,
+    http-api-data,
+    lens,
+    resourcet,
+    stm,
+    tasty,
+    tasty-hunit,
+    text,
+    transformers,
+    vector,
 
 test-suite atlas-tests
   import: common
@@ -309,17 +334,16 @@ test-suite atlas-tests
     GeniusYield.Test.BuildTxBodyContent
     GeniusYield.Test.CoinSelection
     GeniusYield.Test.Config
-    GeniusYield.Test.FeeTracking
     GeniusYield.Test.GYTxBody
     GeniusYield.Test.GYTxOutRefCbor
     GeniusYield.Test.GYTxSkeleton
     GeniusYield.Test.Providers
     GeniusYield.Test.Providers.Mashup
     GeniusYield.Test.Providers.UtxoRpc
-    GeniusYield.Test.RefInput
     GeniusYield.Test.SimpleScript
     GeniusYield.Test.SlotConfig
     GeniusYield.Test.Stake
+    GeniusYield.Test.Wallet
 
   -- Dependencies inherited from the library. No need to specify bounds.
   build-depends:
@@ -331,7 +355,8 @@ test-suite atlas-tests
     base16-bytestring,
     bytestring,
     cardano-api,
-    clb,
+    cardano-ledger-api,
+    cardano-ledger-core,
     containers,
     data-default,
     directory,
@@ -339,6 +364,7 @@ test-suite atlas-tests
     filepath,
     grapesy,
     http-api-data,
+    lens,
     maestro-sdk,
     ouroboros-consensus,
     plutus-tx,
@@ -369,7 +395,9 @@ test-suite atlas-privnet-tests
     GeniusYield.Test.Privnet.Blueprint
     GeniusYield.Test.Privnet.Committee
     GeniusYield.Test.Privnet.DRep
+    GeniusYield.Test.Privnet.FeeTracking
     GeniusYield.Test.Privnet.Gov
+    GeniusYield.Test.Privnet.RefInput
     GeniusYield.Test.Privnet.SimpleScripts
     GeniusYield.Test.Privnet.Stake
     GeniusYield.Test.Privnet.Stake.Key
@@ -380,6 +408,8 @@ test-suite atlas-privnet-tests
   -- Dependencies inherited from the library. No need to specify bounds.
   build-depends:
     atlas-cardano,
+    atlas-cardano:privnet,
+    atlas-onchain-common,
     base,
     base16-bytestring,
     bytestring,
@@ -409,6 +439,7 @@ test-suite atlas-unified-tests
   -- Dependencies inherited from the library. No need to specify bounds.
   build-depends:
     atlas-cardano,
+    atlas-cardano:privnet,
     atlas-onchain-common,
     base,
     containers,

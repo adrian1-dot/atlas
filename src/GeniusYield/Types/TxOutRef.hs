@@ -12,6 +12,7 @@ module GeniusYield.Types.TxOutRef (
   txOutRefFromApi,
   txOutRefFromApiTxIdIx,
   wordToApiIx,
+  integralToApiIx,
   txOutRefToApi,
 
   -- * Helpers
@@ -31,6 +32,7 @@ import Codec.CBOR.Write qualified as CBOR
 import Control.Lens ((?~))
 import Data.Aeson qualified as Aeson
 import Data.Attoparsec.ByteString.Char8 qualified as Atto
+import Data.Bits (Bits, toIntegralSized)
 import Data.ByteString.Base16 qualified as Base16
 import Data.ByteString.Lazy qualified as LBS
 import Data.Csv qualified as Csv
@@ -99,8 +101,7 @@ txOutRefFromPlutus (Plutus.TxOutRef tid@(Plutus.TxId (Plutus.BuiltinByteString b
   eix :: Either PlutusToCardanoError Api.TxIx
   eix
     | ix < 0 = Left $ UnknownPlutusToCardanoError $ Text.pack $ "txOutRefFromPlutus: negative txOutRefIdx " ++ show ix
-    | ix > toInteger (maxBound @Word) = Left $ UnknownPlutusToCardanoError $ Text.pack $ "txOutRefFromPlutus: txOutRefIdx " ++ show ix ++ " too large"
-    | otherwise = Right $ Api.TxIx $ fromInteger ix
+    | otherwise = maybe (Left $ UnknownPlutusToCardanoError $ Text.pack $ "txOutRefFromPlutus: txOutRefIdx " ++ show ix ++ " too large") Right $ integralToApiIx ix
 
 {- |
 
@@ -119,20 +120,26 @@ txOutRefFromApi = coerce
 txOutRefFromApiTxIdIx :: Api.TxId -> Api.TxIx -> GYTxOutRef
 txOutRefFromApiTxIdIx txId ix = coerce (Api.TxIn txId ix)
 
+-- | Convert to an output index. 'Nothing' if it's out of range: the ledger limits it to 16 bits.
+integralToApiIx :: (Integral a, Bits a) => a -> Maybe Api.TxIx
+integralToApiIx = fmap Api.TxIx . toIntegralSized
+
+-- | Like 'integralToApiIx', but throws an error if the index is out of range.
 wordToApiIx :: Word -> Api.TxIx
-wordToApiIx = Api.TxIx
+wordToApiIx ix = fromMaybe (error $ "wordToApiIx: output index " <> show ix <> " too large") $ integralToApiIx ix
 
 txOutRefToApi :: GYTxOutRef -> Api.TxIn
 txOutRefToApi = coerce
 
 txOutRefToTuple :: GYTxOutRef -> (GYTxId, Word)
-txOutRefToTuple (GYTxOutRef (Api.TxIn x (Api.TxIx y))) = (txIdFromApi x, y)
+txOutRefToTuple (GYTxOutRef (Api.TxIn x (Api.TxIx y))) = (txIdFromApi x, fromIntegral y)
 
 txOutRefToTuple' :: GYTxOutRef -> (Text, Word)
-txOutRefToTuple' (GYTxOutRef (Api.TxIn x (Api.TxIx y))) = (Api.serialiseToRawBytesHexText x, y)
+txOutRefToTuple' (GYTxOutRef (Api.TxIn x (Api.TxIx y))) = (Api.serialiseToRawBytesHexText x, fromIntegral y)
 
+-- | Throws an error if the index is out of range, see 'wordToApiIx'.
 txOutRefFromTuple :: (GYTxId, Word) -> GYTxOutRef
-txOutRefFromTuple (txIdToApi -> x, y) = GYTxOutRef (Api.TxIn x (Api.TxIx y))
+txOutRefFromTuple (txIdToApi -> x, y) = GYTxOutRef (Api.TxIn x (wordToApiIx y))
 
 {- |
 
@@ -149,9 +156,9 @@ instance Web.FromHttpApiData GYTxOutRef where
     parser = do
       tx <- Base16.decodeLenient <$> Atto.takeWhile1 isHexDigit
       _ <- Atto.char '#'
-      ix <- Atto.decimal
+      ix <- Atto.decimal @Integer >>= maybe (fail "output index too large") pure . integralToApiIx
       tx' <- either (\e -> fail $ "not txid bytes: " <> show tx <> " , error: " <> show e) pure $ Api.deserialiseFromRawBytes Api.AsTxId tx
-      return (GYTxOutRef (Api.TxIn tx' (Api.TxIx ix)))
+      return (GYTxOutRef (Api.TxIn tx' ix))
 
 instance Web.ToHttpApiData GYTxOutRef where
   toUrlPiece = showTxOutRef
@@ -240,7 +247,8 @@ instance Web.FromHttpApiData GYTxOutRefCbor where
       CBOR.TList [CBOR.TList [CBOR.TBytes tx, CBOR.TInt ix], _] -> do
         tx' <- mapLeft (\e -> T.pack $ "not txid bytes: " ++ show tx <> ", error: " <> show e) $ Api.deserialiseFromRawBytes Api.AsTxId tx
         unless (ix >= 0) $ Left "negative ix"
-        return (GYTxOutRefCbor (GYTxOutRef (Api.TxIn tx' (Api.TxIx (fromIntegral ix)))))
+        ix' <- maybe (Left "output index too large") Right $ integralToApiIx ix
+        return (GYTxOutRefCbor (GYTxOutRef (Api.TxIn tx' ix')))
       _ -> Left "Invalid TxIn CBOR structure"
 
 instance Show GYTxOutRefCbor where

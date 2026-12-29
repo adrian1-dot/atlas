@@ -31,8 +31,7 @@ module GeniusYield.Providers.Maestro (
 import Cardano.Api qualified as Api
 import Cardano.Api.Ledger qualified as Api.L
 import Cardano.Api.Ledger qualified as Ledger
-import Cardano.Api.Shelley qualified as Api.S
-import Cardano.Ledger.Alonzo.PParams qualified as Ledger
+import Cardano.Ledger.Coin qualified as Ledger
 import Cardano.Ledger.Conway.PParams (
   ConwayPParams (..),
   THKD (..),
@@ -485,13 +484,13 @@ maestroProtocolParams env = do
   pure $
     Ledger.PParams $
       ConwayPParams
-        { cppMinFeeA = THKD $ Ledger.Coin $ toInteger protocolParametersMinFeeCoefficient
-        , cppMinFeeB = THKD $ Ledger.Coin $ toInteger $ Maestro.asLovelaceLovelace $ Maestro.asAdaAda protocolParametersMinFeeConstant
+        { cppTxFeePerByte = THKD $ Api.L.CoinPerByte $ Ledger.compactCoinOrError $ Ledger.Coin $ toInteger protocolParametersMinFeeCoefficient
+        , cppTxFeeFixed = THKD $ Ledger.compactCoinOrError $ Ledger.Coin $ toInteger $ Maestro.asLovelaceLovelace $ Maestro.asAdaAda protocolParametersMinFeeConstant
         , cppMaxBBSize = THKD $ fromIntegral $ Maestro.asBytesBytes protocolParametersMaxBlockBodySize
         , cppMaxTxSize = THKD $ fromIntegral $ Maestro.asBytesBytes protocolParametersMaxTransactionSize
         , cppMaxBHSize = THKD $ fromIntegral $ Maestro.asBytesBytes protocolParametersMaxBlockHeaderSize
-        , cppKeyDeposit = THKD $ Ledger.Coin $ toInteger $ Maestro.asLovelaceLovelace $ Maestro.asAdaAda protocolParametersStakeCredentialDeposit
-        , cppPoolDeposit = THKD $ Ledger.Coin $ toInteger $ Maestro.asLovelaceLovelace $ Maestro.asAdaAda protocolParametersStakePoolDeposit
+        , cppKeyDeposit = THKD $ Ledger.compactCoinOrError $ Ledger.Coin $ toInteger $ Maestro.asLovelaceLovelace $ Maestro.asAdaAda protocolParametersStakeCredentialDeposit
+        , cppPoolDeposit = THKD $ Ledger.compactCoinOrError $ Ledger.Coin $ toInteger $ Maestro.asLovelaceLovelace $ Maestro.asAdaAda protocolParametersStakePoolDeposit
         , cppEMax =
             THKD $
               Ledger.EpochInterval . fromIntegral $
@@ -503,10 +502,10 @@ maestroProtocolParams env = do
         , cppProtocolVersion =
             Ledger.ProtVer
               { Ledger.pvMajor = Ledger.mkVersion (Maestro.protocolVersionMajor protocolParametersVersion) & fromMaybe (error (errPath <> "Major version received from Maestro is out of bounds"))
-              , Ledger.pvMinor = Maestro.protocolVersionMinor protocolParametersVersion
+              , Ledger.pvMinor = fromIntegral $ Maestro.protocolVersionMinor protocolParametersVersion
               }
-        , cppMinPoolCost = THKD $ Ledger.Coin $ toInteger $ Maestro.asLovelaceLovelace $ Maestro.asAdaAda protocolParametersMinStakePoolCost
-        , cppCoinsPerUTxOByte = THKD $ Api.L.CoinPerByte $ Ledger.Coin $ toInteger protocolParametersMinUtxoDepositCoefficient
+        , cppMinPoolCost = THKD $ Ledger.compactCoinOrError $ Ledger.Coin $ toInteger $ Maestro.asLovelaceLovelace $ Maestro.asAdaAda protocolParametersMinStakePoolCost
+        , cppCoinsPerUTxOByte = THKD $ Api.L.CoinPerByte $ Ledger.compactCoinOrError $ Ledger.Coin $ toInteger protocolParametersMinUtxoDepositCoefficient
         , cppCostModels =
             THKD $
               Ledger.mkCostModels $
@@ -572,23 +571,23 @@ maestroProtocolParams env = do
         , cppCommitteeMinSize = THKD $ fromIntegral protocolParametersConstitutionalCommitteeMinSize
         , cppCommitteeMaxTermLength = THKD (Ledger.EpochInterval $ fromIntegral protocolParametersConstitutionalCommitteeMaxTermLength)
         , cppGovActionLifetime = THKD (Ledger.EpochInterval $ fromIntegral protocolParametersGovernanceActionLifetime)
-        , cppGovActionDeposit = THKD $ Ledger.Coin $ fromIntegral $ Maestro.asLovelaceLovelace $ Maestro.asAdaAda protocolParametersGovernanceActionDeposit
-        , cppDRepDeposit = THKD $ Ledger.Coin $ fromIntegral $ Maestro.asLovelaceLovelace $ Maestro.asAdaAda protocolParametersDelegateRepresentativeDeposit
+        , cppGovActionDeposit = THKD $ Ledger.compactCoinOrError $ Ledger.Coin $ fromIntegral $ Maestro.asLovelaceLovelace $ Maestro.asAdaAda protocolParametersGovernanceActionDeposit
+        , cppDRepDeposit = THKD $ Ledger.compactCoinOrError $ Ledger.Coin $ fromIntegral $ Maestro.asLovelaceLovelace $ Maestro.asAdaAda protocolParametersDelegateRepresentativeDeposit
         , cppDRepActivity = THKD (Ledger.EpochInterval $ fromIntegral protocolParametersDelegateRepresentativeMaxIdleTime)
         , cppMinFeeRefScriptCostPerByte = THKD $ unsafeBoundRational $ Maestro.minFeeReferenceScriptsBase protocolParametersMinFeeReferenceScripts
         }
  where
   errPath = "GeniusYield.Providers.Maestro.maestroProtocolParams: "
 
--- | Returns a set of all Stake Pool's 'Api.S.PoolId'.
-maestroStakePools :: Maestro.MaestroEnv 'Maestro.V1 -> IO (Set Api.S.PoolId)
+-- | Returns a set of all Stake Pool's '(Api.Hash Api.StakePoolKey)'.
+maestroStakePools :: Maestro.MaestroEnv 'Maestro.V1 -> IO (Set (Api.Hash Api.StakePoolKey))
 maestroStakePools env = do
   stkPoolsWithTicker <- handleMaestroError locationIdent <=< try $ Maestro.allPages (Maestro.listPools env)
   let stkPools = map (\(Maestro.PoolListInfo poolId _ticker) -> coerce poolId :: Text) stkPoolsWithTicker
   -- The pool ids returned by Maestro are in bech32.
   let poolIdsEith =
         traverse
-          (Api.deserialiseFromBech32 (Api.proxyToAsType $ Proxy @Api.S.PoolId))
+          (Api.deserialiseFromBech32 @(Api.Hash Api.StakePoolKey))
           stkPools
   case poolIdsEith of
     -- Deserialization failure shouldn't happen on Maestro returned pool id.
@@ -615,6 +614,7 @@ maestroEraHistory env = do
       { boundTime = CTime.RelativeTime $ Maestro.eraBoundTimeSeconds eraBoundTime
       , boundSlot = CSlot.SlotNo $ fromIntegral eraBoundSlot
       , boundEpoch = CSlot.EpochNo $ fromIntegral eraBoundEpoch
+      , boundNextPerasRound = 0
       }
   mkEraParams Maestro.EraParameters {eraParametersEpochLength, eraParametersSlotLength, eraParametersSafeZone} =
     Ouroboros.EraParams
@@ -622,6 +622,7 @@ maestroEraHistory env = do
       , eraSlotLength = CTime.mkSlotLength $ Maestro.epochSlotLengthMilliseconds eraParametersSlotLength / 1000
       , eraSafeZone = Ouroboros.StandardSafeZone $ fromJust eraParametersSafeZone
       , eraGenesisWin = fromIntegral $ fromJust eraParametersSafeZone -- TODO: Get it from provider? It is supposed to be 3k/f where k is security parameter (at present 2160) and f is active slot coefficient. Usually ledger set the safe zone size such that it guarantees at least k blocks...
+      , eraPerasRoundLength = Ouroboros.NoPerasEnabled
       }
   mkEra Maestro.EraSummary {eraSummaryStart, eraSummaryEnd, eraSummaryParameters} =
     Ouroboros.EraSummary

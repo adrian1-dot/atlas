@@ -15,6 +15,7 @@ module GeniusYield.Types.Certificate (
 ) where
 
 import Cardano.Api qualified as Api
+import Cardano.Api.Experimental.Certificate qualified as Exp
 import Cardano.Ledger.Api qualified as Ledger
 import Cardano.Ledger.BaseTypes qualified as Ledger
 import Cardano.Ledger.Coin qualified as Ledger
@@ -95,33 +96,36 @@ finaliseCert pp = \case
   Ledger.Coin ppDRepDeposit = pp ^. Ledger.ppDRepDepositL
   ppDRepDeposit' :: Natural = fromIntegral ppDRepDeposit
 
-certificateToApi :: GYCertificate -> Api.Certificate ApiEra
+certificateToApi :: GYCertificate -> Exp.Certificate (Api.ShelleyLedgerEra ApiEra)
 certificateToApi = \case
   GYStakeAddressRegistrationCertificate dep sc ->
-    Api.makeStakeAddressRegistrationCertificate
-      . Api.StakeAddrRegistrationConway Api.ConwayEraOnwardsConway (fromIntegral dep)
-      $ f sc
+    Exp.makeStakeAddressRegistrationCertificate @ApiEra (f sc) (fromIntegral dep)
   GYStakeAddressDeregistrationCertificate ref sc ->
-    Api.makeStakeAddressUnregistrationCertificate
-      . Api.StakeAddrRegistrationConway Api.ConwayEraOnwardsConway (fromIntegral ref)
-      $ f sc
+    Exp.makeStakeAddressUnregistrationCertificate @ApiEra (f sc) (fromIntegral ref)
   GYStakeAddressDelegationCertificate sc del ->
-    Api.makeStakeAddressDelegationCertificate $
-      Api.StakeDelegationRequirementsConwayOnwards Api.ConwayEraOnwardsConway (f sc) (g del)
-  GYStakeAddressRegistrationDelegationCertificate dep sc del -> Api.makeStakeAddressAndDRepDelegationCertificate Api.ConwayEraOnwardsConway (f sc) (g del) (fromIntegral dep)
-  GYDRepRegistrationCertificate dep cred manchor -> Api.makeDrepRegistrationCertificate (Api.DRepRegistrationRequirements Api.ConwayEraOnwardsConway (credentialToLedger cred) (fromIntegral dep)) (anchorToLedger <$> manchor)
-  GYDRepUpdateCertificate cred manchor -> Api.makeDrepUpdateCertificate (Api.DRepUpdateRequirements Api.ConwayEraOnwardsConway (credentialToLedger cred)) (anchorToLedger <$> manchor)
-  GYDRepUnregistrationCertificate cred refund -> Api.makeDrepUnregistrationCertificate (Api.DRepUnregistrationRequirements Api.ConwayEraOnwardsConway (credentialToLedger cred) (fromIntegral refund))
-  GYStakePoolRegistrationCertificate poolParams -> Api.makeStakePoolRegistrationCertificate (Api.StakePoolRegistrationRequirementsConwayOnwards Api.ConwayEraOnwardsConway (poolParamsToLedger poolParams))
-  GYStakePoolRetirementCertificate poolId epoch -> Api.makeStakePoolRetirementCertificate (Api.StakePoolRetirementRequirementsConwayOnwards Api.ConwayEraOnwardsConway (keyHashToApi poolId) (epochNoToLedger epoch))
-  GYCommitteeHotKeyAuthCertificate cold hot -> Api.makeCommitteeHotKeyAuthorizationCertificate (Api.CommitteeHotKeyAuthorizationRequirements Api.ConwayEraOnwardsConway (credentialToLedger cold) (credentialToLedger hot))
-  GYCommitteeColdKeyResignationCertificate cold manchor -> Api.makeCommitteeColdkeyResignationCertificate (Api.CommitteeColdkeyResignationRequirements Api.ConwayEraOnwardsConway (credentialToLedger cold) (anchorToLedger <$> manchor))
+    Exp.makeStakeAddressDelegationCertificate @ApiEra (f sc) (g del)
+  GYStakeAddressRegistrationDelegationCertificate dep sc del ->
+    Exp.makeStakeAddressAndDRepDelegationCertificate @ApiEra (f sc) (g del) (fromIntegral dep)
+  GYDRepRegistrationCertificate dep cred manchor ->
+    Exp.makeDrepRegistrationCertificate @ApiEra (credentialToLedger cred) (fromIntegral dep) (anchorToLedger <$> manchor)
+  GYDRepUpdateCertificate cred manchor ->
+    Exp.makeDrepUpdateCertificate @ApiEra (credentialToLedger cred) (anchorToLedger <$> manchor)
+  GYDRepUnregistrationCertificate cred refund ->
+    Exp.makeDrepUnregistrationCertificate @ApiEra (credentialToLedger cred) (fromIntegral refund)
+  GYStakePoolRegistrationCertificate poolParams ->
+    Exp.makeStakePoolRegistrationCertificate @ApiEra (poolParamsToLedger poolParams)
+  GYStakePoolRetirementCertificate poolId epoch ->
+    Exp.makeStakePoolRetirementCertificate @ApiEra (keyHashToApi poolId) (epochNoToLedger epoch)
+  GYCommitteeHotKeyAuthCertificate cold hot ->
+    Exp.makeCommitteeHotKeyAuthorizationCertificate @ApiEra (credentialToLedger cold) (credentialToLedger hot)
+  GYCommitteeColdKeyResignationCertificate cold manchor ->
+    Exp.makeCommitteeColdkeyResignationCertificate @ApiEra (credentialToLedger cold) (anchorToLedger <$> manchor)
  where
   f = stakeCredentialToApi
   g = delegateeToLedger
 
-certificateFromApiMaybe :: Api.Certificate ApiEra -> Maybe GYCertificate
-certificateFromApiMaybe (Api.ConwayCertificate _ x) = case x of
+certificateFromApiMaybe :: Exp.Certificate (Api.ShelleyLedgerEra ApiEra) -> Maybe GYCertificate
+certificateFromApiMaybe (Exp.Certificate x) = case x of
   Ledger.ConwayTxCertDeleg delCert -> case delCert of
     Ledger.ConwayRegCert sc (Ledger.SJust dep) -> Just $ GYStakeAddressRegistrationCertificate (fromIntegral dep) (f sc)
     Ledger.ConwayRegCert _ Ledger.SNothing -> Nothing
@@ -141,7 +145,6 @@ certificateFromApiMaybe (Api.ConwayCertificate _ x) = case x of
  where
   f = stakeCredentialFromLedger
   g = delegateeFromLedger
-certificateFromApiMaybe _ = Nothing
 
 -- | This casts relevant credentials to stake credentials as that's how cardano-api treats these under the hood, which is nonetheless ugly.
 certificateToStakeCredential :: GYCertificate -> GYStakeCredential

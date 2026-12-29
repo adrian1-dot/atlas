@@ -42,7 +42,7 @@ module GeniusYield.Types.Governance (
 
 import Cardano.Api.Ledger (maybeToStrictMaybe, strictMaybeToMaybe)
 import Cardano.Api.Ledger qualified as Ledger
-import Cardano.Api.Shelley qualified as Api
+import Cardano.Api qualified as Api
 import Cardano.Ledger.Conway qualified as Conway
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
@@ -234,7 +234,7 @@ govActionToLedger ga = case ga of
  where
   ms = maybeToStrictMaybe
 
-  castPurpose :: GYGovActionId -> Ledger.GovPurposeId p Conway.ConwayEra
+  castPurpose :: GYGovActionId -> Ledger.GovPurposeId p
   castPurpose = Ledger.GovPurposeId . govActionIdToLedger
 
   castPurposeM mgid = ms $ castPurpose <$> mgid

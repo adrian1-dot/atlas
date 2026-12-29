@@ -1,4 +1,5 @@
 module GeniusYield.Test.Providers (
+  providersOnlineTests,
   providersTests,
 ) where
 
@@ -76,136 +77,24 @@ import GeniusYield.Types.Era
 import Maestro.Types.V1 qualified as Maestro
 import Web.HttpApiData (ToHttpApiData (..))
 
-providersTests :: [GYCoreConfig] -> Text.Text -> GYNetworkId -> TestTree
-providersTests configs pToken netId = testGroup "Providers" [testGroup "Maestro" (maestroTests pToken netId), providersMashupTests configs, utxoRpcProviderTests]
+-- | Provider tests that need no network access.
+providersTests :: TestTree
+providersTests = testGroup "Providers" [maestroTranslationTests, utxoRpcProviderTests]
 
-maestroTests :: Text.Text -> GYNetworkId -> [TestTree]
-maestroTests token netId =
-  [ testGroup
-      "Maestro Provider GYQueryUTxO"
-      [ goldenTestUtxos "UtxosAtAddress Simple" (getUTxOsAtAddress simpleQueryAddress token) (getFileUTxOs simpleAddressPath)
-      , goldenTestUtxos "UtxosAtAddress Complex" (getUTxOsAtAddress queryAddress1 token) (getFileUTxOs complexAddressPath)
-      , goldenTestUtxos "UtxosAtAddresses" (getUTxOsAtAddresses [queryAddress1, queryAddress2, queryAddress3] token) (getFileUTxOs utxosAtAddressesPath)
-      , goldenTestUtxos "UtxoAtRef" (getUTxOAtRef mockQueryTxOutRef token) (getFileUTxOs utxoAtRefPath)
-      , goldenTestRefs "UtxosRefsAtAddress" (getUTxOsRefsAtAddress simpleQueryAddress token) (getFileRefs simpleAddressPath)
-      ]
-  , testGroup
-      "MaestroUtxo to GYUTxO translation"
-      [ testCase "Invalid Address" $ do
-          let expected = Left DeserializeErrorAddress
-              res =
-                utxoFromMaestro $
-                  Maestro.UtxoWithBytes
-                    { utxoWithBytesTxHash = mockTxId
-                    , utxoWithBytesIndex = mockTxIx
-                    , utxoWithBytesAssets = []
-                    , utxoWithBytesAddress = "invalidaddress"
-                    , utxoWithBytesDatum = Nothing
-                    , utxoWithBytesReferenceScript = Nothing
-                    , utxoWithBytesTxoutCbor = Nothing
-                    }
-          res @?= expected
-      , testCase "Invalid UTxORef" $ do
-          let expected = Left (DeserializeErrorHex "GYTxOutRef: Failed reading: takeWhile1")
-              res =
-                utxoFromMaestro $
-                  Maestro.UtxoWithBytes
-                    { utxoWithBytesTxHash = "invalidhash"
-                    , utxoWithBytesIndex = mockTxIx
-                    , utxoWithBytesAssets = []
-                    , utxoWithBytesAddress = mockAddressB32
-                    , utxoWithBytesDatum = Nothing
-                    , utxoWithBytesReferenceScript = Nothing
-                    , utxoWithBytesTxoutCbor = Nothing
-                    }
-          res @?= expected
-      , testCase "Simplest Case" $ do
-          let expected =
-                Right
-                  GYUTxO
-                    { utxoRef = mockTxOutRef
-                    , utxoAddress = mockAddress
-                    , utxoValue = valueFromList []
-                    , utxoOutDatum = GYOutDatumNone
-                    , utxoRefScript = Nothing
-                    }
-              res = utxoFromMaestro $ mockMaestroUtxo [] Nothing Nothing
-          res @?= expected
-      , testCase "Some Adas" $ do
-          let expected =
-                Right
-                  GYUTxO
-                    { utxoRef = mockTxOutRef
-                    , utxoAddress = mockAddress
-                    , utxoValue = valueFromLovelace 100_000_000
-                    , utxoOutDatum = GYOutDatumNone
-                    , utxoRefScript = Nothing
-                    }
-              res = utxoFromMaestro $ mockMaestroUtxo [maestroAssetFromLovelace 100_000_000] Nothing Nothing
-          res @?= expected
-      , testCase "Some Adas and tokens" $ do
-          let expected =
-                Right
-                  GYUTxO
-                    { utxoRef = mockTxOutRef
-                    , utxoAddress = mockAddress
-                    , utxoValue =
-                        valueFromList
-                          [ (GYLovelace, 100_000_000)
-                          , (mockAssetA, 100)
-                          , (mockAssetEmptyName, 1000)
-                          ]
-                    , utxoOutDatum = GYOutDatumNone
-                    , utxoRefScript = Nothing
-                    }
-              res =
-                utxoFromMaestro $
-                  mockMaestroUtxo
-                    [ maestroAssetFromLovelace 100_000_000
-                    , maestroAssetSingleton mockAssetA 100
-                    , maestroAssetSingleton mockAssetEmptyName 1000
-                    ]
-                    Nothing
-                    Nothing
-          res @?= expected
-      , testCase "Datum Hash" $ do
-          let expected =
-                Right
-                  GYUTxO
-                    { utxoRef = mockTxOutRef
-                    , utxoAddress = mockAddress
-                    , utxoValue = valueFromList []
-                    , utxoOutDatum = GYOutDatumHash (fromJust $ datumHashFromHex $ Text.unpack mockDatumHashHex)
-                    , utxoRefScript = Nothing
-                    }
-              res = utxoFromMaestro $ mockMaestroUtxo [] (Just maestroDatumHash) Nothing
-          res @?= expected
-      , testCase "Datum Inline" $ do
-          let expected =
-                Right
-                  GYUTxO
-                    { utxoRef = mockTxOutRef
-                    , utxoAddress = mockAddress
-                    , utxoValue = valueFromList []
-                    , utxoOutDatum = GYOutDatumInline $ datumFromApi' $ either (error "Unable to read mock datum") id $ Api.scriptDataFromJson Api.ScriptDataJsonDetailedSchema mockScriptDataDetailed
-                    , utxoRefScript = Nothing
-                    }
-              res = utxoFromMaestro $ mockMaestroUtxo [] (Just maestroInlineDatum) Nothing
-          res @?= expected
-      , testCase "Ref Script" $ do
-          let expected =
-                Right
-                  GYUTxO
-                    { utxoRef = mockTxOutRef
-                    , utxoAddress = mockAddress
-                    , utxoValue = valueFromList []
-                    , utxoOutDatum = GYOutDatumNone
-                    , utxoRefScript = GYPlutusScript <$> scriptFromCBOR @'PlutusV2 mockScriptCBOR
-                    }
-              res = utxoFromMaestro $ mockMaestroUtxo [] Nothing (Just mockMaestroScript)
-          res @?= expected
-      ]
-  ]
+-- | Provider tests that query live providers.
+providersOnlineTests :: [GYCoreConfig] -> Text.Text -> GYNetworkId -> TestTree
+providersOnlineTests configs pToken netId = testGroup "Providers Online" [maestroQueryTests pToken netId, providersMashupTests configs]
+
+maestroQueryTests :: Text.Text -> GYNetworkId -> TestTree
+maestroQueryTests token netId =
+  testGroup
+    "Maestro Provider GYQueryUTxO"
+    [ goldenTestUtxos "UtxosAtAddress Simple" (getUTxOsAtAddress simpleQueryAddress token) (getFileUTxOs simpleAddressPath)
+    , goldenTestUtxos "UtxosAtAddress Complex" (getUTxOsAtAddress queryAddress1 token) (getFileUTxOs complexAddressPath)
+    , goldenTestUtxos "UtxosAtAddresses" (getUTxOsAtAddresses [queryAddress1, queryAddress2, queryAddress3] token) (getFileUTxOs utxosAtAddressesPath)
+    , goldenTestUtxos "UtxoAtRef" (getUTxOAtRef mockQueryTxOutRef token) (getFileUTxOs utxoAtRefPath)
+    , goldenTestRefs "UtxosRefsAtAddress" (getUTxOsRefsAtAddress simpleQueryAddress token) (getFileRefs simpleAddressPath)
+    ]
  where
   getQueryUtxo :: Text.Text -> IO GYQueryUTxO
   getQueryUtxo pToken = maestroQueryUtxo <$> networkIdToMaestroEnv pToken netId
@@ -274,6 +163,125 @@ maestroTests token netId =
   goldenTestRefs :: TestName -> IO [GYTxOutRef] -> IO [GYTxOutRef] -> TestTree
   goldenTestRefs name queryData getFileData =
     goldenTest name queryData getFileData compareRefs updateGolden
+
+maestroTranslationTests :: TestTree
+maestroTranslationTests =
+  testGroup
+    "MaestroUtxo to GYUTxO translation"
+    [ testCase "Invalid Address" $ do
+        let expected = Left DeserializeErrorAddress
+            res =
+              utxoFromMaestro $
+                Maestro.UtxoWithBytes
+                  { utxoWithBytesTxHash = mockTxId
+                  , utxoWithBytesIndex = mockTxIx
+                  , utxoWithBytesAssets = []
+                  , utxoWithBytesAddress = "invalidaddress"
+                  , utxoWithBytesDatum = Nothing
+                  , utxoWithBytesReferenceScript = Nothing
+                  , utxoWithBytesTxoutCbor = Nothing
+                  }
+        res @?= expected
+    , testCase "Invalid UTxORef" $ do
+        let expected = Left (DeserializeErrorHex "GYTxOutRef: Failed reading: takeWhile1")
+            res =
+              utxoFromMaestro $
+                Maestro.UtxoWithBytes
+                  { utxoWithBytesTxHash = "invalidhash"
+                  , utxoWithBytesIndex = mockTxIx
+                  , utxoWithBytesAssets = []
+                  , utxoWithBytesAddress = mockAddressB32
+                  , utxoWithBytesDatum = Nothing
+                  , utxoWithBytesReferenceScript = Nothing
+                  , utxoWithBytesTxoutCbor = Nothing
+                  }
+        res @?= expected
+    , testCase "Simplest Case" $ do
+        let expected =
+              Right
+                GYUTxO
+                  { utxoRef = mockTxOutRef
+                  , utxoAddress = mockAddress
+                  , utxoValue = valueFromList []
+                  , utxoOutDatum = GYOutDatumNone
+                  , utxoRefScript = Nothing
+                  }
+            res = utxoFromMaestro $ mockMaestroUtxo [] Nothing Nothing
+        res @?= expected
+    , testCase "Some Adas" $ do
+        let expected =
+              Right
+                GYUTxO
+                  { utxoRef = mockTxOutRef
+                  , utxoAddress = mockAddress
+                  , utxoValue = valueFromLovelace 100_000_000
+                  , utxoOutDatum = GYOutDatumNone
+                  , utxoRefScript = Nothing
+                  }
+            res = utxoFromMaestro $ mockMaestroUtxo [maestroAssetFromLovelace 100_000_000] Nothing Nothing
+        res @?= expected
+    , testCase "Some Adas and tokens" $ do
+        let expected =
+              Right
+                GYUTxO
+                  { utxoRef = mockTxOutRef
+                  , utxoAddress = mockAddress
+                  , utxoValue =
+                      valueFromList
+                        [ (GYLovelace, 100_000_000)
+                        , (mockAssetA, 100)
+                        , (mockAssetEmptyName, 1000)
+                        ]
+                  , utxoOutDatum = GYOutDatumNone
+                  , utxoRefScript = Nothing
+                  }
+            res =
+              utxoFromMaestro $
+                mockMaestroUtxo
+                  [ maestroAssetFromLovelace 100_000_000
+                  , maestroAssetSingleton mockAssetA 100
+                  , maestroAssetSingleton mockAssetEmptyName 1000
+                  ]
+                  Nothing
+                  Nothing
+        res @?= expected
+    , testCase "Datum Hash" $ do
+        let expected =
+              Right
+                GYUTxO
+                  { utxoRef = mockTxOutRef
+                  , utxoAddress = mockAddress
+                  , utxoValue = valueFromList []
+                  , utxoOutDatum = GYOutDatumHash (fromJust $ datumHashFromHex $ Text.unpack mockDatumHashHex)
+                  , utxoRefScript = Nothing
+                  }
+            res = utxoFromMaestro $ mockMaestroUtxo [] (Just maestroDatumHash) Nothing
+        res @?= expected
+    , testCase "Datum Inline" $ do
+        let expected =
+              Right
+                GYUTxO
+                  { utxoRef = mockTxOutRef
+                  , utxoAddress = mockAddress
+                  , utxoValue = valueFromList []
+                  , utxoOutDatum = GYOutDatumInline $ datumFromApi' $ either (error "Unable to read mock datum") id $ Api.scriptDataFromJson Api.ScriptDataJsonDetailedSchema mockScriptDataDetailed
+                  , utxoRefScript = Nothing
+                  }
+            res = utxoFromMaestro $ mockMaestroUtxo [] (Just maestroInlineDatum) Nothing
+        res @?= expected
+    , testCase "Ref Script" $ do
+        let expected =
+              Right
+                GYUTxO
+                  { utxoRef = mockTxOutRef
+                  , utxoAddress = mockAddress
+                  , utxoValue = valueFromList []
+                  , utxoOutDatum = GYOutDatumNone
+                  , utxoRefScript = GYPlutusScript <$> scriptFromCBOR @'PlutusV2 mockScriptCBOR
+                  }
+            res = utxoFromMaestro $ mockMaestroUtxo [] Nothing (Just mockMaestroScript)
+        res @?= expected
+    ]
 
 -------------------------------------------------------------------------------
 -- Mock Values

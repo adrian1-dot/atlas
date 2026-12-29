@@ -755,7 +755,7 @@ parseAssetClassCore' msep tkParser t = Atto.parseOnly parser (TE.encodeUtf8 t)
   parser :: Atto.Parser GYAssetClass
   parser = do
     cs <- Atto.take 56
-    case Api.deserialiseFromRawBytesHex Api.AsPolicyId cs of
+    case Api.deserialiseFromRawBytesHex @Api.PolicyId cs of
       Left x -> fail $ "Invalid currency symbol: " ++ show cs ++ "; Reason: " ++ show x
       Right cs' -> do
         for_ msep (void . Atto.char)
@@ -892,10 +892,10 @@ tokenNameFromBS bs
   | otherwise = Just (GYTokenName bs)
 
 tokenNameToApi :: GYTokenName -> Api.AssetName
-tokenNameToApi = coerce
+tokenNameToApi (GYTokenName bs) = fromMaybe (error "tokenNameToApi: absurd, token name longer than 32 bytes") $ Api.mkAssetName bs
 
 tokenNameFromApi :: Api.AssetName -> GYTokenName
-tokenNameFromApi = coerce
+tokenNameFromApi = GYTokenName . Api.serialiseToRawBytes
 
 tokenNameFromHex :: Text -> Either Text GYTokenName
 tokenNameFromHex = Web.parseUrlPiece

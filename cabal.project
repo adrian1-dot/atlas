@@ -9,172 +9,39 @@ repository cardano-haskell-packages
     c00aae8461a256275598500ea0e187588c35a5d5d7454fb57eac18d9edb86a56
     d4a35cd3121aa00d18544bb0ac01c3e1691d618f462c46129271bccf39f7e8ee
 
-packages: .
-packages: plutus/atlas-onchain-common
-          https://hackage.haskell.org/package/utxorpc-0.0.19.2/utxorpc-0.0.19.2.tar.gz
+packages:
+  .
+  plutus/atlas-onchain-common
+  https://hackage.haskell.org/package/utxorpc-0.0.19.2/utxorpc-0.0.19.2.tar.gz
 
--- Patched grapesy fork: idle-timeout + keepalive-ping fields, needed by
--- GYConfig.hs's HTTP2Settings wiring. Upstream PR:
--- https://github.com/well-typed/grapesy/pull/380 (open, not merged) --
--- pinned to the fork branch until it lands.
---
--- Only applies when this cabal.project is used directly; downstream
--- consumers must pin the same fork themselves (their cabal.project is
--- never consulted, only this repo's .cabal bounds are).
-source-repository-package
-  type: git
-  location: https://github.com/adrian1-dot/grapesy.git
-  tag: f249096fd7a985d38440e2f3b603f7a45a93a5ca
-  subdir: grapesy
-
-tests: true
-
--- hedgehog-extras-0.7.2.0's Test/Unit.hs relies on hw-prelude re-exporting MonadIO
--- (fixed upstream in hedgehog-extras-0.10.1.0 by importing it explicitly instead).
--- Force a recent-enough hw-prelude so that re-export is actually present.
-constraints: hw-prelude >= 0.0.5
-
--- ouroboros-consensus-cardano-0.23.0.0's Mempool.hs uses Data.Validation's
--- pre-1.2 `validate`/`toEither` API (removed/renamed in validation-1.2.0's
--- redesign). Pin to the last version that still has them; unbounded upstream,
--- only dependent in the plan is ouroboros-consensus-cardano.
-constraints: validation ==1.1.5
-
--- cardano-node-10.3.1's Parsers.hs calls OptI.renderShowS, which
--- optparse-applicative-fork stopped re-exporting between 0.18.1.0 and
--- 0.19.0.0 (still imported/used internally, just dropped from the export
--- list). cardano-node.cabal only declares `>= 0.18.1`, no upper bound.
--- Pin to the last fork release that still exports it; only 4 dependents
--- in the plan (cardano-node/cardano-cli/cardano-testnet/trace-dispatcher).
-constraints: optparse-applicative-fork ==0.18.1.0
-
--- atlas-cardano's own GeniusYield.Types.OpenApi converts between swagger2's
--- and openapi3's Schema types via each package's private InsOrdHashMap
--- compat shim (both vendor their own, by design, to insulate against
--- insert-ordered-containers-0.3's breaking change). Both are unbounded in
--- atlas-cardano.cabal; the widened index moved them from the
--- known-good-and-frozen 3.2.4/2.8.9 pair to 3.2.5/2.9.1, whose shims no
--- longer unify. Pin back to the pair the original freeze verified worked.
-constraints: openapi3 ==3.2.4, swagger2 ==2.8.9
-
--- repeating the index-state for hackage to work around hackage.nix parsing limitation
-index-state: 2026-09-18T19:12:00Z
-
--- NOTE: Do not bump chap index beyond that used by target cardano-node version.
-index-state:
-  , hackage.haskell.org 2026-09-18T19:12:00Z
-  , cardano-haskell-packages 2026-09-15T21:40:46Z
-
--- TODO: Default value should be @direct@ in upcoming 3.10 version of cabal, omit this line then.
+tests: True
 test-show-details: direct
 
-package cardano-crypto-praos
-  flags: -external-libsodium-vrf
+-- cardano-node 12.0.1's own index states. Do not move the CHaP one past the
+-- node release this project targets.
+index-state:
+  , hackage.haskell.org 2026-12-21T01:17:10Z
+  , cardano-haskell-packages 2026-12-24T11:21:37Z
 
--- TODO: Temporary, until https://github.com/maestro-org/haskell-sdk/pull/79 is merged.
+-- maestro-sdk is on neither Hackage nor CHaP.
 source-repository-package
   type: git
-  location: https://github.com/sourabhxyz/haskell-sdk
-  tag: 1e84ccb43aa0f56dd2776e64a9a7341441fc623e
-  --sha256: sha256-O9WSVdqZfKYHt5IBCF3+nknswNl/VH8/FTmTW/iAgb8=
-
--- TODO: Temporary, until proposed changes are in upstream (track https://github.com/mlabs-haskell/clb/pull/73)
-source-repository-package
-  type: git
-  location: https://github.com/mlabs-haskell/clb
-  tag: f33e486279029c6dc38a4527ff587443f8cdf373
-  --sha256: sha256-77CoSzJEwZDGtkcquPcP6INdO2eDHqAwZ8o04ybMhrQ=
-  subdir:
-    clb
-
-package postgresql-libpq
-  flags: +use-pkg-config
-
-source-repository-package
-  type: git
-  location: https://github.com/blockfrost/blockfrost-haskell
-  tag: client-0.11.0.0
-  subdir: blockfrost-client
-          blockfrost-client-core
-          blockfrost-api
-
--- Temporary until latest version is available on Hackage (or CHaP for that matter). Track https://github.com/IntersectMBO/cardano-addresses/issues/294.
-source-repository-package
-  type: git
-  location: https://github.com/IntersectMBO/cardano-addresses
-  tag: d611632fc3d616d5b4038a70f864bf2613c125d0
-  --sha256: sha256-vQ2XB95kw05IZuRkyK4cPQtaKZ1bZAoLtN9GrOOwQvM=
-
------- Following is mostly from @cardano-node@'s @cabal.project@ file. -------
+  location: https://github.com/maestro-org/haskell-sdk
+  tag: 59a5ee72ecf4ba4f1979fe462a69a33da69a6ef7
 
 allow-newer:
-    katip:Win32
-  , ekg-wai:time
+  , maestro-sdk:http-client-tls
 
-if impl (ghc >= 9.10)
-  allow-newer:
-    -- https://github.com/biocad/openapi3/pull/108 or https://github.com/biocad/openapi3/pull/109.
-    , openapi3:base
-    , openapi3:template-haskell
+-- Avoids the liburing system library. Only cardano-node's LSM ledger backend
+-- (pulled in by cardano-testnet) uses it.
+package blockio
+  flags: +serialblockio
 
-    , clb:base
+-- Every warning is an error here and in CI, but not for packages that depend
+-- on Atlas. cardano-api 12 deprecates the transaction types we still build
+-- Conway transactions with, so deprecations stay warnings for now.
+package atlas-cardano
+  ghc-options: -Werror -Wwarn=deprecations
 
-if impl (ghc >= 9.12)
-  allow-newer:
-    -- https://github.com/phadej/vec/issues/118
-    , bin:base
-    , fin:base
-    , ral:base
-
-    -- https://github.com/haskellari/tree-diff/issues/97
-    , tree-diff:base
-
-    -- https://github.com/kapralVV/Unique/issues/11
-    , Unique:hashable
-
-    -- https://github.com/fizruk/http-api-data/pull/146
-    , http-api-data:base
-
-    -- https://github.com/ocharles/libsystemd-journal/pull/32
-    , libsystemd-journal:base
-
-    -- https://github.com/Gabriella439/Haskell-Pipes-Safe-Library/pull/70
-    , pipes-safe:base
-
-    -- https://github.com/haskell-servant/servant/pull/1810
-    , servant:base
-    , servant-server:base
-
-    -- https://github.com/IntersectMBO/ouroboros-consensus/blob/main/cabal.project#L70-L74
-    , ouroboros-network-protocols:base
-    , ouroboros-network-framework:base
-    , ouroboros-network-api:base
-    , network-mux:base
-    , ouroboros-network:base
-    , cardano-ping:base
-
-    -- https://github.com/GetShopTV/swagger2/pull/257
-    , swagger2:base
-    , swagger2:template-haskell
-    , swagger2:time
-    , swagger2:containers
-    , insert-ordered-containers:base
-    , insert-ordered-containers:hashable
-    , hashable:base
-
-    -- https://github.com/haskellari/postgresql-simple/pull/153
-    , postgresql-simple:base
-    , postgresql-simple:template-haskell
-
--- Using RDRAND instead of /dev/urandom as an entropy source for key
--- generation is dubious. Set the flag so we use /dev/urandom by default.
-package cryptonite
-  flags: -support_rdrand
-
-package cardano-node
-  flags: -systemd
-
-package bitvec
-  flags: -simd
-
--------- End contents from @cardano-node@'s @cabal.project@ file. --------
+package atlas-onchain-common
+  ghc-options: -Werror -Wwarn=deprecations

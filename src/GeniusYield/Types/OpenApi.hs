@@ -3,6 +3,7 @@
 module GeniusYield.Types.OpenApi where
 
 import Control.Lens ((&), (.~), (^.))
+import Data.Bifunctor (second)
 import Data.Data (Typeable)
 import Data.OpenApi (OpenApiType (..))
 import Data.OpenApi qualified as OpenApi
@@ -10,6 +11,12 @@ import Data.OpenApi.Declare qualified as OpenApi
 import Data.Swagger qualified as Swagger
 import Data.Swagger.Declare qualified as Swagger
 import Data.Swagger.Internal qualified as Swagger
+import GHC.IsList (IsList (..))
+
+-- | Convert the values of an insertion-ordered map. @swagger2@ and @openapi3@
+-- each have their own map type.
+convertMap :: (IsList m, IsList n, Item m ~ (k, a), Item n ~ (k, b)) => (a -> b) -> m -> n
+convertMap f = fromList . map (second f) . toList
 
 -- | Lift a @Swagger.Schema@ to an @OpenApi.Schema@.
 liftSwaggerSchema :: Swagger.Schema -> OpenApi.Schema
@@ -19,7 +26,7 @@ liftSwaggerSchema swaggerSchema =
     & OpenApi.description .~ swaggerSchema ^. Swagger.description
     & OpenApi.required .~ swaggerSchema ^. Swagger.required
     & OpenApi.allOf .~ (fmap convertSwaggerReferencedSchema <$> swaggerSchema ^. Swagger.allOf)
-    & OpenApi.properties .~ (convertSwaggerReferencedSchema <$> swaggerSchema ^. Swagger.properties)
+    & OpenApi.properties .~ convertMap convertSwaggerReferencedSchema (swaggerSchema ^. Swagger.properties)
     & OpenApi.additionalProperties .~ (convertSwaggerAdditionalProperties <$> swaggerSchema ^. Swagger.additionalProperties)
     & OpenApi.readOnly .~ swaggerSchema ^. Swagger.readOnly
     & OpenApi.example .~ swaggerSchema ^. Swagger.example
@@ -77,7 +84,7 @@ liftSwaggerDec :: Swagger.Declare (Swagger.Definitions Swagger.Schema) Swagger.N
 liftSwaggerDec swaggerDeclare =
   let (swaggerSchemas, swaggerNamedSchema) = Swagger.runDeclare swaggerDeclare mempty
       openApiNamedSchema = convertNamedSchema swaggerNamedSchema
-      openApiSchemas = liftSwaggerSchema <$> swaggerSchemas
+      openApiSchemas = convertMap liftSwaggerSchema swaggerSchemas
    in OpenApi.DeclareT $ \_ -> pure (openApiSchemas, openApiNamedSchema)
 
 instance {-# OVERLAPPABLE #-} (Swagger.ToSchema a, Typeable a) => OpenApi.ToSchema a where
