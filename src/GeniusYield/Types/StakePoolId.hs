@@ -59,7 +59,7 @@ stakePoolIdToApi = keyHashToApi
 
 {- |
 
->>> stakePoolIdFromApi "c485ab20bd3f105e59f3c50a0d3fbaf615a51f70a1c6d29d00a1fd27"
+>>> stakePoolIdFromApi (stakePoolIdToApi "c485ab20bd3f105e59f3c50a0d3fbaf615a51f70a1c6d29d00a1fd27")
 GYKeyHash (GYKeyRoleStakePool) "c485ab20bd3f105e59f3c50a0d3fbaf615a51f70a1c6d29d00a1fd27"
 -}
 stakePoolIdFromApi :: Api.Hash Api.StakePoolKey -> GYStakePoolId

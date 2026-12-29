@@ -81,7 +81,7 @@ instance Hashable GYTxOutRef where
 {- |
 
 >>> txOutRefFromPlutus $ Plutus.TxOutRef "4293386fef391299c9886dc0ef3e8676cbdbc2c9f2773507f1f838e00043a189" 12
-Right (GYTxOutRef (TxIn "4293386fef391299c9886dc0ef3e8676cbdbc2c9f2773507f1f838e00043a189" (TxIx 12)))
+Right (GYTxOutRef (TxIn "4293386fef391299c9886dc0ef3e8676cbdbc2c9f2773507f1f838e00043a189" (TxIx {unTxIx = 12})))
 
 >>> txOutRefFromPlutus $ Plutus.TxOutRef "ae" 12
 Left (UnknownPlutusToCardanoError {ptceTag = "txOutRefFromPlutus: invalid txOutRefId ae, error: SerialiseAsRawBytesError {unSerialiseAsRawBytesError = \"Unable to deserialise TxId\"}"})
@@ -157,7 +157,7 @@ txOutRefFromTuple (txIdToApi -> x, y) = GYTxOutRef (Api.TxIn x (wordToApiIx y))
 {- |
 
 >>> Web.parseUrlPiece @GYTxOutRef "4293386fef391299c9886dc0ef3e8676cbdbc2c9f2773507f1f838e00043a189#1"
-Right (GYTxOutRef (TxIn "4293386fef391299c9886dc0ef3e8676cbdbc2c9f2773507f1f838e00043a189" (TxIx 1)))
+Right (GYTxOutRef (TxIn "4293386fef391299c9886dc0ef3e8676cbdbc2c9f2773507f1f838e00043a189" (TxIx {unTxIx = 1})))
 -}
 instance Web.FromHttpApiData GYTxOutRef where
   -- copy parseTxIn from cardano-api
@@ -187,7 +187,7 @@ showTxOutRef (GYTxOutRef (Api.TxIn txId (Api.TxIx ix))) =
 {- |
 
 >>> "4293386fef391299c9886dc0ef3e8676cbdbc2c9f2773507f1f838e00043a189#1" :: GYTxOutRef
-GYTxOutRef (TxIn "4293386fef391299c9886dc0ef3e8676cbdbc2c9f2773507f1f838e00043a189" (TxIx 1))
+GYTxOutRef (TxIn "4293386fef391299c9886dc0ef3e8676cbdbc2c9f2773507f1f838e00043a189" (TxIx {unTxIx = 1}))
 
 >>> "not-a-tx-out-ref" :: GYTxOutRef
 *** Exception: invalid GYTxOutRef: not-a-tx-out-ref
@@ -207,7 +207,7 @@ instance Csv.ToField GYTxOutRef where
 {- |
 
 >>> Csv.runParser $ Csv.parseField @GYTxOutRef "4293386fef391299c9886dc0ef3e8676cbdbc2c9f2773507f1f838e00043a189#1"
-Right (GYTxOutRef (TxIn "4293386fef391299c9886dc0ef3e8676cbdbc2c9f2773507f1f838e00043a189" (TxIx 1)))
+Right (GYTxOutRef (TxIn "4293386fef391299c9886dc0ef3e8676cbdbc2c9f2773507f1f838e00043a189" (TxIx {unTxIx = 1})))
 
 >>> Csv.runParser $ Csv.parseField @GYTxOutRef "not a tx-out ref"
 Left "GYTxOutRef: Failed reading: takeWhile1"
@@ -246,7 +246,7 @@ newtype GYTxOutRefCbor = GYTxOutRefCbor {getTxOutRefHex :: GYTxOutRef}
 {- |
 
 >>> Web.parseUrlPiece @GYTxOutRefCbor "8282582004ffecdf5f3ced5c5c788833415bcbef26e3e21290fcebcf8216327e21569e420082583900e1cbb80db89e292269aeb93ec15eb963dda5176b66949fe1c2a6a38d1b930e9f7add78a174a21000e989ff551366dcd127028cb2aa39f6161a004c4b40"
-Right GYTxOutRef (TxIn "04ffecdf5f3ced5c5c788833415bcbef26e3e21290fcebcf8216327e21569e42" (TxIx 0))
+Right GYTxOutRef (TxIn "04ffecdf5f3ced5c5c788833415bcbef26e3e21290fcebcf8216327e21569e42" (TxIx {unTxIx = 0}))
 
 >>> Web.parseUrlPiece @GYTxOutRefCbor "00"
 Left "Invalid TxIn CBOR structure"

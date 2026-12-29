@@ -627,7 +627,7 @@ type GYPaymentVerificationKey = GYVerificationKey 'GYKeyRolePayment
 
 {- |
 
->>> paymentVerificationKeyFromApi "0717bc56ed4897c3dde0690e3d9ce61e28a55f520fde454f6b5b61305b193605"
+>>> paymentVerificationKeyFromApi (paymentVerificationKeyToApi "0717bc56ed4897c3dde0690e3d9ce61e28a55f520fde454f6b5b61305b193605")
 GYVerificationKey (GYKeyRolePayment) "0717bc56ed4897c3dde0690e3d9ce61e28a55f520fde454f6b5b61305b193605"
 -}
 paymentVerificationKeyFromApi :: Api.VerificationKey Api.PaymentKey -> GYPaymentVerificationKey
@@ -672,7 +672,7 @@ type GYExtendedPaymentSigningKey = GYExtendedSigningKey 'GYKeyRolePayment
 
 {- |
 
->>> paymentSigningKeyFromApi "5ac75cb3435ef38c5bf15d11469b301b13729deb9595133a608fc0881fcec290"
+>>> paymentSigningKeyFromApi (paymentSigningKeyToApi "5ac75cb3435ef38c5bf15d11469b301b13729deb9595133a608fc0881fcec290")
 GYSigningKey (GYKeyRolePayment) "5ac75cb3435ef38c5bf15d11469b301b13729deb9595133a608fc0881fcec290"
 -}
 paymentSigningKeyFromApi :: Api.SigningKey Api.PaymentKey -> GYPaymentSigningKey
@@ -738,7 +738,7 @@ type GYStakeVerificationKey = GYVerificationKey 'GYKeyRoleStaking
 
 {- |
 
->>> stakeVerificationKeyFromApi "0717bc56ed4897c3dde0690e3d9ce61e28a55f520fde454f6b5b61305b193605"
+>>> stakeVerificationKeyFromApi (stakeVerificationKeyToApi "0717bc56ed4897c3dde0690e3d9ce61e28a55f520fde454f6b5b61305b193605")
 GYVerificationKey (GYKeyRoleStaking) "0717bc56ed4897c3dde0690e3d9ce61e28a55f520fde454f6b5b61305b193605"
 -}
 stakeVerificationKeyFromApi :: Api.VerificationKey Api.StakeKey -> GYStakeVerificationKey
@@ -776,7 +776,7 @@ type GYExtendedStakeSigningKey = GYExtendedSigningKey 'GYKeyRoleStaking
 
 {- |
 
->>> stakeSigningKeyFromApi "5ac75cb3435ef38c5bf15d11469b301b13729deb9595133a608fc0881fcec290"
+>>> stakeSigningKeyFromApi (stakeSigningKeyToApi "5ac75cb3435ef38c5bf15d11469b301b13729deb9595133a608fc0881fcec290")
 GYSigningKey (GYKeyRoleStaking) "5ac75cb3435ef38c5bf15d11469b301b13729deb9595133a608fc0881fcec290"
 -}
 stakeSigningKeyFromApi :: Api.SigningKey Api.StakeKey -> GYStakeSigningKey

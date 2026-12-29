@@ -102,7 +102,7 @@ pubKeyHashToApi = coerce
 
 {- |
 
->>> pubKeyHashFromApi "e1cbb80db89e292269aeb93ec15eb963dda5176b66949fe1c2a6a38d"
+>>> pubKeyHashFromApi (pubKeyHashToApi "e1cbb80db89e292269aeb93ec15eb963dda5176b66949fe1c2a6a38d")
 GYPubKeyHash "e1cbb80db89e292269aeb93ec15eb963dda5176b66949fe1c2a6a38d"
 -}
 pubKeyHashFromApi :: Api.Hash Api.PaymentKey -> GYPubKeyHash
@@ -133,7 +133,7 @@ Right (GYPubKeyHash "e1cbb80db89e292269aeb93ec15eb963dda5176b66949fe1c2a6a38d")
 Invalid characters:
 
 >>> Aeson.eitherDecode @GYPubKeyHash "\"e1cbb80db89e292269aeb93ec15eb963dda5176b66949fe1c2a6azzz\""
-Left "Error in $: RawBytesHexErrorBase16DecodeFail \"e1cbb80db89e292269aeb93ec15eb963dda5176b66949fe1c2a6azzz\" \"invalid character at offset: 53\""
+Left "Error in $: RawBytesHexErrorBase16DecodeFail \"e1cbb80db89e292269aeb93ec15eb963dda5176b66949fe1c2a6azzz\" (Hash PaymentKey) \"invalid character at offset: 53\""
 -}
 instance Aeson.FromJSON GYPubKeyHash where
   parseJSON =
@@ -146,7 +146,7 @@ instance Aeson.FromJSON GYPubKeyHash where
 
 {- |
 
->>> Printf.printf "%s\n" $ pubKeyHashFromApi "e1cbb80db89e292269aeb93ec15eb963dda5176b66949fe1c2a6a38d"
+>>> Printf.printf "%s\n" $ pubKeyHashFromApi (pubKeyHashToApi "e1cbb80db89e292269aeb93ec15eb963dda5176b66949fe1c2a6a38d")
 e1cbb80db89e292269aeb93ec15eb963dda5176b66949fe1c2a6a38d
 -}
 instance Printf.PrintfArg GYPubKeyHash where
@@ -166,7 +166,7 @@ instance Csv.ToField GYPubKeyHash where
 Right (GYPubKeyHash "e1cbb80db89e292269aeb93ec15eb963dda5176b66949fe1c2a6a38d")
 
 >>> Csv.runParser $ Csv.parseField @GYPubKeyHash "not a pubkey hash"
-Left "RawBytesHexErrorBase16DecodeFail \"not a pubkey hash\" \"invalid bytestring size\""
+Left "RawBytesHexErrorBase16DecodeFail \"not a pubkey hash\" (Hash PaymentKey) \"invalid bytestring size\""
 -}
 instance Csv.FromField GYPubKeyHash where
   parseField = either (fail . show) (return . pubKeyHashFromApi) . Api.deserialiseFromRawBytesHex @(Api.Hash Api.PaymentKey)
