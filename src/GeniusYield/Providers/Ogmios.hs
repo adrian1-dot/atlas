@@ -614,10 +614,11 @@ data StakePoolVotingThresholds = StakePoolVotingThresholds
   deriving stock (Eq, Show, Generic)
   deriving (FromJSON, ToJSON) via CustomJSON '[FieldLabelModifier '[StripPrefix "stakePoolVotingThresholds", LowerFirst]] StakePoolVotingThresholds
 
+-- | A proposal to update the parameters may have the cost models of some versions only.
 data CostModels = CostModels
-  { costModelsPlutusV1 :: !CostModel
-  , costModelsPlutusV2 :: !CostModel
-  , costModelsPlutusV3 :: !CostModel
+  { costModelsPlutusV1 :: !(Maybe CostModel)
+  , costModelsPlutusV2 :: !(Maybe CostModel)
+  , costModelsPlutusV3 :: !(Maybe CostModel)
   }
   deriving stock (Eq, Show, Generic)
   deriving (FromJSON, ToJSON) via CustomJSON '[FieldLabelModifier '[StripPrefix "costModels", Rename "PlutusV1" "plutus:v1", Rename "PlutusV2" "plutus:v2", Rename "PlutusV3" "plutus:v3"]] CostModels
@@ -709,11 +710,12 @@ pparamsFromOgmios ProtocolParameters {..} =
             prxy
             ( \ppPlutusCostModels ->
                 Ledger.mkCostModels $
-                  Map.fromList
-                    [ costModel Ledger.PlutusV1 $ coerce @_ @[Int64] (costModelsPlutusV1 ppPlutusCostModels)
-                    , costModel Ledger.PlutusV2 $ coerce @_ @[Int64] (costModelsPlutusV2 ppPlutusCostModels)
-                    , costModel Ledger.PlutusV3 $ coerce @_ @[Int64] (costModelsPlutusV3 ppPlutusCostModels)
-                    ]
+                  Map.fromList $
+                    catMaybes
+                      [ costModel Ledger.PlutusV1 . coerce @_ @[Int64] <$> costModelsPlutusV1 ppPlutusCostModels
+                      , costModel Ledger.PlutusV2 . coerce @_ @[Int64] <$> costModelsPlutusV2 ppPlutusCostModels
+                      , costModel Ledger.PlutusV3 . coerce @_ @[Int64] <$> costModelsPlutusV3 ppPlutusCostModels
+                      ]
             )
             protocolParametersPlutusCostModels
     , cppPrices =
@@ -943,7 +945,7 @@ ogmiosConstitution env = do
 ogmiosProposals :: OgmiosApiEnv -> Set GYGovActionId -> IO (Seq.Seq GYGovActionState)
 ogmiosProposals env actionIds = do
   proposalsResp <- handleOgmiosError fn <=< runOgmiosClient env $ proposals (OgmiosRequest $ OgmiosProposals actionIds)
-  pure $ Seq.fromList $ map govActionStateFromOgmiosProposalResponse proposalsResp
+  Seq.fromList <$> traverse (evaluate . govActionStateFromOgmiosProposalResponse) proposalsResp
  where
   fn = "ogmiosProposals"
 

@@ -212,8 +212,7 @@ buildUnsignedTxBody env cstrat insOld outsOld refIns mmint wdrls certs lb ub sig
   f stepStrat pessimisticFee = do
     stepRes <- step stepStrat pessimisticFee
     pure $
-      stepRes >>= \(ins, collaterals, outs) -> do
-        when (usesPlutusV4 ins) $ Left GYBuildTxPlutusV4NotSupported
+      stepRes >>= \(ins, collaterals, outs) ->
         finalizeGYBalancedTx
           env
           GYBalancedTx
@@ -233,27 +232,6 @@ buildUnsignedTxBody env cstrat insOld outsOld refIns mmint wdrls certs lb ub sig
             , gybtxDonation = donation
             }
           (length outsOld)
-
-  -- cardano-api silently leaves a Plutus V4 reference script out of a Conway transaction, and the fee is then too low.
-  usesPlutusV4 :: [GYTxInDetailed v] -> Bool
-  usesPlutusV4 ins =
-    PlutusV4
-      `elem` ( [buildPlutusScriptVersion s | GYTxInWitnessScript s _ _ <- map (gyTxInWitness . gyTxInDet) ins]
-                <> [buildPlutusScriptVersion s | (GYBuildPlutusScript s, _) <- maybe [] snd mmint]
-                <> [ buildPlutusScriptVersion s
-                   | GYTxBuildWitnessPlutusScript s _ <-
-                      map gyTxWdrlWitness wdrls
-                        <> mapMaybe gyTxCertWitness' certsFinalised
-                        <> map fst (Map.elems vps)
-                        <> map snd pps
-                   ]
-                <> [ scriptVersion' s
-                   | Just (GYPlutusScript s) <-
-                      map gyTxInDetScriptRef ins
-                        <> map gyTxOutRefS outsOld
-                        <> map utxoRefScript (utxosToList refIns)
-                   ]
-             )
 
   retryIfRandomImprove GYRandomImproveMultiAsset n _ = buildTxLoop GYLargestFirstMultiAsset (if n == extraLovelaceStart then extraLovelaceStart else n `div` 2)
   retryIfRandomImprove _ _ err = pure $ Left err
@@ -313,16 +291,8 @@ balanceTxStep
   cstrat =
     let adjustedOuts = map (adjustTxOut (minimumUTxO pp)) outs
         valueMint = maybe mempty fst mmint
-        mintedPolicies = Set.fromList [policyId | (GYToken policyId _, _) <- valueToList valueMint]
-        -- Amounts that cancel out leave nothing to mint, so their policy does not run.
-        isMinted = (`Set.member` mintedPolicies) . mintingPolicyIdFromWitness
-        needsCollateral allIns =
-          any (\(p, _) -> isPlutusMint p && isMinted p) (maybe [] snd mmint)
-            || any (isScriptWitness . gyTxInWitness . gyTxInDet) allIns
-            || any (isCertScriptWitness . gyTxCertWitness') certs
-            || any (isPlutusScriptWitness . gyTxWdrlWitness) wdrls
-            || any (isPlutusScriptWitness . fst) (Map.elems vps)
-            || any (isPlutusScriptWitness . snd) pps
+        -- Simple (native) scripts don't require collateral.
+        needsCollateral allIns = or [True | GYBuildPlutusScript _ <- witnessScripts allIns mmint wdrls certs vps pps]
         (stakeCredDeregsAmt :: Natural, stakeCredRegsAmt :: Natural) =
           foldl'
             ( \acc@(!accDeregsAmt, !accRegsAmt) (gyTxCertCertificate' -> cert) -> case cert of
@@ -394,18 +364,44 @@ balanceTxStep
           -- The input mapper may turn selected inputs into script inputs, so collateral is decided on all of them.
           let allIns = ins ++ addIns
           pure (allIns, collaterals allIns, adjustedOuts ++ changeOuts)
-   where
-    isScriptWitness GYTxInWitnessKey = False
-    isScriptWitness GYTxInWitnessScript {} = True
-    isScriptWitness GYTxInWitnessSimpleScript {} = False -- Simple (native) scripts don't require collateral.
-    isCertScriptWitness (Just p) = isPlutusScriptWitness p
-    isCertScriptWitness Nothing = False
 
-    isPlutusMint GYBuildPlutusScript {} = True
-    isPlutusMint GYBuildSimpleScript {} = False
+{- | Every script that the transaction runs, whatever it is used for.
 
-    isPlutusScriptWitness GYTxBuildWitnessPlutusScript {} = True
-    isPlutusScriptWitness _ = False
+Collateral, the number of signatures and the check for Plutus V4 are all decided on this list.
+-}
+witnessScripts ::
+  [GYTxInDetailed v] ->
+  Maybe (GYValue, [(GYBuildScript v, GYRedeemer)]) ->
+  [GYTxWdrl v] ->
+  [GYTxCert' v] ->
+  GYTxVotingProcedures v ->
+  [(GYProposalProcedurePB, GYTxBuildWitness v)] ->
+  [GYBuildScript v]
+witnessScripts ins mmint wdrls certs vps pps =
+  mapMaybe (inputScript . gyTxInWitness . gyTxInDet) ins
+    <> maybe [] mintScripts mmint
+    <> mapMaybe
+      witnessScript
+      ( map gyTxWdrlWitness wdrls
+          <> mapMaybe gyTxCertWitness' certs
+          <> map fst (Map.elems vps)
+          <> map snd pps
+      )
+ where
+  inputScript = \case
+    GYTxInWitnessKey -> Nothing
+    GYTxInWitnessScript s _ _ -> Just $ GYBuildPlutusScript s
+    GYTxInWitnessSimpleScript s -> Just $ GYBuildSimpleScript s
+
+  witnessScript = \case
+    GYTxBuildWitnessKey -> Nothing
+    GYTxBuildWitnessPlutusScript s _ -> Just $ GYBuildPlutusScript s
+    GYTxBuildWitnessSimpleScript s -> Just $ GYBuildSimpleScript s
+
+  -- Amounts that cancel out leave nothing to mint, so their policy does not run.
+  mintScripts (value, policies) =
+    let minted = Set.fromList [policyId | (GYToken policyId _, _) <- valueToList value]
+     in [p | (p, _) <- policies, mintingPolicyIdFromWitness p `Set.member` minted]
 
 retColSup :: Api.BabbageEraOnwards ApiEra
 retColSup = Api.BabbageEraOnwardsConway
@@ -437,6 +433,7 @@ finalizeGYBalancedTx
     , gybtxDonation = donation
     }
   numSkeletonOuts = do
+    when usesPlutusV4 $ Left GYBuildTxPlutusV4NotSupported
     bc <-
       gytxecPostBodyContentMapper ec
         <$> makeTransactionBodyAutoBalanceWrapper
@@ -455,6 +452,20 @@ finalizeGYBalancedTx
     b <- first (GYBuildTxBodyErrorAutoBalance . Api.TxBodyError) $ Api.createTransactionBody Api.ShelleyBasedEraConway bc
     first GYBuildTxCborSimplificationError $ simplifyGYTxBodyCbor (txBodyFromApi b)
    where
+    scripts = witnessScripts ins mmint wdrls certs vps pps
+
+    -- cardano-api silently leaves a Plutus V4 reference script out of a Conway transaction, and the fee is then too low.
+    usesPlutusV4 =
+      PlutusV4
+        `elem` ( [buildPlutusScriptVersion s | GYBuildPlutusScript s <- scripts]
+                  <> [ scriptVersion' s
+                     | Just (GYPlutusScript s) <-
+                        map gyTxInDetScriptRef ins
+                          <> map gyTxOutRefS outs
+                          <> map utxoRefScript (utxosToList utxosRefInputs)
+                     ]
+               )
+
     -- Over-estimate the number of key witnesses required for the transaction.
     -- We do not provide support for byron key witnesses in our estimate as @Api.makeTransactionBodyAutoBalance@ does not consider them, i.e., count of key witnesses returned here are considered as shelley key witnesses by cardano api.
     estimateKeyWitnesses :: Word =
@@ -491,17 +502,7 @@ finalizeGYBalancedTx
         [apkh | txInDet@GYTxInDetailed {gyTxInDet = GYTxIn {gyTxInWitness = GYTxInWitnessKey}} <- txInDets, let gyaddr = gyTxInDetAddress txInDet, Just apkh <- [extractPaymentPkhFromAddress gyaddr]]
 
       -- Simple scripts need the signatures of their keys, whatever they are used for.
-      simpleScripts =
-        map simpleScriptOf $
-          [s | GYTxInWitnessSimpleScript s <- map (gyTxInWitness . gyTxInDet) ins]
-            <> [s | (GYBuildSimpleScript s, _) <- maybe [] snd mmint]
-            <> [ s
-               | GYTxBuildWitnessSimpleScript s <-
-                  map gyTxWdrlWitness wdrls
-                    <> mapMaybe gyTxCertWitness' certs
-                    <> map fst (Map.elems vps)
-                    <> map snd pps
-               ]
+      simpleScripts = [simpleScriptOf s | GYBuildSimpleScript s <- scripts]
 
       simpleScriptOf (GYBuildSimpleScriptInlined s) = s
       simpleScriptOf (GYBuildSimpleScriptReference _ s) = s

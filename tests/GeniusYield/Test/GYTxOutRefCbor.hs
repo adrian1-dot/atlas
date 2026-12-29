@@ -8,6 +8,9 @@ import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.QuickCheck (Gen, arbitrary, counterexample, elements, forAllShrink, property, shrink, testProperty, (===))
 
 import Data.Aeson (eitherDecode', encode)
+import Data.ByteString.Lazy.Char8 qualified as LBS8
+import Data.Either (isRight)
+import Test.Tasty.HUnit (testCase, (@?=))
 
 import GeniusYield.Types (
   GYTxOutRef,
@@ -38,6 +41,10 @@ basicTests =
                     -- underlying 'GYTxOutRef' 'Eq' instance.
                     getTxOutRefHex gyTxOutRefCbor === getTxOutRefHex decodedGyTxOutRefCbor
                 Left _err -> property False
+  , testCase "The highest index is 65535" $ do
+      let refJson ix = "\"" <> LBS8.replicate 64 '0' <> "#" <> ix <> "\""
+          parses = isRight . eitherDecode' @GYTxOutRef . refJson
+      map parses ["65535", "65536", "65537"] @?= [True, False, False]
   ]
 
 -- | Generator for 'GYTxOutRefCbor'

@@ -211,7 +211,7 @@ instance (SingGYKeyRoleI kr, Api.SerialiseAsCBOR (GYSigningKeyToApi kr)) => Csv.
   parseField k =
     case Aeson.decode $ LBS.fromStrict k of
       Just v -> pure v
-      Nothing -> fail $ "Error Parsing signingKey from CSV: " <> show k
+      Nothing -> fail $ "Error Parsing signingKey from CSV"
 
 {- |
 
@@ -245,10 +245,11 @@ signingKeyFromRawBytes bs = signingKeyFromLedger <$> Crypto.rawDeserialiseSignKe
 -- | Decode from raw bytes represented as hex.
 signingKeyFromRawBytesHex :: BS8.ByteString -> Either String (GYSigningKey kr)
 signingKeyFromRawBytesHex bs =
+  -- The errors must not show the key.
   case BS16.decode bs of
-    Left e -> Left $ "GeniusYield.Types.Key.signingKeyFromRawBytesHex: unable to decode from hex string: " <> BS8.unpack bs <> ", error: " <> e
+    Left e -> Left $ "GeniusYield.Types.Key.signingKeyFromRawBytesHex: unable to decode from hex string of length " <> show (BS8.length bs) <> ", error: " <> e
     Right bs' -> case signingKeyFromRawBytes bs' of
-      Nothing -> Left $ "GeniusYield.Types.Key.signingKeyFromRawBytesHex: unable to decode from bytes, given hex string " <> show bs <> ", corresponding bytes " <> show bs'
+      Nothing -> Left $ "GeniusYield.Types.Key.signingKeyFromRawBytesHex: unable to decode from bytes, wrong length or not a key: " <> show (BS8.length bs') <> " bytes"
       Just k -> Right k
 
 type family GYSigningKeyToApi (kr :: GYKeyRole) where
@@ -458,10 +459,11 @@ extendedSigningKeyFromRawBytes bs = case GYExtendedSigningKey <$> Crypto.HD.xprv
 -- | Decode from raw bytes represented as hex.
 extendedSigningKeyFromRawBytesHex :: BS8.ByteString -> Either String (GYExtendedSigningKey kr)
 extendedSigningKeyFromRawBytesHex bs =
+  -- The errors must not show the key.
   case BS16.decode bs of
-    Left e -> Left $ "GeniusYield.Types.Key.extendedSigningKeyFromRawBytesHex: unable to decode from hex string: " <> BS8.unpack bs <> ", error: " <> e
+    Left e -> Left $ "GeniusYield.Types.Key.extendedSigningKeyFromRawBytesHex: unable to decode from hex string of length " <> show (BS8.length bs) <> ", error: " <> e
     Right bs' -> case extendedSigningKeyFromRawBytes bs' of
-      Nothing -> Left $ "GeniusYield.Types.Key.extendedSigningKeyFromRawBytesHex: unable to decode from bytes, given hex string " <> show bs <> ", corresponding bytes " <> show bs'
+      Nothing -> Left $ "GeniusYield.Types.Key.extendedSigningKeyFromRawBytesHex: unable to decode from bytes, wrong length or not a key: " <> show (BS8.length bs') <> " bytes"
       Just k -> Right k
 
 type family GYExtendedSigningKeyToApi (kr :: GYKeyRole) where

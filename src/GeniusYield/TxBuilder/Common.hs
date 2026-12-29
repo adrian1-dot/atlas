@@ -340,10 +340,16 @@ buildTxCore ss eh pp ps cstrat ownUtxoUpdateF addrs change reservedCollateral ec
                           worstCaseCollOutput = mkGYTxOutNoDatum change vWithoutMaxCollPledge
                        in -- @vWithoutMaxCollPledge@ should satisfy minimum ada requirement.
 
-                          v `valueGreaterOrEqual` maximumRequiredCollateralValue'
+                          not (isLockedByScript u)
+                            && v `valueGreaterOrEqual` maximumRequiredCollateralValue'
                             && minimumUTxO pp worstCaseCollOutput <= fromInteger (valueAssetClass vWithoutMaxCollPledge GYLovelace)
                   ) -- Keeping it simple.
                   (utxosToList ownUtxos')
+
+            -- The ledger does not accept such a UTxO as collateral.
+            isLockedByScript u = case addressToPaymentCredential (utxoAddress u) of
+              Just (GYPaymentCredentialByScript _) -> True
+              _ -> False
 
         case mCollateralUtxo of
           Nothing -> return (Left GYBuildTxNoSuitableCollateral)

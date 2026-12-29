@@ -28,9 +28,11 @@ import GeniusYield.Test.GYTxBody (gyTxBodyTests)
 import GeniusYield.Test.GYTxOutRefCbor (gyTxOutRefCborTests)
 import GeniusYield.Test.GYTxSkeleton (gyTxSkeletonTests)
 import GeniusYield.Test.Providers (providersOnlineTests, providersTests)
+import GeniusYield.Test.Secrets (secretsTests)
 import GeniusYield.Test.SimpleScript (simpleScriptTests)
 import GeniusYield.Test.SlotConfig (slotConversionTests)
 import GeniusYield.Test.Stake (stakeTests)
+import GeniusYield.Test.TxBuilder (txBuilderTests)
 import GeniusYield.Test.Wallet (walletTests)
 import GeniusYield.Types
 
@@ -92,6 +94,8 @@ main = do
       , gyTxOutRefCborTests
       , simpleScriptTests configs
       , providersTests
+      , txBuilderTests
+      , secretsTests
       ]
         <> onlineTests
 

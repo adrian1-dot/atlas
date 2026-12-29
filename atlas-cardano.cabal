@@ -23,7 +23,7 @@ extra-source-files:
   README.md
 
 tested-with:
-  ghc ==9.6.5 || ==9.6.6 || ==9.10.1 || ==9.12.1
+  ghc ==9.6.5
 
 source-repository head
   type: git
@@ -356,9 +356,11 @@ test-suite atlas-tests
     GeniusYield.Test.Providers
     GeniusYield.Test.Providers.Mashup
     GeniusYield.Test.Providers.UtxoRpc
+    GeniusYield.Test.Secrets
     GeniusYield.Test.SimpleScript
     GeniusYield.Test.SlotConfig
     GeniusYield.Test.Stake
+    GeniusYield.Test.TxBuilder
     GeniusYield.Test.Wallet
 
   -- Dependencies inherited from the library. No need to specify bounds.
@@ -372,15 +374,18 @@ test-suite atlas-tests
     cardano-api,
     cardano-ledger-api,
     cardano-ledger-core,
+    cardano-slotting,
     containers,
     data-default,
     directory,
     filepath,
     grapesy,
     http-api-data,
+    http-client,
     lens,
     maestro-sdk,
     ouroboros-consensus,
+    servant-client,
     tasty,
     tasty-hunit,
     tasty-quickcheck,

@@ -134,7 +134,7 @@ import Control.Monad.Writer.Strict qualified as Strict
 import Data.Default (Default, def)
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromJust, maybeToList)
+import Data.Maybe (fromJust, isNothing, maybeToList)
 import Data.Set qualified as Set
 import Data.Text qualified as Txt
 import Data.Time (diffUTCTime, getCurrentTime)
@@ -1077,10 +1077,18 @@ obtainTxBodyContentBuildTx' (txBodyToApi -> txBody@(CApi.ShelleyTxBody _sbe _ltx
     -- We obtained `TxBodyContent ViewTx`. Now we need to obtain `BuildTx` version of it.
     txBodyContentViewTx = CApi.getTxBodyContent txBody
 
-  resolvedSpendIns <- utxosAtTxOutRefsWithDatums $ map (txOutRefFromApi . fst) (CApi.txIns txBodyContentViewTx)
-  resolvedRefIns <- utxosAtTxOutRefs $ map txOutRefFromApi $ case CApi.txInsReference txBodyContentViewTx of
-    CApi.TxInsReferenceNone -> []
-    CApi.TxInsReference _ refIns _ -> refIns
+    spendRefs = map (txOutRefFromApi . fst) (CApi.txIns txBodyContentViewTx)
+    refRefs = map txOutRefFromApi $ case CApi.txInsReference txBodyContentViewTx of
+      CApi.TxInsReferenceNone -> []
+      CApi.TxInsReference _ refIns _ -> refIns
+    noUtxoAt = throwError . GYQueryUTxOException . GYNoUtxoAtRef
+
+  -- Redeemers point to inputs by their position in the transaction, so none may be missing and the provider's order does not count.
+  spendUtxos <- utxosAtTxOutRefsWithDatums spendRefs
+  let spendUtxosByRef = Map.fromList [(utxoRef utxo, found) | found@(utxo, _) <- spendUtxos]
+  resolvedSpendIns <- forM spendRefs $ \ref -> maybe (noUtxoAt ref) pure $ Map.lookup ref spendUtxosByRef
+  resolvedRefIns <- utxosAtTxOutRefs refRefs
+  forM_ refRefs $ \ref -> when (isNothing $ utxosLookup ref resolvedRefIns) $ noUtxoAt ref
 
   let totalIns = resolvedRefIns <> utxosFromList (map fst resolvedSpendIns)
       refScripts :: Map GYScriptHash (GYTxOutRef, GYAnyScript) =

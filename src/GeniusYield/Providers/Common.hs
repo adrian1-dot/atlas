@@ -63,7 +63,7 @@ import Cardano.Slotting.Time (
   RelativeTime (RelativeTime),
   mkSlotLength,
  )
-import Control.Exception (Exception, throw)
+import Control.Exception (Exception (..), throw)
 import Data.Bifunctor (first)
 import Data.SOP.NonEmpty (NonEmpty (NonEmptyCons, NonEmptyOne), nonEmptyFromList, nonEmptyToList)
 import GeniusYield.CardanoApi.EraHistory (extractEraSummaries)
@@ -157,6 +157,9 @@ This is used as quick and simple way to hide confidential information such as AP
 -}
 silenceHeadersClientError :: Servant.ClientError -> Servant.ClientError
 silenceHeadersClientError (Servant.FailureResponse reqF res) = Servant.FailureResponse reqF {Servant.requestHeaders = mempty} res
+silenceHeadersClientError (Servant.ConnectionError e)
+  | Just (HttpClient.HttpExceptionRequest req content) <- fromException e =
+      Servant.ConnectionError $ toException $ HttpClient.HttpExceptionRequest req {HttpClient.requestHeaders = mempty} content
 silenceHeadersClientError other = other
 
 -- | Creates a new Servant 'Servant.ClientEnv' from a base url.

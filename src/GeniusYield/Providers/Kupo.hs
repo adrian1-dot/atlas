@@ -333,7 +333,11 @@ transformUtxo env KupoUtxo {..} = do
       maybe (handleKupoAbsurdResponse locationIdent $ Text.pack $ "UTxO: " <> show ref <> " has inline datum, but no datum preimage found for given hash " <> show dh) (pure . GYOutDatumInline) dat'
   sc <- case scriptHash of
     Nothing -> pure Nothing
-    Just sh -> kupoLookupScript env sh
+    Just sh ->
+      kupoLookupScript env sh >>= \case
+        -- Without its script, the UTxO would look cheaper to spend than it is.
+        Nothing -> handleKupoAbsurdResponse locationIdent $ Text.pack $ "UTxO: " <> show ref <> " has a reference script, but no usable script found for its hash " <> show sh
+        script -> pure script
   pure $
     GYUTxO
       { utxoRef = ref

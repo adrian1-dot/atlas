@@ -1,20 +1,24 @@
 module GeniusYield.Test.GYTxBody (
+  alwaysSucceeds,
+  buildOwnUtxos,
+  feeProtocolParams,
   gyTxBodyTests,
+  mockChangeAddress,
   mockTxId,
+  mockTxOutFromLovelace,
 ) where
 
 import Cardano.Api qualified as Api
 import Cardano.Api.Ledger qualified as Ledger
 import Cardano.Ledger.Api qualified as Ledger
-import Cardano.Ledger.BaseTypes (Version, boundRational, natVersion)
 import Cardano.Ledger.Coin (compactCoinOrError)
 import Control.Lens ((&), (.~))
 import Data.ByteString qualified as BS
 import Data.ByteString.Short qualified as SBS
+import Data.Map.Strict qualified as Map
 import Data.Maybe (fromJust)
-import Data.Set qualified as Set (empty)
+import Data.Set qualified as Set
 import Data.Time.Clock.POSIX (posixSecondsToUTCTime)
-import Numeric.Natural (Natural)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (
   Assertion,
@@ -25,46 +29,7 @@ import Test.Tasty.HUnit (
  )
 
 import GeniusYield.TxBuilder.Common (maximumRequiredCollateralLovelace)
-import GeniusYield.Types.Address (
-  GYAddress,
-  addressToPubKeyHash,
-  unsafeAddressFromText,
- )
-import GeniusYield.Types.BuildScript
-import GeniusYield.Types.PaymentKeyHash (GYPaymentKeyHash)
-import GeniusYield.Types.PlutusVersion (PlutusVersion (..))
-import GeniusYield.Types.PubKeyHash (AsPubKeyHash (fromPubKeyHash))
-import GeniusYield.Types.Redeemer (unitRedeemer)
-import GeniusYield.Types.Script
-import GeniusYield.Types.SlotConfig (
-  gyscSystemStart,
-  simpleSlotConfig,
- )
-import GeniusYield.Types.Tx (GYTxId, txFromCBOR, txToCBOR)
-import GeniusYield.Types.TxBody (getTxBody, txBodyFee, unsignedTx)
-import GeniusYield.Types.TxIn (GYTxInWitness (GYTxInWitnessScript))
-import GeniusYield.Types.TxOut (
-  GYTxOut (..),
-  mkGYTxOutNoDatum,
- )
-import GeniusYield.Types.TxOutRef (
-  GYTxOutRef,
-  txOutRefFromTuple,
- )
-import GeniusYield.Types.UTxO (
-  GYOutDatum (GYOutDatumNone),
-  GYUTxO (..),
-  GYUTxOs,
-  utxosFromList,
- )
-import GeniusYield.Types.Value (
-  GYAssetClass (..),
-  GYTokenName,
-  GYValue,
-  valueFromList,
-  valueFromLovelace,
-  valueSingleton,
- )
+import GeniusYield.Types
 
 import Data.Default (Default (..))
 import GeniusYield.Providers.Common (mainnetEraHist)
@@ -78,11 +43,11 @@ import GeniusYield.Transaction.Common (
   GYBalancingError (..),
   GYBuildTxError (..),
   GYTxExtraConfiguration (..),
+  GYTxInDetailed,
   adjustTxOut,
   minimumUTxO,
   utxoToTxInDetailed,
  )
-import GeniusYield.Types.ProtocolParameters (ApiProtocolParameters)
 
 -------------------------------------------------------------------------------
 -- Tests
@@ -96,6 +61,7 @@ gyTxBodyTests =
     , testGroup "BalanceTxStep" balanceTxStepTests
     , testGroup "Transaction format" transactionFormatTests
     , testGroup "Plutus V4" plutusV4Tests
+    , testGroup "Signature fees" signatureFeeTests
     , testCase "Maximum required collateral" $
         -- 150% of the highest fee: 44 * 16384 + 155381 for the size, 807800 for the memory and 721000 for the steps.
         maximumRequiredCollateralLovelace feeProtocolParams 0 @?= 3_607_616
@@ -258,36 +224,7 @@ balanceTxStepTests =
           GYRandomImproveMultiAsset
           2_000_000
       collaterals @?= utxosFromList [collateralUtxo]
-  , testCase "Fee covers the signature for a simple minting script" $ do
-      let ownKey = fromPubKeyHash . fromJust $ addressToPubKeyHash mockChangeAddress
-          otherKey = fromPubKeyHash . fromJust $ addressToPubKeyHash mockOutAddress
-      ownKeyFee <- simpleMintFee ownKey
-      otherKeyFee <- simpleMintFee otherKey
-      -- The inputs need the signature of our own key anyway. Another key adds a signature of at least 100 bytes.
-      assertBool (show (ownKeyFee, otherKeyFee)) $ otherKeyFee - ownKeyFee >= 44 * 100
   ]
- where
-  simpleMintFee :: GYPaymentKeyHash -> IO Integer
-  simpleMintFee key = do
-    let policy = RequireSignature key
-    res <-
-      buildUnsignedTxBody
-        (mockBuildTxEnv @'PlutusV2 [valueFromLovelace 100_000_000]) {gyBTxEnvProtocolParams = feeProtocolParams}
-        GYRandomImproveMultiAsset
-        []
-        []
-        mempty
-        (Just (valueSingleton (GYToken (simpleScriptToPolicyId policy) "A") 1, [(GYBuildSimpleScript $ GYBuildSimpleScriptInlined policy, unitRedeemer)]))
-        []
-        []
-        Nothing
-        Nothing
-        mempty
-        Nothing
-        mempty
-        []
-        0
-    either (assertFailure . show) (pure . txBodyFee) res
 
 {- | The Dijkstra hard fork (protocol version 12) still accepts transactions in the Conway format, and that is the
 format we build: an array of four elements, body, witnesses, validity flag and auxiliary data.
@@ -335,39 +272,90 @@ plutusV4Tests =
       -- Blake2b-224 of the language tag 4 and the bytes.
       scriptHash v4 @?= "ad0a6b486c3b83b4ab845ff24b272b4fe8eb5df66b2a334d1a9dc816"
       scriptSize (GYPlutusScript v4) @?= scriptSize (GYPlutusScript v3)
-  , testCase "Refused as minting policy" $
-      build [] (Just (valueSingleton (GYToken (mintingPolicyId alwaysSucceedsV4) "A") 1, [(GYBuildPlutusScript $ GYBuildPlutusScriptInlined alwaysSucceedsV4, unitRedeemer)])) mempty
-  , testCase "Refused in an output" $
-      build [(mockTxOutFromLovelace 5_000_000) {gyTxOutRefS = Just $ GYPlutusScript alwaysSucceedsV4}] Nothing mempty
-  , testCase "Refused in a reference input" $
-      build [] Nothing $
-        utxosFromList [collateralUtxo {utxoRefScript = Just $ GYPlutusScript alwaysSucceedsV4}]
+  , refused "to mint" emptyParts {partsMint = Just (valueSingleton (GYToken (mintingPolicyId alwaysSucceedsV4) "A") 1, [(GYBuildPlutusScript v4Script, unitRedeemer)])}
+  , refused "to spend an input" emptyParts {partsIns = [utxoToTxInDetailed collateralUtxo $ GYTxInWitnessScript v4Script Nothing unitRedeemer]}
+  , refused "to withdraw" emptyParts {partsWdrls = [GYTxWdrl stakeAddress 0 v4Witness]}
+  , refused "in a certificate" emptyParts {partsCerts = [mkStakeAddressDeregistrationCertificate stakeCredential v4Witness]}
+  , refused "to vote" emptyParts {partsVotes = Map.singleton (DRepVoter $ GYCredentialByScript mockScriptHash) (v4Witness, mempty)}
+  , refused "to propose" emptyParts {partsProposals = [(GYProposalProcedurePB stakeAddress InfoAction mockAnchor, v4Witness)]}
+  , refused "as the reference script of an input" emptyParts {partsIns = [utxoToTxInDetailed v4Utxo GYTxInWitnessKey]}
+  , refused "as the reference script of a reference input" emptyParts {partsRefIns = utxosFromList [v4Utxo]}
+  , refused "as the reference script of the fee UTxO" emptyParts {partsConfig = def {gytxecFeeUtxo = Just v4Utxo}}
+  , refused "as the reference script of an output" emptyParts {partsOuts = [(mockTxOutFromLovelace 5_000_000) {gyTxOutRefS = Just $ GYPlutusScript alwaysSucceedsV4}]}
   ]
  where
+  refused name parts =
+    testCase ("Refused " <> name) $
+      buildParts parts >>= \case
+        Left GYBuildTxPlutusV4NotSupported -> pure ()
+        other -> assertFailure $ "Expected GYBuildTxPlutusV4NotSupported, but got " <> show other
+
   alwaysSucceedsV4 :: GYScript 'PlutusV4
   alwaysSucceedsV4 = fromJust $ scriptFromCBOR "4e4d01000033222220051200120011"
 
-  build outs mint refIns = do
-    res <-
-      buildUnsignedTxBody
-        (mockBuildTxEnv @'PlutusV2 [valueFromLovelace 100_000_000]) {gyBTxEnvProtocolParams = feeProtocolParams}
-        GYRandomImproveMultiAsset
-        []
-        outs
-        refIns
-        mint
-        []
-        []
-        Nothing
-        Nothing
-        mempty
-        Nothing
-        mempty
-        []
-        0
-    case res of
-      Left GYBuildTxPlutusV4NotSupported -> pure ()
-      other -> assertFailure $ "Expected GYBuildTxPlutusV4NotSupported, but got " <> show other
+  v4Script = GYBuildPlutusScriptInlined alwaysSucceedsV4
+  v4Witness = GYTxBuildWitnessPlutusScript v4Script unitRedeemer
+  v4Utxo = collateralUtxo {utxoValue = valueFromLovelace 10_000_000, utxoRefScript = Just $ GYPlutusScript alwaysSucceedsV4}
+  stakeCredential = GYStakeCredentialByScript mockScriptHash
+  stakeAddress = stakeAddressFromCredential GYTestnetPreprod stakeCredential
+
+-- | The keys of simple scripts, which the ledger's own fee calculation does not count.
+signatureFeeTests :: [TestTree]
+signatureFeeTests =
+  [ paysForSignature "a simple minting script" $ \key ->
+      let policy = RequireSignature key
+       in emptyParts {partsMint = Just (valueSingleton (GYToken (simpleScriptToPolicyId policy) "A") 1, [(GYBuildSimpleScript $ GYBuildSimpleScriptInlined policy, unitRedeemer)])}
+  , paysForSignature "a simple script that withdraws" $ \key ->
+      emptyParts {partsWdrls = [GYTxWdrl (stakeAddressFromCredential GYTestnetPreprod $ GYStakeCredentialByScript mockScriptHash) 0 $ simpleWitness key]}
+  , paysForSignature "a simple script in a certificate" $ \key ->
+      emptyParts {partsCerts = [mkStakeAddressDeregistrationCertificate (GYStakeCredentialByScript mockScriptHash) $ simpleWitness key]}
+  ]
+ where
+  paysForSignature name parts = testCase ("Fee covers the signature for " <> name) $ do
+    let feeFor key = either (assertFailure . show) (pure . txBodyFee) =<< buildParts (parts key)
+        paymentKey = fromPubKeyHash . fromJust . addressToPubKeyHash
+    ownKeyFee <- feeFor $ paymentKey mockChangeAddress
+    otherKeyFee <- feeFor $ paymentKey mockOutAddress
+    -- The inputs need the signature of our own key anyway. Another key adds a signature of at least 100 bytes.
+    assertBool (show (ownKeyFee, otherKeyFee)) $ otherKeyFee - ownKeyFee >= 44 * 100
+
+  simpleWitness = GYTxBuildWitnessSimpleScript . GYBuildSimpleScriptInlined . RequireSignature
+
+-- | What a test puts into a transaction.
+data TxParts = TxParts
+  { partsIns :: ![GYTxInDetailed 'PlutusV2]
+  , partsOuts :: ![GYTxOut 'PlutusV2]
+  , partsRefIns :: !GYUTxOs
+  , partsMint :: !(Maybe (GYValue, [(GYBuildScript 'PlutusV2, GYRedeemer)]))
+  , partsWdrls :: ![GYTxWdrl 'PlutusV2]
+  , partsCerts :: ![GYTxCert 'PlutusV2]
+  , partsVotes :: !(GYTxVotingProcedures 'PlutusV2)
+  , partsProposals :: ![(GYProposalProcedurePB, GYTxBuildWitness 'PlutusV2)]
+  , partsConfig :: !(GYTxExtraConfiguration 'PlutusV2)
+  }
+
+emptyParts :: TxParts
+emptyParts = TxParts mempty mempty mempty Nothing mempty mempty mempty mempty def
+
+-- | Builds the transaction for a wallet with 100 ada.
+buildParts :: TxParts -> IO (Either GYBuildTxError GYTxBody)
+buildParts TxParts {..} =
+  buildUnsignedTxBody
+    (mockBuildTxEnv [valueFromLovelace 100_000_000]) {gyBTxEnvProtocolParams = feeProtocolParams, gyBTxEnvExtraConfiguration = partsConfig}
+    GYRandomImproveMultiAsset
+    partsIns
+    partsOuts
+    partsRefIns
+    partsMint
+    partsWdrls
+    partsCerts
+    Nothing
+    Nothing
+    mempty
+    Nothing
+    partsVotes
+    partsProposals
+    0
 
 -------------------------------------------------------------------------------
 -- Mock Values
@@ -390,6 +378,12 @@ mockTxId = "4293386fef391299c9886dc0ef3e8676cbdbc2c9f2773507f1f838e00043a189"
 
 mockTxOutRef :: GYTxOutRef
 mockTxOutRef = "4293386fef391299c9886dc0ef3e8676cbdbc2c9f2773507f1f838e00043a189#1"
+
+mockScriptHash :: GYScriptHash
+mockScriptHash = scriptHash alwaysSucceeds
+
+mockAnchor :: GYAnchor
+mockAnchor = GYAnchor (unsafeTextToUrl "https://example.com") (hashAnchorData "anchor")
 
 mockAsset :: GYTokenName -> GYAssetClass
 mockAsset = GYToken "005eaf690cba88f441494e42f5edce9bd7f595c56f99687e2fa0aad4"

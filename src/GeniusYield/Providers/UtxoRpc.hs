@@ -44,6 +44,7 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Short qualified as SBS
 import Data.Time (NominalDiffTime)
 
+import GeniusYield.Providers.Common (GYProviderException (..))
 import GeniusYield.Types
 
 import Control.Concurrent (MVar, newMVar, putMVar, readMVar, takeMVar, threadDelay)
@@ -54,6 +55,7 @@ import Control.Exception (catch, finally, throwIO)
 import Data.Bifunctor (first)
 import Data.Functor ((<&>))
 import Data.Map.Strict qualified as Map
+import Data.Text qualified as Text
 import Network.GRPC.Client
 import Network.GRPC.Client.StreamType.IO
 import Network.GRPC.Common
@@ -161,6 +163,10 @@ type instance RequestMetadata (Protobuf ProtoSubmit.SubmitService "readMempool")
 type instance ResponseInitialMetadata (Protobuf ProtoSubmit.SubmitService "readMempool") = NoMetadata
 type instance ResponseTrailingMetadata (Protobuf ProtoSubmit.SubmitService "readMempool") = NoMetadata
 
+-- | The server answered with something that we can not use.
+throwInvalid :: String -> IO a
+throwInvalid = throwIO . GYProviderInvalidResponse "UTxO-RPC" . Text.pack
+
 utxoRpcGetSlotOfCurrentBlock :: Maybe Timeout -> UtxoRpcConn -> IO GYSlot
 utxoRpcGetSlotOfCurrentBlock timeout uc = do
   response <-
@@ -172,7 +178,7 @@ utxoRpcGetSlotOfCurrentBlock timeout uc = do
 
   case getProto response ^. Sync_Fields.maybe'tip of
     Nothing ->
-      fail "UTxO-RPC ReadTipResponse did not contain a tip"
+      throwInvalid "ReadTipResponse did not contain a tip"
     Just blockRef ->
       pure $ slotFromWord64 (blockRef ^. Sync_Fields.slot)
 
@@ -469,7 +475,7 @@ utxoRpcReadGenesis timeout uc = do
 
   case getProto response ^. Query_Fields.maybe'config of
     Nothing ->
-      fail "UTxO-RPC ReadGenesisResponse has no config"
+      throwInvalid "ReadGenesisResponse has no config"
     Just (ReadGenesisResponse'Cardano genesis) ->
       pure genesis
 
@@ -695,18 +701,18 @@ utxoRpcReadParams provider plutusV3CostModel =
 
       case chainParams of
         Nothing ->
-          fail "UTxO-RPC ReadParamsResponse has no values"
+          throwInvalid "ReadParamsResponse has no values"
         Just chainParams' ->
           case chainParams' ^. maybe'params of
             Nothing ->
-              fail "UTxO-RPC ReadParamsResponse values has no params"
+              throwInvalid "ReadParamsResponse values has no params"
             Just params ->
               case params of
                 AnyChainParams'Cardano pparams ->
                   case convertPParams plutusV3CostModel pparams of
                     Left err ->
-                      fail $
-                        "UTxO-RPC protocol parameters conversion failed: "
+                      throwInvalid $
+                        "protocol parameters conversion failed: "
                           <> err
                     Right result ->
                       pure result
@@ -1318,7 +1324,7 @@ utxoRpcReadUtxos provider uc refs = do
 
   case traverse convertItem responseItems of
     Left err ->
-      fail $ "UTxO-RPC readUtxos conversion failed: " <> err
+      throwInvalid $ "readUtxos conversion failed: " <> err
     Right converted ->
       pure $ utxosFromList converted
  where
@@ -1658,8 +1664,8 @@ utxoRpcSearchUtxos provider uc pattern' = do
 
   case traverse convertItem responseItems of
     Left err ->
-      fail $
-        "UTxO-RPC searchUtxos conversion failed: "
+      throwInvalid $
+        "searchUtxos conversion failed: "
           <> err
     Right converted ->
       pure $ utxosFromList converted
@@ -1758,7 +1764,7 @@ utxoRpcQueryPaymentCredential provider conn credential assetClass = do
   paymentPart' <-
     case convertPaymentCredential credential of
       Left err ->
-        fail err
+        throwInvalid err
       Right value ->
         pure value
 
@@ -1835,7 +1841,7 @@ utxoRpcLookupDatum provider uc dh = do
     item : _ ->
       case convertAnyChainDatum item of
         Left err ->
-          fail $ "UTxO-RPC readData conversion failed: " <> err
+          throwInvalid $ "readData conversion failed: " <> err
         Right d ->
           pure $ Just d
  where
@@ -1866,7 +1872,7 @@ utxoRpcSubmitTx provider uc tx = do
         (Proto request)
 
   either
-    (\err -> fail $ "UTxO-RPC submitTx returned an unparseable tx id: " <> err)
+    (\err -> throwInvalid $ "submitTx returned an unparseable tx id: " <> err)
     pure
     (first show $ Api.deserialiseFromRawBytes Api.AsTxId (getProto response ^. Submit_Fields.ref))
     <&> txIdFromApi
@@ -1948,7 +1954,7 @@ utxoRpcGetMempoolTxs provider uc = do
 
   case traverse convertTxInMempool items of
     Left err ->
-      fail $ "UTxO-RPC readMempool conversion failed: " <> err
+      throwInvalid $ "readMempool conversion failed: " <> err
     Right txs ->
       pure txs
  where
@@ -1966,7 +1972,7 @@ utxoRpcGetConstitution :: UtxoRpc -> IO GYConstitution
 utxoRpcGetConstitution provider =
   withUtxoRpcConnection (utxoRpcConfig provider) $ \conn -> do
     genesis <- utxoRpcReadGenesis (utxoRpcDefaultTimeout $ utxoRpcConfig provider) conn
-    either fail pure (convertConstitution (genesis ^. constitution))
+    either throwInvalid pure (convertConstitution (genesis ^. constitution))
  where
   convertConstitution :: ProtoCardano.Constitution -> Either String GYConstitution
   convertConstitution constitution' = do
