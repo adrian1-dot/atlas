@@ -50,6 +50,8 @@ jobs:
             liblzma-dev \
             libnuma-dev \
             libpq-dev \
+            libprotobuf-dev \
+            libsnappy-dev \
             libssl-dev \
             libsystemd-dev \
             libtinfo-dev \
@@ -57,6 +59,7 @@ jobs:
             netbase \
             pkg-config \
             procps \
+            protobuf-compiler \
             tmux \
             xz-utils \
             zlib1g-dev
@@ -81,23 +84,21 @@ jobs:
           write_secret preprod-submit-test-wallet.skey "$PREPROD_SUBMIT_TEST_WALLET_SKEY"
 
     - name: Setup haskell tooling
+      id: haskell
       uses: haskell-actions/setup@v2
       with:
         ghc-version: '9.6.5'
         cabal-version: '3.12.1.0'
         enable-stack: true
         stack-version: '2.9'
-    - name: Setup cache
-      uses: actions/cache@v3
-      env:
-        cache-name: cache-cabal
+    - name: Restore cache
+      id: cache
+      uses: actions/cache/restore@v3
       with:
-        path: ~/.cabal
-        key: ${{ runner.os }}-build-${{ env.cache-name }}-${{ hashFiles('**/*.cabal') }}-${{ hashFiles('**/cabal.project') }}
+        path: ${{ steps.haskell.outputs.cabal-store }}
+        key: ${{ runner.os }}-build-cabal-store-${{ hashFiles('**/*.cabal') }}-${{ hashFiles('**/cabal.project') }}
         restore-keys: |
-          ${{ runner.os }}-build-${{ env.cache-name }}-
-          ${{ runner.os }}-build-
-          ${{ runner.os }}-
+          ${{ runner.os }}-build-cabal-store-
 
     - name: Install LIBSODIUM
       run: |
@@ -146,6 +147,13 @@ jobs:
       run: cabal update
     - name: Build dependencies (cabal)
       run: cabal build --only-dependencies --enable-tests --enable-benchmarks
+    # Saved here, so that a failing test does not throw away the dependency build.
+    - name: Save cache
+      if: steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v3
+      with:
+        path: ${{ steps.haskell.outputs.cabal-store }}
+        key: ${{ steps.cache.outputs.cache-primary-key }}
     - name: Build all targets (cabal)
       run: cabal build --enable-tests --enable-benchmarks all
     - name: Run unified tests
@@ -187,5 +195,5 @@ jobs:
     - name: Upload artifacts
       uses: actions/upload-artifact@v4
       with:
-        name: source-distribution-file-${{ matrix.runs-on }}
+        name: source-distribution-file
         path: ./dist-newstyle/sdist/${{env.ATLAS_VERSION}}.tar.gz
