@@ -121,8 +121,10 @@ datumTests =
     , testCase "Inline" $
         convertDatum
           ( defMessage
-              & PCF.maybe'payload .~ Just defMessage
-              & PCF.originalCbor .~ mockDatumCbor
+              & PCF.maybe'payload
+              .~ Just defMessage
+              & PCF.originalCbor
+              .~ mockDatumCbor
           )
           @?= Right (GYOutDatumInline mockDatum)
     ]
@@ -239,11 +241,16 @@ txOutputTests =
   mkTxOutput :: Integer -> [PC.Multiasset] -> Maybe PC.Datum -> Maybe PC.Script -> PC.TxOutput
   mkTxOutput lovelace multiassets mDatum mScript =
     defMessage
-      & PCF.address .~ convertAddressToBytes mockAddress
-      & PCF.coin .~ (defMessage & PCF.maybe'bigInt .~ Just (PC.BigInt'Int $ fromIntegral lovelace))
-      & PCF.assets .~ multiassets
-      & PCF.maybe'datum .~ mDatum
-      & PCF.maybe'script .~ mScript
+      & PCF.address
+      .~ convertAddressToBytes mockAddress
+      & PCF.coin
+      .~ (defMessage & PCF.maybe'bigInt .~ Just (PC.BigInt'Int $ fromIntegral lovelace))
+      & PCF.assets
+      .~ multiassets
+      & PCF.maybe'datum
+      .~ mDatum
+      & PCF.maybe'script
+      .~ mScript
 
 --------------------------------------------------------------------------------
 -- Voting thresholds
@@ -305,13 +312,16 @@ votingThresholdsTests =
   mkThresholds :: [Rational] -> PC.VotingThresholds
   mkThresholds rs =
     defMessage
-      & PCF.thresholds .~ fmap toRationalNumber rs
+      & PCF.thresholds
+      .~ fmap toRationalNumber rs
 
   toRationalNumber :: Rational -> PC.RationalNumber
   toRationalNumber r =
     defMessage
-      & PCF.numerator .~ fromIntegral (numerator r)
-      & PCF.denominator .~ fromIntegral (denominator r)
+      & PCF.numerator
+      .~ fromIntegral (numerator r)
+      & PCF.denominator
+      .~ fromIntegral (denominator r)
 
 --------------------------------------------------------------------------------
 -- Protocol version. 12 is the Dijkstra hard fork.
@@ -352,12 +362,15 @@ mockMultiasset = mockMultiassetNamed "MyToken"
 mockMultiassetNamed :: ByteString -> PC.Multiasset
 mockMultiassetNamed tokenName =
   defMessage
-    & PCF.policyId .~ mockPolicyIdBytes
+    & PCF.policyId
+    .~ mockPolicyIdBytes
     & PCF.assets
-      .~ [ defMessage
-             & PCF.name .~ tokenName
-             & PCF.outputCoin .~ (defMessage & PCF.maybe'bigInt .~ Just (PC.BigInt'Int 1000))
-         ]
+    .~ [ defMessage
+          & PCF.name
+          .~ tokenName
+          & PCF.outputCoin
+          .~ (defMessage & PCF.maybe'bigInt .~ Just (PC.BigInt'Int 1000))
+       ]
 
 mockDatumHashBytes :: ByteString
 mockDatumHashBytes = BS.replicate 32 0x22
@@ -368,8 +381,9 @@ mockDatumHash =
     either (error . show) id $
       Api.deserialiseFromRawBytes (Api.AsHash Api.AsScriptData) mockDatumHashBytes
 
--- | A known-good CBOR encoding of @Constr 0 [Constr 0 [I 48]]@, same shape as
--- the fixture used by the Maestro provider's own datum tests.
+{- | A known-good CBOR encoding of @Constr 0 [Constr 0 [I 48]]@, same shape as
+the fixture used by the Maestro provider's own datum tests.
+-}
 mockDatumCbor :: ByteString
 mockDatumCbor = either (error . show) id $ BS16.decode "d8799fd8799f1830ffff"
 
@@ -388,15 +402,19 @@ mockKeyHashBytes = BS.replicate 28 0x33
 mockPubkeyNativeScript :: PC.NativeScript
 mockPubkeyNativeScript =
   defMessage
-    & PCF.maybe'nativeScript .~ Just (PC.NativeScript'ScriptPubkey mockKeyHashBytes)
+    & PCF.maybe'nativeScript
+    .~ Just (PC.NativeScript'ScriptPubkey mockKeyHashBytes)
 
 mockNativeScriptList :: PC.NativeScriptList
 mockNativeScriptList =
   defMessage
-    & PCF.items .~ [mockPubkeyNativeScript]
+    & PCF.items
+    .~ [mockPubkeyNativeScript]
 
 mockScriptNOfK :: PC.ScriptNOfK
 mockScriptNOfK =
   defMessage
-    & PCF.k .~ 1
-    & PCF.scripts .~ [mockPubkeyNativeScript]
+    & PCF.k
+    .~ 1
+    & PCF.scripts
+    .~ [mockPubkeyNativeScript]

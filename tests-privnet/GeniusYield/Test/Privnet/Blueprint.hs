@@ -36,10 +36,10 @@ blueprintTests setup =
           pure $ txOutRefFromTuple (tid, 0)
         let satRedeemer = redeemerFromPlutusData $ BPbaz_MyRedeemer0MyRedeemer 5 (g "aabbccddee")
             unsatRedeemer = redeemerFromPlutusData $ BPbaz_MyRedeemer0MyRedeemer 6 (g "aabbccddee")
-        mustFailWith isTxBodyErrorAutoBalance
-          $ asUser user
-          $ do
-            void $ buildTxBody $ mustHaveInput @'PlutusV3 $ GYTxIn oref (GYTxInWitnessScript (GYBuildPlutusScriptInlined val) (Just dat) unsatRedeemer)
+        mustFailWith isTxBodyErrorAutoBalance $
+          asUser user $
+            do
+              void $ buildTxBody $ mustHaveInput @'PlutusV3 $ GYTxIn oref (GYTxInWitnessScript (GYBuildPlutusScriptInlined val) (Just dat) unsatRedeemer)
         lg "Successfully failed to consume from blueprint script for unsatisfying redeemer"
         tid <- asUser user $ do
           txBody <- buildTxBody $ mustHaveInput @'PlutusV3 $ GYTxIn oref (GYTxInWitnessScript (GYBuildPlutusScriptInlined val) (Just dat) satRedeemer)

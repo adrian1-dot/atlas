@@ -13,8 +13,9 @@ import Data.Swagger.Declare qualified as Swagger
 import Data.Swagger.Internal qualified as Swagger
 import GHC.IsList (IsList (..))
 
--- | Convert the values of an insertion-ordered map. @swagger2@ and @openapi3@
--- each have their own map type.
+{- | Convert the values of an insertion-ordered map. @swagger2@ and @openapi3@
+each have their own map type.
+-}
 convertMap :: (IsList m, IsList n, Item m ~ (k, a), Item n ~ (k, b)) => (a -> b) -> m -> n
 convertMap f = fromList . map (second f) . toList
 

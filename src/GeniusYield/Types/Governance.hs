@@ -48,9 +48,9 @@ module GeniusYield.Types.Governance (
   proposalsFromLedger,
 ) where
 
+import Cardano.Api qualified as Api
 import Cardano.Api.Ledger (maybeToStrictMaybe, strictMaybeToMaybe)
 import Cardano.Api.Ledger qualified as Ledger
-import Cardano.Api qualified as Api
 import Cardano.Ledger.Conway qualified as Conway
 import Cardano.Ledger.Conway.Governance qualified as Conway
 import Cardano.Ledger.State qualified as Ledger (FuturePParams)

@@ -42,8 +42,8 @@ import Cardano.Ledger.Plutus qualified as Ledger
 import Cardano.Slotting.Slot qualified as CSlot
 import Cardano.Slotting.Time qualified as CTime
 import Control.Concurrent (threadDelay)
-import Control.Exception (evaluate, try)
 import Control.DeepSeq (force)
+import Control.Exception (evaluate, try)
 import Control.Monad ((<=<))
 import Data.Aeson qualified as Aeson
 import Data.Either.Combinators (maybeToRight)

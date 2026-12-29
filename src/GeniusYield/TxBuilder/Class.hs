@@ -108,8 +108,8 @@ module GeniusYield.TxBuilder.Class (
 ) where
 
 import Cardano.Api qualified as CApi
-import Cardano.Api.Ledger qualified as Ledger
 import Cardano.Api qualified as CApi.S
+import Cardano.Api.Ledger qualified as Ledger
 import Cardano.Base.Bytes (byteArrayToShortByteString)
 import Cardano.Ledger.Alonzo.Scripts qualified as Ledger
 import Cardano.Ledger.Alonzo.TxWits qualified as Ledger
@@ -1125,8 +1125,8 @@ obtainTxBodyContentBuildTx' (txBodyToApi -> txBody@(CApi.ShelleyTxBody _sbe _ltx
         , txMintValue = mints'
         , txMetadata = CApi.txMetadata txBodyContentViewTx
         , txInsReference = case CApi.txInsReference txBodyContentViewTx of
-              CApi.TxInsReferenceNone -> CApi.TxInsReferenceNone
-              CApi.TxInsReference era refIns _ -> CApi.TxInsReference era refIns (CApi.BuildTxWith mempty)
+            CApi.TxInsReferenceNone -> CApi.TxInsReferenceNone
+            CApi.TxInsReference era refIns _ -> CApi.TxInsReference era refIns (CApi.BuildTxWith mempty)
         , txInsCollateral = CApi.txInsCollateral txBodyContentViewTx
         , txIns = ins'
         , txFee = CApi.txFee txBodyContentViewTx

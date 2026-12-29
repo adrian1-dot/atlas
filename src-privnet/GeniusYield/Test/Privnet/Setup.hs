@@ -34,7 +34,6 @@ import Control.Concurrent (
   threadDelay,
  )
 import Control.Concurrent.STM qualified as STM
-import GHC.Conc (ThreadStatus (..), threadStatus)
 import Control.Exception (finally)
 import Control.Monad (forever, replicateM)
 import Control.Monad.IO.Class (liftIO)
@@ -50,6 +49,7 @@ import Data.List.NonEmpty qualified as NonEmpty
 import Data.Map.Strict qualified as Map
 import Data.Text qualified as Txt
 import Data.Vector qualified as V
+import GHC.Conc (ThreadStatus (..), threadStatus)
 import GeniusYield.Api.TestTokens qualified as GY.TestTokens
 import GeniusYield.Imports
 import GeniusYield.Providers.LiteChainIndex

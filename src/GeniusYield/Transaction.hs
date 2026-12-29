@@ -61,8 +61,8 @@ module GeniusYield.Transaction (
 ) where
 
 import Cardano.Api qualified as Api
-import Cardano.Api.Ledger qualified as Ledger
 import Cardano.Api qualified as Api.S
+import Cardano.Api.Ledger qualified as Ledger
 import Cardano.Crypto.DSIGN (
   sizeSigDSIGN,
   sizeVerKeyDSIGN,

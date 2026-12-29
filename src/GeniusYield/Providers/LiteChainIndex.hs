@@ -24,10 +24,10 @@ import GeniusYield.Imports
 import GeniusYield.Types
 
 import Cardano.Api qualified as Api
-import Ouroboros.Network.Protocol.ChainSync.Client qualified as Api.Sync
 import Control.Concurrent.Async qualified as Async
 import Control.Concurrent.STM qualified as STM
 import Data.Map.Strict qualified as Map
+import Ouroboros.Network.Protocol.ChainSync.Client qualified as Api.Sync
 
 -- | A very simple chain index client, which only maintains a datum hashes.
 data LCIClient

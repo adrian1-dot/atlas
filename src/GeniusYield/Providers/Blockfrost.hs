@@ -23,9 +23,9 @@ module GeniusYield.Providers.Blockfrost (
 import Blockfrost.Client (unQuantity)
 import Blockfrost.Client qualified as Blockfrost
 import Cardano.Api qualified as Api
+import Cardano.Api qualified as Api.S
 import Cardano.Api.Ledger qualified as Api.L
 import Cardano.Api.Ledger qualified as Ledger
-import Cardano.Api qualified as Api.S
 import Cardano.Ledger.BaseTypes qualified as Ledger (BoundedRational)
 import Cardano.Ledger.Conway.PParams (
   ConwayPParams (..),
@@ -644,8 +644,9 @@ blockfrostMempoolTxs _p = throwIO $ GYProviderUnsupportedOperation "Blockfrost" 
 -- Auxiliary functions
 -------------------------------------------------------------------------------
 
--- | Constructs a Blockfrost client with a custom URL.
--- The custom URL should be the base URL for the Blockfrost instance (e.g., "http://localhost:3000")
+{- | Constructs a Blockfrost client with a custom URL.
+The custom URL should be the base URL for the Blockfrost instance (e.g., "http://localhost:3000")
+-}
 networkIdToProjectCustom ::
   -- | The custom Blockfrost URL.
   Text ->

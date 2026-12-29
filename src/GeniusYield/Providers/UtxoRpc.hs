@@ -34,43 +34,68 @@ module GeniusYield.Providers.UtxoRpc (
   convertPParams,
   convertPoolVotingThresholds,
   convertProtocolVersion,
-  convertDRepVotingThresholds
+  convertDRepVotingThresholds,
 ) where
 
 import Cardano.Api qualified as Api
 import Cardano.Slotting.Time (SystemStart)
-import Data.Time (NominalDiffTime)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Short qualified as SBS
+import Data.Time (NominalDiffTime)
 
 import GeniusYield.Types
 
-import Network.GRPC.Client
-import Network.GRPC.Client.StreamType.IO
-import Network.GRPC.Common.Protobuf
-import Network.GRPC.Common
+import Control.Concurrent (MVar, newMVar, putMVar, readMVar, takeMVar, threadDelay)
+import Control.Concurrent.Async (race)
+import Control.Concurrent.STM (TVar, atomically, newTVarIO, readTVarIO)
+import Control.Concurrent.STM qualified as STM
+import Control.Exception (catch, finally, throwIO)
 import Data.Bifunctor (first)
 import Data.Functor ((<&>))
 import Data.Map.Strict qualified as Map
-import Control.Concurrent (threadDelay, MVar, newMVar, readMVar, takeMVar, putMVar)
-import Control.Concurrent.Async (race)
-import Control.Concurrent.STM (TVar, newTVarIO, readTVarIO, atomically)
-import Control.Concurrent.STM qualified as STM
-import Control.Exception (throwIO, catch, finally)
+import Network.GRPC.Client
+import Network.GRPC.Client.StreamType.IO
+import Network.GRPC.Common
+import Network.GRPC.Common.Protobuf
 
+import Proto.Utxorpc.V1alpha.Cardano.Cardano_Fields qualified as Cardano_Fields
 import Proto.Utxorpc.V1alpha.Query.Query
-import Proto.Utxorpc.V1alpha.Query.Query_Fields (hash, index , keys, maybe'parsedState, maybe'txoRef, maybe'params, maybe'values, nativeBytes, values)
-import qualified Proto.Utxorpc.V1alpha.Cardano.Cardano_Fields as Cardano_Fields
+import Proto.Utxorpc.V1alpha.Query.Query_Fields (hash, index, keys, maybe'params, maybe'parsedState, maybe'txoRef, maybe'values, nativeBytes, values)
 
+import Proto.Utxorpc.V1alpha.Cardano.Cardano (
+  Asset,
+  BigInt,
+  BigInt'BigInt (..),
+  Datum,
+  Multiasset,
+  NativeScript,
+  NativeScript'NativeScript (..),
+  NativeScriptList,
+  Script,
+  Script'Script (..),
+  ScriptNOfK,
+  TxOutput,
+ )
+import Proto.Utxorpc.V1alpha.Cardano.Cardano_Fields (
+  address,
+  assets,
+  coin,
+  constitution,
+  contentHash,
+  k,
+  maybe'anchor,
+  maybe'bigInt,
+  maybe'nativeScript,
+  maybe'script,
+  name,
+  outputCoin,
+  policyId,
+  scripts,
+  url,
+ )
 import Proto.Utxorpc.V1alpha.Sync.Sync
 import Proto.Utxorpc.V1alpha.Sync.Sync_Fields qualified as Sync_Fields (maybe'tip, slot)
-import Proto.Utxorpc.V1alpha.Cardano.Cardano_Fields (address, maybe'bigInt, scripts, maybe'script, maybe'nativeScript,
-                                                    maybe'bigInt, assets, coin, name, outputCoin, policyId, k,
-                                                    maybe'anchor, url, contentHash, constitution)
-import Proto.Utxorpc.V1alpha.Cardano.Cardano (Asset, BigInt, BigInt'BigInt (..), Multiasset, TxOutput, NativeScript,
-                                             Datum, ScriptNOfK, Script'Script (..), NativeScript'NativeScript (..),
-                                             Script, NativeScriptList)
 
 -- Imported qualified: 'Proto.Utxorpc.V1alpha.Query.Query' (open above) also
 -- defines an unrelated 'AnyChainTx' (a fetched tx + its block reference), so
@@ -80,10 +105,10 @@ import Proto.Utxorpc.V1alpha.Submit.Submit_Fields qualified as Submit_Fields
 
 import Cardano.Api.Ledger qualified as Api.L
 import Cardano.Api.Ledger qualified as Ledger
-import Cardano.Ledger.Conway.PParams
-  ( ConwayPParams (..)
-  , THKD (..)
-  )
+import Cardano.Ledger.Conway.PParams (
+  ConwayPParams (..),
+  THKD (..),
+ )
 import Data.Ratio ((%))
 
 import Proto.Utxorpc.V1alpha.Cardano.Cardano qualified as ProtoCardano
@@ -92,9 +117,9 @@ import Cardano.Ledger.Plutus qualified as LedgerPlutus
 import Cardano.Slotting.Time qualified as CTime
 import Data.Time.Clock.POSIX (posixSecondsToUTCTime)
 
-import Proto.Utxorpc.V1alpha.Query.Query_Fields qualified as Query_Fields
 import Proto.Utxorpc.V1alpha.Cardano.Cardano (Genesis)
 import Proto.Utxorpc.V1alpha.Cardano.Cardano_Fields (startTime)
+import Proto.Utxorpc.V1alpha.Query.Query_Fields qualified as Query_Fields
 
 type instance RequestMetadata (Protobuf SyncService "readTip") = NoMetadata
 type instance ResponseInitialMetadata (Protobuf SyncService "readTip") = NoMetadata
@@ -142,7 +167,7 @@ utxoRpcGetSlotOfCurrentBlock timeout uc = do
     utxoRpcCallWithReconnect uc $ \conn ->
       nonStreaming
         conn
-        (rpcWith @(Protobuf SyncService "readTip") def{ callTimeout = timeout })
+        (rpcWith @(Protobuf SyncService "readTip") def {callTimeout = timeout})
         (Proto (defMessage :: ReadTipRequest))
 
   case getProto response ^. Sync_Fields.maybe'tip of
@@ -155,20 +180,21 @@ utxoRpcGetSlotOfCurrentBlock timeout uc = do
 -- Configuration
 --------------------------------------------------------------------------------
 
--- | A UTxO-RPC connection that can rebuild itself.
---
--- Wraps grapesy's 'Connection' behind an 'MVar' instead of handing out the
--- raw immutable value. grapesy's own reconnect machinery
--- ('connReconnectPolicy'\/'stayConnected') only ever re-triggers when a
--- /new/ connection attempt fails -- it never notices an established
--- connection dying silently between calls. Keep-alive pings
--- ('utxoRpcKeepAlive') catch that, but they are off by default, so
--- 'callTimeout' below stays the backstop: a call on a dead connection fails
--- fast ('GrpcException' with 'GrpcDeadlineExceeded'), and
--- 'utxoRpcCallWithReconnect' below explicitly closes the dead connection
--- and opens a fresh one, so the /next/ call gets a working connection
--- instead of hanging forever on the same dead one. The failing call itself
--- is not retried -- see 'utxoRpcCallWithReconnect'.
+{- | A UTxO-RPC connection that can rebuild itself.
+
+Wraps grapesy's 'Connection' behind an 'MVar' instead of handing out the
+raw immutable value. grapesy's own reconnect machinery
+('connReconnectPolicy'\/'stayConnected') only ever re-triggers when a
+/new/ connection attempt fails -- it never notices an established
+connection dying silently between calls. Keep-alive pings
+('utxoRpcKeepAlive') catch that, but they are off by default, so
+'callTimeout' below stays the backstop: a call on a dead connection fails
+fast ('GrpcException' with 'GrpcDeadlineExceeded'), and
+'utxoRpcCallWithReconnect' below explicitly closes the dead connection
+and opens a fresh one, so the /next/ call gets a working connection
+instead of hanging forever on the same dead one. The failing call itself
+is not retried -- see 'utxoRpcCallWithReconnect'.
+-}
 data UtxoRpcConn = UtxoRpcConn
   { ucConnVar :: !(MVar Connection)
   , ucConnParams :: !ConnParams
@@ -184,45 +210,46 @@ data UtxoRpcConn = UtxoRpcConn
   -- events grapesy's own reconnect loop reacts to.
   }
 
--- | Run a UTxO-RPC call against the current connection, rebuilding it if the
--- call fails with 'GrpcDeadlineExceeded'.
---
--- Before dispatching, checks 'ucConnected'. If it is currently 'False' (a
--- disconnect has been observed and no reconnect has succeeded yet), fails
--- immediately with 'GrpcUnavailable' rather than dispatching at all --
--- dispatching would otherwise block indefinitely on grapesy's own
--- connection-acquisition wait, which is not bounded by 'callTimeout' (that
--- watchdog only starts once a connection has already been obtained).
---
--- If the flag is (or was) 'True', the call is raced against a watch on the
--- same flag: if a disconnect is detected /while/ the call is in flight
--- (including while it is still stuck acquiring a connection, from having
--- read the flag a moment before it flipped), the watch side wins and the
--- call is cancelled rather than left to hang. This closes the gap between
--- reading the flag and actually dispatching, which is otherwise a real
--- reappearance of the same unbounded wait for whichever caller lands in it.
---
--- __NOTE:__ the /failing/ call is not retried against the rebuilt
--- connection -- it still fails, exactly as it did before this fix, just
--- without leaving the connection wedged for good. Only the /next/ call
--- benefits from the fresh connection. This is a deliberate scope decision,
--- not an oversight: transparent retry would need every call site to be
--- safely re-driveable (submitTx in particular is not obviously safe to
--- silently retry), so it is left for a future pass if needed.
---
--- Concurrent failures on the same dead connection are not deduplicated:
--- two calls failing at nearly the same time may both close the old
--- connection and open a new one, wasting one redial. Accepted for now --
--- see the 'MVar' comment on 'ucConnVar' if this needs tightening later.
---
--- A failed flag check does /not/ call 'rebuildUtxoRpcConn' -- only a real
--- dispatched call's 'GrpcDeadlineExceeded' does, same as before this fix.
--- 'rebuildUtxoRpcConn' opens a fresh connection with a fresh
--- 'stayConnected' thread and backoff schedule; calling it from the flag
--- check as well would mean every failing caller during a sustained outage
--- restarts that schedule, defeating 'cappedIndefiniteBackoff''s pacing. The
--- background reconnect (driven by whatever 'ReconnectPolicy' the caller
--- configured) is already retrying on its own regardless of any caller.
+{- | Run a UTxO-RPC call against the current connection, rebuilding it if the
+call fails with 'GrpcDeadlineExceeded'.
+
+Before dispatching, checks 'ucConnected'. If it is currently 'False' (a
+disconnect has been observed and no reconnect has succeeded yet), fails
+immediately with 'GrpcUnavailable' rather than dispatching at all --
+dispatching would otherwise block indefinitely on grapesy's own
+connection-acquisition wait, which is not bounded by 'callTimeout' (that
+watchdog only starts once a connection has already been obtained).
+
+If the flag is (or was) 'True', the call is raced against a watch on the
+same flag: if a disconnect is detected /while/ the call is in flight
+(including while it is still stuck acquiring a connection, from having
+read the flag a moment before it flipped), the watch side wins and the
+call is cancelled rather than left to hang. This closes the gap between
+reading the flag and actually dispatching, which is otherwise a real
+reappearance of the same unbounded wait for whichever caller lands in it.
+
+__NOTE:__ the /failing/ call is not retried against the rebuilt
+connection -- it still fails, exactly as it did before this fix, just
+without leaving the connection wedged for good. Only the /next/ call
+benefits from the fresh connection. This is a deliberate scope decision,
+not an oversight: transparent retry would need every call site to be
+safely re-driveable (submitTx in particular is not obviously safe to
+silently retry), so it is left for a future pass if needed.
+
+Concurrent failures on the same dead connection are not deduplicated:
+two calls failing at nearly the same time may both close the old
+connection and open a new one, wasting one redial. Accepted for now --
+see the 'MVar' comment on 'ucConnVar' if this needs tightening later.
+
+A failed flag check does /not/ call 'rebuildUtxoRpcConn' -- only a real
+dispatched call's 'GrpcDeadlineExceeded' does, same as before this fix.
+'rebuildUtxoRpcConn' opens a fresh connection with a fresh
+'stayConnected' thread and backoff schedule; calling it from the flag
+check as well would mean every failing caller during a sustained outage
+restarts that schedule, defeating 'cappedIndefiniteBackoff''s pacing. The
+background reconnect (driven by whatever 'ReconnectPolicy' the caller
+configured) is already retrying on its own regardless of any caller.
+-}
 utxoRpcCallWithReconnect :: UtxoRpcConn -> (Connection -> IO a) -> IO a
 utxoRpcCallWithReconnect uc action = do
   believedUp <- readTVarIO (ucConnected uc)
@@ -232,46 +259,48 @@ utxoRpcCallWithReconnect uc action = do
       conn <- readMVar (ucConnVar uc)
       outcome <-
         race
-          (atomically $ do
-            v <- STM.readTVar (ucConnected uc)
-            if v then STM.retry else pure ())
+          ( atomically $ do
+              v <- STM.readTVar (ucConnected uc)
+              if v then STM.retry else pure ()
+          )
           (dispatch conn)
       case outcome of
         Left () -> throwGrpcError GrpcUnavailable
         Right a -> pure a
-  where
-    dispatch conn =
-      action conn `catch` \e -> do
-        case e of
-          GrpcException{grpcError = GrpcDeadlineExceeded} ->
-            rebuildUtxoRpcConn uc
-          _ ->
-            pure ()
-        throwIO e
+ where
+  dispatch conn =
+    action conn `catch` \e -> do
+      case e of
+        GrpcException {grpcError = GrpcDeadlineExceeded} ->
+          rebuildUtxoRpcConn uc
+        _ ->
+          pure ()
+      throwIO e
 
--- | Close the current (dead) connection and open a fresh one in its place.
---
--- Uses the 'MVar' itself as the single-flight lock: whoever is between
--- 'takeMVar' and 'putMVar' here is the only thread doing the rebuild;
--- everyone else (a concurrent failing call, or a normal 'readMVar' caller)
--- just blocks until it is done.
---
--- Reuses 'ucConnParams' as-is, so the connectivity tracking wired into it
--- by 'withUtxoRpcConnection' carries over to the rebuilt connection without
--- needing to be re-applied here.
---
--- Flips 'ucConnected' to 'False' /before/ starting the rebuild -- not just
--- as a side effect of the new connection's own eventual failure. Without
--- this, the flag stays stale-'True' for the entire time the new
--- 'openConnection' attempt takes to resolve (which 'openConnection' does
--- not block on -- it forks 'stayConnected' and returns immediately), so
--- any caller landing in that window falls through 'utxoRpcCallWithReconnect'
--- straight into the unbounded 'getConnectionToServer' wait the flag exists
--- to prevent -- the exact failure mode 'trackConnectivity' closes for the
--- /natural/ disconnect path, reopened here for the /manual/ rebuild path.
--- 'connOnConnection' (wired into 'ucConnParams' the same way) flips it back
--- 'True' once the new connection is actually ready, so this stays
--- symmetric with that path.
+{- | Close the current (dead) connection and open a fresh one in its place.
+
+Uses the 'MVar' itself as the single-flight lock: whoever is between
+'takeMVar' and 'putMVar' here is the only thread doing the rebuild;
+everyone else (a concurrent failing call, or a normal 'readMVar' caller)
+just blocks until it is done.
+
+Reuses 'ucConnParams' as-is, so the connectivity tracking wired into it
+by 'withUtxoRpcConnection' carries over to the rebuilt connection without
+needing to be re-applied here.
+
+Flips 'ucConnected' to 'False' /before/ starting the rebuild -- not just
+as a side effect of the new connection's own eventual failure. Without
+this, the flag stays stale-'True' for the entire time the new
+'openConnection' attempt takes to resolve (which 'openConnection' does
+not block on -- it forks 'stayConnected' and returns immediately), so
+any caller landing in that window falls through 'utxoRpcCallWithReconnect'
+straight into the unbounded 'getConnectionToServer' wait the flag exists
+to prevent -- the exact failure mode 'trackConnectivity' closes for the
+/natural/ disconnect path, reopened here for the /manual/ rebuild path.
+'connOnConnection' (wired into 'ucConnParams' the same way) flips it back
+'True' once the new connection is actually ready, so this stays
+symmetric with that path.
+-}
 rebuildUtxoRpcConn :: UtxoRpcConn -> IO ()
 rebuildUtxoRpcConn uc = do
   atomically $ STM.writeTVar (ucConnected uc) False
@@ -280,14 +309,15 @@ rebuildUtxoRpcConn uc = do
   new <- openConnection (ucConnParams uc) (ucServer uc)
   putMVar (ucConnVar uc) new
 
--- | Wrap a 'ReconnectPolicy' so its action clears 'flag' to 'False' as its
--- first step every time it runs. grapesy's own 'stayConnected' loop
--- (@Network.GRPC.Client.Run@) sets its internal readiness state to
--- \"not ready\" /before/ invoking the reconnect policy, so this always
--- observes a disconnect at least as promptly as grapesy's own internal
--- state does. Also threads a matching 'onReconnect' hook through every
--- subsequent policy in the chain, chaining any hook the wrapped policy
--- already supplied rather than discarding it.
+{- | Wrap a 'ReconnectPolicy' so its action clears 'flag' to 'False' as its
+first step every time it runs. grapesy's own 'stayConnected' loop
+(@Network.GRPC.Client.Run@) sets its internal readiness state to
+\"not ready\" /before/ invoking the reconnect policy, so this always
+observes a disconnect at least as promptly as grapesy's own internal
+state does. Also threads a matching 'onReconnect' hook through every
+subsequent policy in the chain, chaining any hook the wrapped policy
+already supplied rather than discarding it.
+-}
 trackConnectivity :: TVar Bool -> ReconnectPolicy -> ReconnectPolicy
 trackConnectivity flag (ReconnectPolicy act) = ReconnectPolicy $ do
   atomically $ STM.writeTVar flag False
@@ -326,43 +356,44 @@ withUtxoRpcConnection config action = do
           }
   initial <- openConnection connParams' server
   connVar <- newMVar initial
-  let uc = UtxoRpcConn { ucConnVar = connVar, ucConnParams = connParams', ucServer = server, ucConnected = connected }
+  let uc = UtxoRpcConn {ucConnVar = connVar, ucConnParams = connParams', ucServer = server, ucConnected = connected}
   action uc `finally` (readMVar connVar >>= closeConnection)
-  where
-    connParams =
-      def
-        { connReconnectPolicy = utxoRpcReconnectPolicy config
-        , connDefaultTimeout = utxoRpcDefaultTimeout config
-        , connHTTP2Settings = utxoRpcHTTP2Settings config
-        , connKeepAlive = utxoRpcKeepAlive config
-        }
+ where
+  connParams =
+    def
+      { connReconnectPolicy = utxoRpcReconnectPolicy config
+      , connDefaultTimeout = utxoRpcDefaultTimeout config
+      , connHTTP2Settings = utxoRpcHTTP2Settings config
+      , connKeepAlive = utxoRpcKeepAlive config
+      }
 
-    address' =
-      Address
-        (utxoRpcHost config)
-        (fromIntegral $ utxoRpcPort config)
-        Nothing
+  address' =
+    Address
+      (utxoRpcHost config)
+      (fromIntegral $ utxoRpcPort config)
+      Nothing
 
-    server
-      | utxoRpcUseTls config =
-          ServerSecure
-            (ValidateServer certStoreFromSystem)
-            SslKeyLogNone
-            address'
-      | otherwise =
-          ServerInsecure address'
+  server
+    | utxoRpcUseTls config =
+        ServerSecure
+          (ValidateServer certStoreFromSystem)
+          SslKeyLogNone
+          address'
+    | otherwise =
+        ServerInsecure address'
 
--- | Configuration for an UTxO-RPC endpoint.
---
--- The endpoint is deliberately provider-neutral. Dolos is one possible
--- implementation of the UTxO-RPC server, but this provider targets the
--- UTxO-RPC protocol, not Dolos specifically.
---
--- The gRPC connection fields ('utxoRpcReconnectPolicy',
--- 'utxoRpcDefaultTimeout', 'utxoRpcHTTP2Settings', 'utxoRpcKeepAlive') are required, not
--- defaulted, so callers must consciously decide them. Use
--- 'defaultUtxoRpcConfig' to fall back to grapesy's own defaults (no
--- reconnect, no timeout, default HTTP/2 tuning, no keep-alive).
+{- | Configuration for an UTxO-RPC endpoint.
+
+The endpoint is deliberately provider-neutral. Dolos is one possible
+implementation of the UTxO-RPC server, but this provider targets the
+UTxO-RPC protocol, not Dolos specifically.
+
+The gRPC connection fields ('utxoRpcReconnectPolicy',
+'utxoRpcDefaultTimeout', 'utxoRpcHTTP2Settings', 'utxoRpcKeepAlive') are required, not
+defaulted, so callers must consciously decide them. Use
+'defaultUtxoRpcConfig' to fall back to grapesy's own defaults (no
+reconnect, no timeout, default HTTP/2 tuning, no keep-alive).
+-}
 data UtxoRpcConfig = UtxoRpcConfig
   { utxoRpcHost :: !String
   , utxoRpcPort :: !Int
@@ -384,11 +415,12 @@ data UtxoRpcConfig = UtxoRpcConfig
   -- that dies silently is only noticed when a call times out.
   }
 
--- | 'UtxoRpcConfig' with grapesy's defaults: no reconnect, no timeout,
--- default HTTP/2 tuning. Override via record update, e.g.:
---
--- > (defaultUtxoRpcConfig host port useTls slotCacheTime)
--- >   { utxoRpcReconnectPolicy = exponentialBackoff threadDelay 1.5 (0.5, 2.0) 10 }
+{- | 'UtxoRpcConfig' with grapesy's defaults: no reconnect, no timeout,
+default HTTP/2 tuning. Override via record update, e.g.:
+
+> (defaultUtxoRpcConfig host port useTls slotCacheTime)
+>   { utxoRpcReconnectPolicy = exponentialBackoff threadDelay 1.5 (0.5, 2.0) 10 }
+-}
 defaultUtxoRpcConfig :: String -> Int -> Bool -> NominalDiffTime -> UtxoRpcConfig
 defaultUtxoRpcConfig host port useTls slotCacheTime =
   UtxoRpcConfig
@@ -406,19 +438,21 @@ defaultUtxoRpcConfig host port useTls slotCacheTime =
 -- Provider
 --------------------------------------------------------------------------------
 
--- | Connection/client state for the UTxO-RPC provider.
---
--- The actual gRPC client is kept behind this type so the rest of Atlas does
--- not depend on the transport implementation.
+{- | Connection/client state for the UTxO-RPC provider.
+
+The actual gRPC client is kept behind this type so the rest of Atlas does
+not depend on the transport implementation.
+-}
 data UtxoRpc = UtxoRpc
   { utxoRpcConfig :: !UtxoRpcConfig
   }
 
 mkUtxoRpc :: UtxoRpcConfig -> IO UtxoRpc
 mkUtxoRpc config =
-  pure UtxoRpc
-    { utxoRpcConfig = config
-    }
+  pure
+    UtxoRpc
+      { utxoRpcConfig = config
+      }
 
 --------------------------------------------------------------------------------
 -- Genesis
@@ -430,13 +464,12 @@ utxoRpcReadGenesis timeout uc = do
     utxoRpcCallWithReconnect uc $ \conn ->
       nonStreaming
         conn
-        (rpcWith @(Protobuf QueryService "readGenesis") def{ callTimeout = timeout })
+        (rpcWith @(Protobuf QueryService "readGenesis") def {callTimeout = timeout})
         (Proto (defMessage :: ReadGenesisRequest))
 
   case getProto response ^. Query_Fields.maybe'config of
     Nothing ->
       fail "UTxO-RPC ReadGenesisResponse has no config"
-
     Just (ReadGenesisResponse'Cardano genesis) ->
       pure genesis
 
@@ -598,10 +631,11 @@ utxoRpcSystemStart provider =
 -- Slot actions
 --------------------------------------------------------------------------------
 
--- | Build Atlas' slot actions around the UTxO-RPC ReadTip operation.
---
--- The Grapesy connection is deliberately supplied by the caller.  Its
--- lifetime must cover the Atlas provider callback.
+{- | Build Atlas' slot actions around the UTxO-RPC ReadTip operation.
+
+The Grapesy connection is deliberately supplied by the caller.  Its
+lifetime must cover the Atlas provider callback.
+-}
 utxoRpcSlotActions ::
   UtxoRpc ->
   UtxoRpcConn ->
@@ -615,22 +649,23 @@ utxoRpcSlotActions provider conn =
 -- Protocol parameters
 --------------------------------------------------------------------------------
 
--- | Build Atlas' parameter provider around UTxO-RPC ReadParams.
---
--- Atlas caches system start and era history for the lifetime of the provider
--- and refreshes protocol parameters at epoch boundaries.
---
--- Era history is not sourced from UTxO-RPC (see the note above
--- 'utxoRpcSlotActions' -- Dolos's gRPC interface does not return the full
--- historical era table); the caller supplies it instead.
---
--- The PlutusV3 cost model is likewise not sourced from UTxO-RPC's live
--- response -- Dolos derives "effective" cost models for the current epoch
--- from the wrong protocol state on both its minibf REST and gRPC
--- interfaces (see 'convertCostModels' below and
--- <https://github.com/txpipe/dolos/issues/1274 dolos#1274>); the caller
--- supplies the correct current-network value instead
--- ('GeniusYield.GYConfig.utxoRpcNetworkPlutusV3CostModel').
+{- | Build Atlas' parameter provider around UTxO-RPC ReadParams.
+
+Atlas caches system start and era history for the lifetime of the provider
+and refreshes protocol parameters at epoch boundaries.
+
+Era history is not sourced from UTxO-RPC (see the note above
+'utxoRpcSlotActions' -- Dolos's gRPC interface does not return the full
+historical era table); the caller supplies it instead.
+
+The PlutusV3 cost model is likewise not sourced from UTxO-RPC's live
+response -- Dolos derives "effective" cost models for the current epoch
+from the wrong protocol state on both its minibf REST and gRPC
+interfaces (see 'convertCostModels' below and
+<https://github.com/txpipe/dolos/issues/1274 dolos#1274>); the caller
+supplies the correct current-network value instead
+('GeniusYield.GYConfig.utxoRpcNetworkPlutusV3CostModel').
+-}
 utxoRpcGetParameters ::
   UtxoRpc ->
   Api.EraHistory ->
@@ -652,7 +687,7 @@ utxoRpcReadParams provider plutusV3CostModel =
         utxoRpcCallWithReconnect conn $ \c ->
           nonStreaming
             c
-            (rpcWith @(Protobuf QueryService "readParams") def{ callTimeout = utxoRpcDefaultTimeout (utxoRpcConfig provider) })
+            (rpcWith @(Protobuf QueryService "readParams") def {callTimeout = utxoRpcDefaultTimeout (utxoRpcConfig provider)})
             (Proto (defMessage :: ReadParamsRequest))
 
       let chainParams =
@@ -661,12 +696,10 @@ utxoRpcReadParams provider plutusV3CostModel =
       case chainParams of
         Nothing ->
           fail "UTxO-RPC ReadParamsResponse has no values"
-
         Just chainParams' ->
           case chainParams' ^. maybe'params of
             Nothing ->
               fail "UTxO-RPC ReadParamsResponse values has no params"
-
             Just params ->
               case params of
                 AnyChainParams'Cardano pparams ->
@@ -675,7 +708,6 @@ utxoRpcReadParams provider plutusV3CostModel =
                       fail $
                         "UTxO-RPC protocol parameters conversion failed: "
                           <> err
-
                     Right result ->
                       pure result
 
@@ -895,7 +927,6 @@ convertBigIntField fieldName value =
         "UTxO-RPC protocol parameter "
           <> fieldName
           <> " is missing"
-
     Just bigInt ->
       convertBigInt bigInt
 
@@ -906,7 +937,6 @@ convertProtocolVersion value =
   case value of
     Nothing ->
       Left "UTxO-RPC protocol_version is missing"
-
     Just version -> do
       major <-
         maybe
@@ -934,16 +964,15 @@ convertRational fieldName value =
       denominator =
         toInteger $
           value ^. Cardano_Fields.denominator
-  in
-    if denominator == 0
-      then
-        Left $
-          "UTxO-RPC protocol parameter "
-            <> fieldName
-            <> " has zero denominator"
-      else
-        pure $
-          numerator % denominator
+   in if denominator == 0
+        then
+          Left $
+            "UTxO-RPC protocol parameter "
+              <> fieldName
+              <> " has zero denominator"
+        else
+          pure $
+            numerator % denominator
 
 convertBoundedRational ::
   forall a.
@@ -959,15 +988,15 @@ convertBoundedRational fieldName value = do
           "UTxO-RPC protocol parameter "
             <> fieldName
             <> " is missing"
-
       Just value' ->
         convertRational fieldName value'
 
   maybe
-    (Left $
-      "UTxO-RPC protocol parameter "
-        <> fieldName
-        <> " is outside its valid range")
+    ( Left $
+        "UTxO-RPC protocol parameter "
+          <> fieldName
+          <> " is outside its valid range"
+    )
     Right
     (Ledger.boundRational @a rational)
 
@@ -1120,7 +1149,6 @@ convertExUnits fieldName value =
         "UTxO-RPC protocol parameter "
           <> fieldName
           <> " is missing"
-
     Just exUnits ->
       pure $
         LedgerPlutus.OrdExUnits $
@@ -1140,7 +1168,6 @@ convertPrices value =
   case value of
     Nothing ->
       Left "UTxO-RPC protocol parameter prices is missing"
-
     Just prices -> do
       steps <-
         convertBoundedRational @Ledger.NonNegativeInterval
@@ -1158,10 +1185,11 @@ convertPrices value =
           , Ledger.prMem = memory
           }
 
--- | 'Maybe ProtoCardano.CostModels' -> the PlutusV1/V2 fields are still
--- sourced live from Dolos's response; PlutusV3 is overridden by the caller
--- (see 'utxoRpcGetParameters') since Dolos's derivation of it is wrong on
--- both its minibf and gRPC interfaces -- <https://github.com/txpipe/dolos/issues/1274 dolos#1274>.
+{- | 'Maybe ProtoCardano.CostModels' -> the PlutusV1/V2 fields are still
+sourced live from Dolos's response; PlutusV3 is overridden by the caller
+(see 'utxoRpcGetParameters') since Dolos's derivation of it is wrong on
+both its minibf and gRPC interfaces -- <https://github.com/txpipe/dolos/issues/1274 dolos#1274>.
+-}
 convertCostModels ::
   [Integer] ->
   Maybe ProtoCardano.CostModels ->
@@ -1170,7 +1198,6 @@ convertCostModels plutusV3CostModel value =
   case value of
     Nothing ->
       Left "UTxO-RPC protocol parameter cost_models is missing"
-
     Just models -> do
       v1 <-
         requiredCostModel
@@ -1210,7 +1237,6 @@ requiredCostModel fieldName language value =
         "UTxO-RPC protocol parameter "
           <> fieldName
           <> " is missing"
-
     Just model ->
       first show $
         LedgerPlutus.mkCostModel
@@ -1221,64 +1247,55 @@ requiredCostModel fieldName language value =
 -- UTxO queries
 --------------------------------------------------------------------------------
 
--- | Atlas UTxO query implementation.
---
--- We intentionally provide only the non-datum operations for the MVP.
---
--- The *_WithDatums fields remain 'Nothing'.  Atlas' default implementations
--- would otherwise attempt to use gyLookupDatum, which is deliberately not
--- part of the initial UTxO-RPC provider.
+{- | Atlas UTxO query implementation.
+
+We intentionally provide only the non-datum operations for the MVP.
+
+The *_WithDatums fields remain 'Nothing'.  Atlas' default implementations
+would otherwise attempt to use gyLookupDatum, which is deliberately not
+part of the initial UTxO-RPC provider.
+-}
 utxoRpcQueryUtxo :: UtxoRpc -> UtxoRpcConn -> GYQueryUTxO
 utxoRpcQueryUtxo provider conn =
   GYQueryUTxO
     { gyQueryUtxosAtTxOutRefs' =
         utxoRpcReadUtxos provider conn
-
     , gyQueryUtxosAtTxOutRefsWithDatums' =
         Nothing
-
     , gyQueryUtxoAtTxOutRef' =
         utxoRpcReadUtxoAtTxOutRef provider conn
-
     , gyQueryUtxoRefsAtAddress' =
         \address' ->
           utxosRefs
             <$> utxoRpcQueryAddress provider conn address' Nothing
-
     , gyQueryUtxosAtAddress' =
         utxoRpcQueryAddress provider conn
-
     , gyQueryUtxosWithAsset' =
         utxoRpcQueryAsset provider conn
-
     , gyQueryUtxosAtAddressWithDatums' =
         Nothing
-
     , gyQueryUtxosAtAddresses' =
         \addresses ->
           mconcat
             <$> traverse
-              (\address' ->
-                utxoRpcQueryAddress provider conn address' Nothing)
+              ( \address' ->
+                  utxoRpcQueryAddress provider conn address' Nothing
+              )
               addresses
-
     , gyQueryUtxosAtAddressesWithDatums' =
         Nothing
-
     , gyQueryUtxosAtPaymentCredential' =
         utxoRpcQueryPaymentCredential provider conn
-
     , gyQueryUtxosAtPaymentCredWithDatums' =
         Nothing
-
     , gyQueryUtxosAtPaymentCredentials' =
         \credentials ->
           mconcat
             <$> traverse
-              (\credential ->
-                utxoRpcQueryPaymentCredential provider conn credential Nothing)
+              ( \credential ->
+                  utxoRpcQueryPaymentCredential provider conn credential Nothing
+              )
               credentials
-
     , gyQueryUtxosAtPaymentCredsWithDatums' =
         Nothing
     }
@@ -1293,7 +1310,7 @@ utxoRpcReadUtxos provider uc refs = do
     utxoRpcCallWithReconnect uc $ \conn ->
       nonStreaming
         conn
-        (rpcWith @(Protobuf QueryService "readUtxos") def{ callTimeout = utxoRpcDefaultTimeout (utxoRpcConfig provider) })
+        (rpcWith @(Protobuf QueryService "readUtxos") def {callTimeout = utxoRpcDefaultTimeout (utxoRpcConfig provider)})
         (Proto request)
 
   let responseItems =
@@ -1302,36 +1319,35 @@ utxoRpcReadUtxos provider uc refs = do
   case traverse convertItem responseItems of
     Left err ->
       fail $ "UTxO-RPC readUtxos conversion failed: " <> err
-
     Right converted ->
       pure $ utxosFromList converted
+ where
+  request :: ReadUtxosRequest
+  request =
+    defMessage
+      & keys
+      .~ map convertTxOutRef refs
 
-  where
-    request :: ReadUtxosRequest
-    request =
-      defMessage
-        & keys .~ map convertTxOutRef refs
+  convertItem :: AnyUtxoData -> Either String GYUTxO
+  convertItem item = do
+    txoRef <-
+      maybe
+        (Left "UTxO-RPC response item has no txo_ref")
+        Right
+        (item ^. maybe'txoRef)
 
-    convertItem :: AnyUtxoData -> Either String GYUTxO
-    convertItem item = do
-      txoRef <-
-        maybe
-          (Left "UTxO-RPC response item has no txo_ref")
-          Right
-          (item ^. maybe'txoRef)
+    ref <-
+      convertTxoRef txoRef
 
-      ref <-
-        convertTxoRef txoRef
+    parsedState <-
+      maybe
+        (Left "UTxO-RPC response item has no parsed_state")
+        Right
+        (item ^. maybe'parsedState)
 
-      parsedState <-
-        maybe
-          (Left "UTxO-RPC response item has no parsed_state")
-          Right
-          (item ^. maybe'parsedState)
-
-      case parsedState of
-        AnyUtxoData'Cardano txOutput ->
-          convertTxOutput ref txOutput
+    case parsedState of
+      AnyUtxoData'Cardano txOutput ->
+        convertTxOutput ref txOutput
 
 utxoRpcReadUtxoAtTxOutRef ::
   UtxoRpc ->
@@ -1372,15 +1388,12 @@ convertBigInt value =
   case value ^. maybe'bigInt of
     Nothing ->
       Left "UTxO-RPC BigInt has no value"
-
     Just bigInt ->
       case bigInt of
         BigInt'Int n ->
           pure $ fromIntegral n
-
         BigInt'BigUInt bytes ->
           pure $ bytesToInteger bytes
-
         BigInt'BigNInt bytes ->
           pure $ negate (bytesToInteger bytes)
 
@@ -1458,10 +1471,11 @@ convertTxOutputValue txOutput = do
 convertTxOutRef :: GYTxOutRef -> TxoRef
 convertTxOutRef ref =
   let Api.TxIn txId (Api.TxIx ix) = txOutRefToApi ref
-  in
-    defMessage
-      & hash .~ Api.serialiseToRawBytes txId
-      & index .~ fromIntegral ix
+   in defMessage
+        & hash
+        .~ Api.serialiseToRawBytes txId
+        & index
+        .~ fromIntegral ix
 
 convertTxoRef :: TxoRef -> Either String GYTxOutRef
 convertTxoRef ref = do
@@ -1528,19 +1542,20 @@ convertDatum datum =
           datumHash <-
             first
               (\err -> "UTxO-RPC datum hash decode failed: " <> show err)
-              (Api.deserialiseFromRawBytes
-                (Api.AsHash Api.AsScriptData)
-                (datum ^. Cardano_Fields.hash))
+              ( Api.deserialiseFromRawBytes
+                  (Api.AsHash Api.AsScriptData)
+                  (datum ^. Cardano_Fields.hash)
+              )
 
           pure $ GYOutDatumHash (datumHashFromApi datumHash)
-
     Just _payload -> do
       hashableScriptData <-
         first
           (\err -> "UTxO-RPC datum CBOR decode failed: " <> show err)
-          (Api.deserialiseFromCBOR
-            Api.AsHashableScriptData
-            (datum ^. Cardano_Fields.originalCbor))
+          ( Api.deserialiseFromCBOR
+              Api.AsHashableScriptData
+              (datum ^. Cardano_Fields.originalCbor)
+          )
 
       pure $
         GYOutDatumInline $
@@ -1564,22 +1579,18 @@ convertScript script = do
         GYPlutusScript $
           scriptFromSerialisedScript @'PlutusV1 $
             SBS.toShort bytes
-
     Script'PlutusV2 bytes ->
       pure $
         GYPlutusScript $
           scriptFromSerialisedScript @'PlutusV2 $
             SBS.toShort bytes
-
     Script'PlutusV3 bytes ->
       pure $
         GYPlutusScript $
           scriptFromSerialisedScript @'PlutusV3 $
             SBS.toShort bytes
-
     Script'PlutusV4 _ ->
       Left "UTxO-RPC Plutus V4 reference script is not supported by Atlas"
-
     Script'Native nativeScript ->
       GYSimpleScript <$> convertNativeScript nativeScript
 
@@ -1599,22 +1610,17 @@ convertNativeScript nativeScript = do
           (Api.deserialiseFromRawBytes (Api.AsHash Api.AsPaymentKey) bytes)
 
       pure $ RequireSignature $ paymentKeyHashFromApi keyHash
-
     NativeScript'ScriptAll scriptList ->
       RequireAllOf <$> convertNativeScriptList scriptList
-
     NativeScript'ScriptAny scriptList ->
       RequireAnyOf <$> convertNativeScriptList scriptList
-
     NativeScript'ScriptNOfK scriptNOfK ->
       convertScriptNOfK scriptNOfK
-
     NativeScript'InvalidBefore slot' ->
       pure $ RequireTimeAfter (slotFromWord64 slot')
-
     NativeScript'InvalidHereafter slot' ->
       pure $ RequireTimeBefore (slotFromWord64 slot')
-  
+
 convertNativeScriptList :: NativeScriptList -> Either String [GYSimpleScript]
 convertNativeScriptList scriptList =
   traverse convertNativeScript (scriptList ^. Cardano_Fields.items)
@@ -1623,7 +1629,8 @@ convertScriptNOfK :: ScriptNOfK -> Either String GYSimpleScript
 convertScriptNOfK scriptNOfK =
   RequireMOf
     (fromIntegral $ scriptNOfK ^. k)
-    <$> traverse convertNativeScript
+    <$> traverse
+      convertNativeScript
       (scriptNOfK ^. scripts)
 
 --------------------------------------------------------------------------------
@@ -1640,7 +1647,7 @@ utxoRpcSearchUtxos provider uc pattern' = do
     utxoRpcCallWithReconnect uc $ \conn ->
       nonStreaming
         conn
-        (rpcWith @(Protobuf QueryService "searchUtxos") def{ callTimeout = utxoRpcDefaultTimeout (utxoRpcConfig provider) })
+        (rpcWith @(Protobuf QueryService "searchUtxos") def {callTimeout = utxoRpcDefaultTimeout (utxoRpcConfig provider)})
         (Proto request)
 
   let responseItems =
@@ -1651,43 +1658,44 @@ utxoRpcSearchUtxos provider uc pattern' = do
       fail $
         "UTxO-RPC searchUtxos conversion failed: "
           <> err
-
     Right converted ->
       pure $ utxosFromList converted
+ where
+  request :: SearchUtxosRequest
+  request =
+    defMessage
+      & Query_Fields.maybe'predicate
+      .~ Just
+        ( defMessage
+            & Query_Fields.maybe'match
+            .~ Just
+              ( defMessage
+                  & Query_Fields.maybe'utxoPattern
+                  .~ Just
+                    (AnyUtxoPattern'Cardano pattern')
+              )
+        )
 
-  where
-    request :: SearchUtxosRequest
-    request =
-      defMessage
-        & Query_Fields.maybe'predicate .~ Just
-            ( defMessage
-                & Query_Fields.maybe'match .~ Just
-                    ( defMessage
-                        & Query_Fields.maybe'utxoPattern .~ Just
-                            (AnyUtxoPattern'Cardano pattern')
-                    )
-            )
+  convertItem :: AnyUtxoData -> Either String GYUTxO
+  convertItem item = do
+    txoRef <-
+      maybe
+        (Left "UTxO-RPC searchUtxos item has no txo_ref")
+        Right
+        (item ^. maybe'txoRef)
 
-    convertItem :: AnyUtxoData -> Either String GYUTxO
-    convertItem item = do
-      txoRef <-
-        maybe
-          (Left "UTxO-RPC searchUtxos item has no txo_ref")
-          Right
-          (item ^. maybe'txoRef)
+    ref <-
+      convertTxoRef txoRef
 
-      ref <-
-        convertTxoRef txoRef
+    parsedState <-
+      maybe
+        (Left "UTxO-RPC searchUtxos item has no parsed_state")
+        Right
+        (item ^. maybe'parsedState)
 
-      parsedState <-
-        maybe
-          (Left "UTxO-RPC searchUtxos item has no parsed_state")
-          Right
-          (item ^. maybe'parsedState)
-
-      case parsedState of
-        AnyUtxoData'Cardano txOutput ->
-          convertTxOutput ref txOutput
+    case parsedState of
+      AnyUtxoData'Cardano txOutput ->
+        convertTxOutput ref txOutput
 
 utxoRpcQueryAddress ::
   UtxoRpc ->
@@ -1701,28 +1709,41 @@ utxoRpcQueryAddress provider conn address' assetClass = do
       Nothing ->
         pure $
           defMessage
-            & Cardano_Fields.maybe'address .~ Just
-                ( defMessage
-                    & Cardano_Fields.exactAddress .~ convertAddressToBytes address'
-                )
-
+            & Cardano_Fields.maybe'address
+            .~ Just
+              ( defMessage
+                  & Cardano_Fields.exactAddress
+                  .~ convertAddressToBytes address'
+              )
       Just assetClass' ->
         pure $
           defMessage
-            & Cardano_Fields.maybe'address .~ Just
-                ( defMessage
-                    & Cardano_Fields.exactAddress .~ convertAddressToBytes address'
-            )
-            & Cardano_Fields.maybe'asset .~ convertAssetPattern assetClass'
+            & Cardano_Fields.maybe'address
+            .~ Just
+              ( defMessage
+                  & Cardano_Fields.exactAddress
+                  .~ convertAddressToBytes address'
+              )
+            & Cardano_Fields.maybe'asset
+            .~ convertAssetPattern assetClass'
 
   utxoRpcSearchUtxos provider conn pattern'
 
 utxoRpcQueryAsset :: UtxoRpc -> UtxoRpcConn -> GYNonAdaToken -> IO GYUTxOs
 utxoRpcQueryAsset provider conn (GYNonAdaToken policyId' tokenName) =
-  utxoRpcSearchUtxos provider conn
-    ( defMessage & Cardano_Fields.maybe'asset .~ Just
-      ( defMessage & Cardano_Fields.policyId .~ Api.serialiseToRawBytes (mintingPolicyIdToApi policyId') &
-            Cardano_Fields.assetName .~ Api.serialiseToRawBytes (tokenNameToApi tokenName) ) )
+  utxoRpcSearchUtxos
+    provider
+    conn
+    ( defMessage
+        & Cardano_Fields.maybe'asset
+        .~ Just
+          ( defMessage
+              & Cardano_Fields.policyId
+              .~ Api.serialiseToRawBytes (mintingPolicyIdToApi policyId')
+              & Cardano_Fields.assetName
+              .~ Api.serialiseToRawBytes (tokenNameToApi tokenName)
+          )
+    )
 
 utxoRpcQueryPaymentCredential ::
   UtxoRpc ->
@@ -1735,24 +1756,26 @@ utxoRpcQueryPaymentCredential provider conn credential assetClass = do
     case convertPaymentCredential credential of
       Left err ->
         fail err
-
       Right value ->
         pure value
 
   let addressPattern =
         defMessage
-          & Cardano_Fields.paymentPart .~ paymentPart'
+          & Cardano_Fields.paymentPart
+          .~ paymentPart'
 
       pattern' =
         case assetClass of
           Nothing ->
             defMessage
-              & Cardano_Fields.maybe'address .~ Just addressPattern
-
+              & Cardano_Fields.maybe'address
+              .~ Just addressPattern
           Just assetClass' ->
             defMessage
-              & Cardano_Fields.maybe'address .~ Just addressPattern
-              & Cardano_Fields.maybe'asset .~ convertAssetPattern assetClass'
+              & Cardano_Fields.maybe'address
+              .~ Just addressPattern
+              & Cardano_Fields.maybe'asset
+              .~ convertAssetPattern assetClass'
 
   utxoRpcSearchUtxos provider conn pattern'
 
@@ -1764,16 +1787,16 @@ convertAssetPattern assetClass =
   case assetClass of
     GYLovelace ->
       Nothing
-
     GYToken policyId' tokenName ->
-      Just $ defMessage
-        & Cardano_Fields.policyId .~
-            Api.serialiseToRawBytes
-              (mintingPolicyIdToApi policyId')
-        & Cardano_Fields.assetName .~
-            ( Api.serialiseToRawBytes
+      Just $
+        defMessage
+          & Cardano_Fields.policyId
+          .~ Api.serialiseToRawBytes
+            (mintingPolicyIdToApi policyId')
+          & Cardano_Fields.assetName
+          .~ ( Api.serialiseToRawBytes
                 (tokenNameToApi tokenName)
-            )
+             )
 
 convertPaymentCredential ::
   GYPaymentCredential ->
@@ -1784,7 +1807,6 @@ convertPaymentCredential credential =
       pure $
         Api.serialiseToRawBytes
           (paymentKeyHashToApi keyHash)
-
     GYPaymentCredentialByScript scriptHash' ->
       pure $
         Api.serialiseToRawBytes
@@ -1801,32 +1823,30 @@ utxoRpcLookupDatum provider uc dh = do
     utxoRpcCallWithReconnect uc $ \conn ->
       nonStreaming
         conn
-        (rpcWith @(Protobuf QueryService "readData") def{ callTimeout = utxoRpcDefaultTimeout (utxoRpcConfig provider) })
+        (rpcWith @(Protobuf QueryService "readData") def {callTimeout = utxoRpcDefaultTimeout (utxoRpcConfig provider)})
         (Proto request)
 
   case getProto response ^. values of
     [] ->
       pure Nothing
-
     item : _ ->
       case convertAnyChainDatum item of
         Left err ->
           fail $ "UTxO-RPC readData conversion failed: " <> err
-
         Right d ->
           pure $ Just d
+ where
+  request :: ReadDataRequest
+  request =
+    defMessage
+      & keys
+      .~ [Api.serialiseToRawBytes (datumHashToApi dh)]
 
-  where
-    request :: ReadDataRequest
-    request =
-      defMessage
-        & keys .~ [Api.serialiseToRawBytes (datumHashToApi dh)]
-
-    convertAnyChainDatum :: AnyChainDatum -> Either String GYDatum
-    convertAnyChainDatum item =
-      first
-        (\err -> "UTxO-RPC datum CBOR decode failed: " <> show err)
-        (datumFromApi' <$> Api.deserialiseFromCBOR Api.AsHashableScriptData (item ^. nativeBytes))
+  convertAnyChainDatum :: AnyChainDatum -> Either String GYDatum
+  convertAnyChainDatum item =
+    first
+      (\err -> "UTxO-RPC datum CBOR decode failed: " <> show err)
+      (datumFromApi' <$> Api.deserialiseFromCBOR Api.AsHashableScriptData (item ^. nativeBytes))
 
 --------------------------------------------------------------------------------
 -- Submit tx
@@ -1839,7 +1859,7 @@ utxoRpcSubmitTx provider uc tx = do
     utxoRpcCallWithReconnect uc $ \conn ->
       nonStreaming
         conn
-        (rpcWith @(Protobuf ProtoSubmit.SubmitService "submitTx") def{ callTimeout = utxoRpcDefaultTimeout (utxoRpcConfig provider) })
+        (rpcWith @(Protobuf ProtoSubmit.SubmitService "submitTx") def {callTimeout = utxoRpcDefaultTimeout (utxoRpcConfig provider)})
         (Proto request)
 
   either
@@ -1847,27 +1867,28 @@ utxoRpcSubmitTx provider uc tx = do
     pure
     (first show $ Api.deserialiseFromRawBytes Api.AsTxId (getProto response ^. Submit_Fields.ref))
     <&> txIdFromApi
-
-  where
-    request :: ProtoSubmit.SubmitTxRequest
-    request =
-      defMessage
-        & Submit_Fields.tx .~
-            ( defMessage
-                & Submit_Fields.raw .~ Api.serialiseToCBOR (txToApi tx)
-            )
+ where
+  request :: ProtoSubmit.SubmitTxRequest
+  request =
+    defMessage
+      & Submit_Fields.tx
+      .~ ( defMessage
+            & Submit_Fields.raw
+            .~ Api.serialiseToCBOR (txToApi tx)
+         )
 
 --------------------------------------------------------------------------------
 -- Await tx confirmation
 --------------------------------------------------------------------------------
 
--- | Await confirmation of a submitted 'GYTxId' via UTxO-RPC's WaitForTx.
---
--- __NOTE:__ UTxO-RPC's 'WaitForTxResponse' only reports a coarse-grained
--- 'Stage' (acknowledged\/mempool\/network\/confirmed), not a block-depth
--- confirmation count. This provider treats 'STAGE_CONFIRMED' as satisfying
--- any requested 'confirmations' depth -- there is no way to distinguish "1
--- confirmation" from "N confirmations" over UTxO-RPC as it stands.
+{- | Await confirmation of a submitted 'GYTxId' via UTxO-RPC's WaitForTx.
+
+__NOTE:__ UTxO-RPC's 'WaitForTxResponse' only reports a coarse-grained
+'Stage' (acknowledged\/mempool\/network\/confirmed), not a block-depth
+confirmation count. This provider treats 'STAGE_CONFIRMED' as satisfying
+any requested 'confirmations' depth -- there is no way to distinguish "1
+confirmation" from "N confirmations" over UTxO-RPC as it stands.
+-}
 utxoRpcAwaitTxConfirmed :: UtxoRpc -> UtxoRpcConn -> GYAwaitTx
 utxoRpcAwaitTxConfirmed _provider uc params@GYAwaitTxParameters {..} txId = do
   -- NOTE: deliberately not routed through 'utxoRpcCallWithReconnect' -- this
@@ -1881,42 +1902,42 @@ utxoRpcAwaitTxConfirmed _provider uc params@GYAwaitTxParameters {..} txId = do
     (rpcWith @(Protobuf ProtoSubmit.SubmitService "waitForTx") def)
     (Proto request)
     (go 0)
+ where
+  request :: ProtoSubmit.WaitForTxRequest
+  request =
+    defMessage
+      & Submit_Fields.ref
+      .~ [Api.serialiseToRawBytes (txIdToApi txId)]
 
-  where
-    request :: ProtoSubmit.WaitForTxRequest
-    request =
-      defMessage
-        & Submit_Fields.ref .~ [Api.serialiseToRawBytes (txIdToApi txId)]
-
-    go :: Int -> IO (NextElem (Proto ProtoSubmit.WaitForTxResponse)) -> IO ()
-    go attempt recv
-      | maxAttempts <= attempt =
-          throwIO $ GYAwaitTxException params
-      | otherwise = do
-          next <- recv
-          case next of
-            NoNextElem ->
-              threadDelay checkInterval >> go (attempt + 1) recv
-
-            NextElem response
-              | getProto response ^. Submit_Fields.stage == ProtoSubmit.STAGE_CONFIRMED ->
-                  pure ()
-              | otherwise ->
-                  threadDelay checkInterval >> go (attempt + 1) recv
+  go :: Int -> IO (NextElem (Proto ProtoSubmit.WaitForTxResponse)) -> IO ()
+  go attempt recv
+    | maxAttempts <= attempt =
+        throwIO $ GYAwaitTxException params
+    | otherwise = do
+        next <- recv
+        case next of
+          NoNextElem ->
+            threadDelay checkInterval >> go (attempt + 1) recv
+          NextElem response
+            | getProto response ^. Submit_Fields.stage == ProtoSubmit.STAGE_CONFIRMED ->
+                pure ()
+            | otherwise ->
+                threadDelay checkInterval >> go (attempt + 1) recv
 
 --------------------------------------------------------------------------------
 -- Mempool
 --------------------------------------------------------------------------------
 
--- | List the transactions currently sitting in the mempool, via UTxO-RPC's
--- ReadMempool.
+{- | List the transactions currently sitting in the mempool, via UTxO-RPC's
+ReadMempool.
+-}
 utxoRpcGetMempoolTxs :: UtxoRpc -> UtxoRpcConn -> IO [GYTx]
 utxoRpcGetMempoolTxs provider uc = do
   response <-
     utxoRpcCallWithReconnect uc $ \conn ->
       nonStreaming
         conn
-        (rpcWith @(Protobuf ProtoSubmit.SubmitService "readMempool") def{ callTimeout = utxoRpcDefaultTimeout (utxoRpcConfig provider) })
+        (rpcWith @(Protobuf ProtoSubmit.SubmitService "readMempool") def {callTimeout = utxoRpcDefaultTimeout (utxoRpcConfig provider)})
         (Proto (defMessage :: ProtoSubmit.ReadMempoolRequest))
 
   let items =
@@ -1925,15 +1946,13 @@ utxoRpcGetMempoolTxs provider uc = do
   case traverse convertTxInMempool items of
     Left err ->
       fail $ "UTxO-RPC readMempool conversion failed: " <> err
-
     Right txs ->
       pure txs
-
-  where
-    convertTxInMempool :: ProtoSubmit.TxInMempool -> Either String GYTx
-    convertTxInMempool item =
-      first show $
-        txFromCBOR (item ^. Submit_Fields.nativeBytes)
+ where
+  convertTxInMempool :: ProtoSubmit.TxInMempool -> Either String GYTx
+  convertTxInMempool item =
+    first show $
+      txFromCBOR (item ^. Submit_Fields.nativeBytes)
 
 --------------------------------------------------------------------------------
 -- Constitution
@@ -1945,41 +1964,40 @@ utxoRpcGetConstitution provider =
   withUtxoRpcConnection (utxoRpcConfig provider) $ \conn -> do
     genesis <- utxoRpcReadGenesis (utxoRpcDefaultTimeout $ utxoRpcConfig provider) conn
     either fail pure (convertConstitution (genesis ^. constitution))
+ where
+  convertConstitution :: ProtoCardano.Constitution -> Either String GYConstitution
+  convertConstitution constitution' = do
+    anchor' <-
+      maybe
+        (Left "UTxO-RPC genesis constitution has no anchor")
+        Right
+        (constitution' ^. maybe'anchor)
 
-  where
-    convertConstitution :: ProtoCardano.Constitution -> Either String GYConstitution
-    convertConstitution constitution' = do
-      anchor' <-
-        maybe
-          (Left "UTxO-RPC genesis constitution has no anchor")
-          Right
-          (constitution' ^. maybe'anchor)
+    anchorUrl' <-
+      maybe
+        (Left "UTxO-RPC constitution anchor has an invalid URL")
+        Right
+        (textToUrl (anchor' ^. url))
 
-      anchorUrl' <-
-        maybe
-          (Left "UTxO-RPC constitution anchor has an invalid URL")
-          Right
-          (textToUrl (anchor' ^. url))
+    anchorDataHash' <-
+      maybe
+        (Left "UTxO-RPC constitution anchor has an invalid content hash")
+        Right
+        (anchorDataHashFromByteString (anchor' ^. contentHash))
 
-      anchorDataHash' <-
-        maybe
-          (Left "UTxO-RPC constitution anchor has an invalid content hash")
-          Right
-          (anchorDataHashFromByteString (anchor' ^. contentHash))
+    let scriptHash' =
+          if BS.null (constitution' ^. hash)
+            then Nothing
+            else
+              either
+                (const Nothing)
+                (Just . scriptHashFromApi)
+                (Api.deserialiseFromRawBytes Api.AsScriptHash (constitution' ^. hash))
 
-      let scriptHash' =
-            if BS.null (constitution' ^. hash)
-              then Nothing
-              else
-                either
-                  (const Nothing)
-                  (Just . scriptHashFromApi)
-                  (Api.deserialiseFromRawBytes Api.AsScriptHash (constitution' ^. hash))
-
-      pure $
-        GYConstitution
-          { constitutionAnchor =
-              GYAnchor anchorUrl' anchorDataHash'
-          , constitutionScript =
-              scriptHash'
-          }
+    pure $
+      GYConstitution
+        { constitutionAnchor =
+            GYAnchor anchorUrl' anchorDataHash'
+        , constitutionScript =
+            scriptHash'
+        }

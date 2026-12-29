@@ -25,8 +25,6 @@ module GeniusYield.GYConfig (
 
 import Control.Concurrent (threadDelay)
 import Control.Exception (SomeException, bracket, try)
-import Network.GRPC.Client (KeepAlive (..), Timeout (..), TimeoutUnit (..), TimeoutValue (TimeoutValue), ReconnectPolicy (..), ReconnectDecision (..), Reconnect (..), ReconnectTo (..))
-import System.Random (randomRIO)
 import Data.Aeson qualified as Aeson
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.Aeson.TH
@@ -39,6 +37,8 @@ import Data.Time (
   diffUTCTime,
   getCurrentTime,
  )
+import Network.GRPC.Client (KeepAlive (..), Reconnect (..), ReconnectDecision (..), ReconnectPolicy (..), ReconnectTo (..), Timeout (..), TimeoutUnit (..), TimeoutValue (TimeoutValue))
+import System.Random (randomRIO)
 
 import Cardano.Api qualified as Api
 
@@ -162,22 +162,23 @@ $( deriveFromJSON
     ''LocalTxSubmissionCacheSettings
  )
 
--- | Reconnect/timeout tuning for the 'GYUtxoRpc' connection. Plain numeric
--- fields (not the raw grapesy 'ReconnectPolicy'/'Timeout' types) so this can
--- ride along on 'GYCoreProviderInfo's auto-derived 'FromJSON' -- a
--- 'ReconnectPolicy' embeds an 'IO' action and can't be JSON-derived.
---
--- The resulting policy grows the delay exponentially from
--- (urrcDelayLoSec, urrcDelayHiSec) by urrcExponent each attempt, capped at
--- urrcDelayCapSec, and retries indefinitely at the capped rate rather than
--- giving up after a fixed attempt count. Matches the established pattern in
--- this org for Dolos/UTxO-RPC consumers with no reliable orchestrator
--- restart backstop -- see andamioscan's watcher.go (issue #78: capped, not
--- attempt-limited, "giving up would silently stop indexing") and
--- andamio-sponsorship-sidecar's background-consolidation backoff (60s cap,
--- never exits on exhaustion). See
--- 'GeniusYield.Providers.UtxoRpc.exponentialBackoff' if you specifically
--- want the bounded-attempts version instead (build 'UtxoRpcConfig' directly).
+{- | Reconnect/timeout tuning for the 'GYUtxoRpc' connection. Plain numeric
+fields (not the raw grapesy 'ReconnectPolicy'/'Timeout' types) so this can
+ride along on 'GYCoreProviderInfo's auto-derived 'FromJSON' -- a
+'ReconnectPolicy' embeds an 'IO' action and can't be JSON-derived.
+
+The resulting policy grows the delay exponentially from
+(urrcDelayLoSec, urrcDelayHiSec) by urrcExponent each attempt, capped at
+urrcDelayCapSec, and retries indefinitely at the capped rate rather than
+giving up after a fixed attempt count. Matches the established pattern in
+this org for Dolos/UTxO-RPC consumers with no reliable orchestrator
+restart backstop -- see andamioscan's watcher.go (issue #78: capped, not
+attempt-limited, "giving up would silently stop indexing") and
+andamio-sponsorship-sidecar's background-consolidation backoff (60s cap,
+never exits on exhaustion). See
+'GeniusYield.Providers.UtxoRpc.exponentialBackoff' if you specifically
+want the bounded-attempts version instead (build 'UtxoRpcConfig' directly).
+-}
 data GYUtxoRpcRetryConfig = GYUtxoRpcRetryConfig
   { urrcExponent :: !Double
   , urrcDelayLoSec :: !Double
@@ -201,37 +202,41 @@ $( deriveFromJSON
     ''GYUtxoRpcRetryConfig
  )
 
--- | Exponential backoff that grows from @(lo, hi)@ by @exponent@ each
--- attempt, clamped to @capSec@, and retries indefinitely at the capped rate
--- -- unlike 'GeniusYield.Providers.UtxoRpc.exponentialBackoff', this never
--- reaches 'DontReconnect'. Suitable for a long-lived connection that should
--- keep trying to recover from an outage of any length, not just a handful
--- of attempts.
+{- | Exponential backoff that grows from @(lo, hi)@ by @exponent@ each
+attempt, clamped to @capSec@, and retries indefinitely at the capped rate
+-- unlike 'GeniusYield.Providers.UtxoRpc.exponentialBackoff', this never
+reaches 'DontReconnect'. Suitable for a long-lived connection that should
+keep trying to recover from an outage of any length, not just a handful
+of attempts.
+-}
 cappedIndefiniteBackoff ::
-     (Int -> IO ())
-  -> Double
-  -> (Double, Double)
-  -> Double
-  -> ReconnectPolicy
+  (Int -> IO ()) ->
+  Double ->
+  (Double, Double) ->
+  Double ->
+  ReconnectPolicy
 cappedIndefiniteBackoff waitFor e = go
-  where
-    go :: (Double, Double) -> Double -> ReconnectPolicy
-    go (lo, hi) capSec = ReconnectPolicy $ do
-      delay <- randomRIO (lo, hi)
-      waitFor $ round $ delay * 1_000_000
-      pure $ DoReconnect Reconnect
-        { reconnectTo = ReconnectToOriginal
-        , onReconnect = Nothing
-        , nextPolicy = go (min capSec (lo * e), min capSec (hi * e)) capSec
-        }
+ where
+  go :: (Double, Double) -> Double -> ReconnectPolicy
+  go (lo, hi) capSec = ReconnectPolicy $ do
+    delay <- randomRIO (lo, hi)
+    waitFor $ round $ delay * 1_000_000
+    pure $
+      DoReconnect
+        Reconnect
+          { reconnectTo = ReconnectToOriginal
+          , onReconnect = Nothing
+          , nextPolicy = go (min capSec (lo * e), min capSec (hi * e)) capSec
+          }
 
--- | Keep-alive settings from a ping interval and a limit on how long an
--- unresponsive connection is kept, both in seconds.
---
--- grapesy only takes whole seconds and measures the limit from the ping, so
--- the interval is subtracted from it. With just the limit, half of it is used
--- as the interval. With just the interval, the limit is gRPC's usual 20s
--- after the ping.
+{- | Keep-alive settings from a ping interval and a limit on how long an
+unresponsive connection is kept, both in seconds.
+
+grapesy only takes whole seconds and measures the limit from the ping, so
+the interval is subtracted from it. With just the limit, half of it is used
+as the interval. With just the interval, the limit is gRPC's usual 20s
+after the ping.
+-}
 keepAliveSettings :: Maybe Double -> Maybe Double -> Maybe KeepAlive
 keepAliveSettings mInterval mLimit = case (mInterval, mLimit) of
   (Nothing, Nothing) -> Nothing
@@ -432,7 +437,6 @@ withCfgProviders
             , gyGetMempoolTxs = Node.nodeMempoolTxs info
             , gyLog'
             }
-
       GYOgmiosKupo ogmiosUrl kupoUrl mmempoolCache mlocalTxSubCache -> do
         oEnv <- OgmiosApi.newOgmiosApiEnv $ Text.unpack ogmiosUrl
         kEnv <- KupoApi.newKupoApiEnv $ Text.unpack kupoUrl
@@ -471,7 +475,6 @@ withCfgProviders
             , gyGetMempoolTxs = OgmiosApi.ogmiosMempoolTxsWs oEnv
             , gyLog'
             }
-
       GYMaestro (Confidential apiToken) turboSubmit -> do
         maestroApiEnv <- MaestroApi.networkIdToMaestroEnv apiToken cfgNetworkId
         maestroSlotActions <- makeSlotActions slotCachingTime $ MaestroApi.maestroGetSlotOfCurrentBlock maestroApiEnv
@@ -499,7 +502,6 @@ withCfgProviders
             , gyGetMempoolTxs = MaestroApi.maestroMempoolTxs maestroApiEnv
             , gyLog'
             }
-
       GYBlockfrostCustom url mkey -> do
         let key = maybe "" id $ coerce mkey
             proj = Blockfrost.networkIdToProjectCustom url key
@@ -528,14 +530,13 @@ withCfgProviders
             , gyGetMempoolTxs = Blockfrost.blockfrostMempoolTxs proj
             , gyLog'
             }
-
       GYUtxoRpc cpiUtxoRpcHost cpiUtxoRpcPort cpiUtxoRpcUseTls cpiUtxoRpcRetry -> do
         -- cpiUtxoRpcRetry is Nothing => grapesy's own defaults (no reconnect,
         -- no timeout), matching prior behaviour. The integrator (whoever
         -- constructs GYUtxoRpc) decides the curve, not this module.
         let urconf = case cpiUtxoRpcRetry of
               Nothing -> UtxoRpcApi.defaultUtxoRpcConfig (Text.unpack cpiUtxoRpcHost) cpiUtxoRpcPort cpiUtxoRpcUseTls slotCachingTime
-              Just GYUtxoRpcRetryConfig{urrcExponent, urrcDelayLoSec, urrcDelayHiSec, urrcDelayCapSec, urrcTimeoutSec, urrcKeepAlivePingIntervalSec, urrcIdleTimeoutSec} ->
+              Just GYUtxoRpcRetryConfig {urrcExponent, urrcDelayLoSec, urrcDelayHiSec, urrcDelayCapSec, urrcTimeoutSec, urrcKeepAlivePingIntervalSec, urrcIdleTimeoutSec} ->
                 (UtxoRpcApi.defaultUtxoRpcConfig (Text.unpack cpiUtxoRpcHost) cpiUtxoRpcPort cpiUtxoRpcUseTls slotCachingTime)
                   { UtxoRpcApi.utxoRpcReconnectPolicy = cappedIndefiniteBackoff threadDelay urrcExponent (urrcDelayLoSec, urrcDelayHiSec) urrcDelayCapSec
                   , UtxoRpcApi.utxoRpcDefaultTimeout = Just (Timeout Second (TimeoutValue urrcTimeoutSec))
@@ -567,19 +568,19 @@ withCfgProviders
               , gyAwaitTxConfirmed = UtxoRpcApi.utxoRpcAwaitTxConfirmed provider conn
               , gyGetConstitution = UtxoRpcApi.utxoRpcGetConstitution provider
               , gyGetMempoolTxs = UtxoRpcApi.utxoRpcGetMempoolTxs provider conn
-              -- The fields that throw are not stubs pending implementation -- UTxO-RPC
-              -- has no RPC for any of them. 'Certificate'/'DRep'/
-              -- 'PoolRegistrationCert'/'GovernanceActionProposal' exist only as
-              -- shapes embedded in a transaction body (what a tx *did*), never
-              -- as queryable current ledger state. Reconstructing them would
-              -- mean building and running a persistent chain-indexer on top of
-              -- 'dumpHistory'/'watchTx', out of scope for a provider module;
-              -- stake-address reward-account balance is a ledger-computed
-              -- value that can't be reconstructed from on-chain events at all.
-              -- Checked exhaustively against every Request/Response message in
-              -- 'SyncService'/'QueryService'/'SubmitService'/'WatchService' --
-              -- none of them return this state.
-              , gyGetStakeAddressInfo = \_ -> throwIO $ GYProviderUnsupportedOperation "UTxO-RPC" "stake address info: no RPC exposes reward-account state"
+              , -- The fields that throw are not stubs pending implementation -- UTxO-RPC
+                -- has no RPC for any of them. 'Certificate'/'DRep'/
+                -- 'PoolRegistrationCert'/'GovernanceActionProposal' exist only as
+                -- shapes embedded in a transaction body (what a tx *did*), never
+                -- as queryable current ledger state. Reconstructing them would
+                -- mean building and running a persistent chain-indexer on top of
+                -- 'dumpHistory'/'watchTx', out of scope for a provider module;
+                -- stake-address reward-account balance is a ledger-computed
+                -- value that can't be reconstructed from on-chain events at all.
+                -- Checked exhaustively against every Request/Response message in
+                -- 'SyncService'/'QueryService'/'SubmitService'/'WatchService' --
+                -- none of them return this state.
+                gyGetStakeAddressInfo = \_ -> throwIO $ GYProviderUnsupportedOperation "UTxO-RPC" "stake address info: no RPC exposes reward-account state"
               , gyGetGovState = throwIO $ GYProviderUnsupportedOperation "UTxO-RPC" "governance state: no RPC exposes it"
               , gyGetDRepState = \_ -> throwIO $ GYProviderUnsupportedOperation "UTxO-RPC" "DRep state: no RPC exposes current DRep registry"
               , gyGetDRepsState = \_ -> throwIO $ GYProviderUnsupportedOperation "UTxO-RPC" "DRep states: no RPC exposes current DRep registry"
@@ -587,8 +588,7 @@ withCfgProviders
               , gyGetProposals = \_ -> throwIO $ GYProviderUnsupportedOperation "UTxO-RPC" "governance proposals: no RPC exposes active proposals"
               , gyLog'
               }
-
-  where
+   where
     runProviders mkProviders =
       bracket (mkLogEnv ns cfgLogging) closeScribes $ \logEnv -> do
         let gyLog' =
