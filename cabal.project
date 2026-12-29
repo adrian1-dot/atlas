@@ -42,6 +42,12 @@ package blockio
 -- Conway transactions with, so deprecations stay warnings for now.
 package atlas-cardano
   ghc-options: -Werror -Wwarn=deprecations
+  -- Set here and not on the command line, where they apply to every
+  -- dependency and make cabal rebuild all of them.
+  haddock-html: True
+  haddock-hyperlink-source: True
+  haddock-quickjump: True
+  haddock-options: --use-unicode
 
 package atlas-onchain-common
   ghc-options: -Werror -Wwarn=deprecations
