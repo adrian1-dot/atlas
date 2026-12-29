@@ -2,10 +2,12 @@ module GeniusYield.Test.Config (
   configTests,
 ) where
 
+import Data.Aeson (eitherDecodeStrict)
+import Data.List (isInfixOf)
 import System.FilePath
 
 import Test.Tasty (TestTree, testGroup)
-import Test.Tasty.HUnit (assertBool, testCase)
+import Test.Tasty.HUnit (assertBool, assertFailure, testCase)
 
 import GeniusYield.GYConfig
 
@@ -17,6 +19,12 @@ configTests =
     [ testCase "core-local" $ testParseResult isNodeKupo "core-local.json"
     , testCase "core-maestro" $ testParseResult isMaestro "core-maestro.json"
     , testCase "core-blockfrost" $ testParseResult isBlockfrost "core-blockfrost.json"
+    , testCase "core-blockfrost without a key" $ testParseResult isBlockfrost "core-blockfrost-no-key.json"
+    , testCase "core-utxorpc" $ testParseResult isUtxoRpc "core-utxorpc.json"
+    , testCase "A config for the hosted Blockfrost service says what to use instead" $
+        case eitherDecodeStrict @GYCoreProviderInfo "{\"blockfrostKey\": \"QED\"}" of
+          Left err -> assertBool err $ "\"blockfrostUrl\"" `isInfixOf` err
+          Right _ -> assertFailure "Expected the config to be rejected"
     ]
 
 testParseResult :: (GYCoreProviderInfo -> Bool) -> FilePath -> IO ()

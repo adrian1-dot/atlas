@@ -28,6 +28,7 @@ import Control.Exception (SomeException, bracket, try)
 import Network.GRPC.Client (KeepAlive (..), Timeout (..), TimeoutUnit (..), TimeoutValue (TimeoutValue), ReconnectPolicy (..), ReconnectDecision (..), Reconnect (..), ReconnectTo (..))
 import System.Random (randomRIO)
 import Data.Aeson qualified as Aeson
+import Data.Aeson.KeyMap qualified as KeyMap
 import Data.Aeson.TH
 import Data.Aeson.Types
 import Data.ByteString.Lazy qualified as LBS
@@ -49,7 +50,7 @@ import GeniusYield.Providers.Blockfrost qualified as Blockfrost
 import Data.Sequence qualified as Seq
 import GeniusYield.Providers.CacheLocal
 import GeniusYield.Providers.CacheMempool (augmentQueryUTxOWithMempool)
-import GeniusYield.Providers.Common (mainnetEraHist, mainnetPlutusV3CostModel, preprodEraHist, preprodPlutusV3CostModel, previewEraHist)
+import GeniusYield.Providers.Common (GYProviderException (..), mainnetEraHist, mainnetPlutusV3CostModel, preprodEraHist, preprodPlutusV3CostModel, previewEraHist)
 import GeniusYield.Providers.Kupo qualified as KupoApi
 import GeniusYield.Providers.Maestro qualified as MaestroApi
 import GeniusYield.Providers.Node (nodeGetDRepState, nodeGetDRepsState, nodeStakeAddressInfo)
@@ -247,16 +248,16 @@ The supported providers. The options are:
 - Local node.socket along with Kupo
 - Ogmios node instance along with Kupo
 - Maestro blockchain API, provided its API token.
-- Blockfrost API, provided its API key.
-- Custom Blockfrost instance (e.g., self-hosted), with optional API key.
+- A service with the Blockfrost API at the given URL (e.g., self-hosted), with optional API key.
+- UTxO-RPC, as served by e.g. Dolos.
 
 In JSON format, this essentially corresponds to:
 
 = { socketPath: FilePath, kupoUrl: string, mempoolCache: { cacheInterval: number }, localTxSubmissionCache: { cacheInterval: number } }
 | { ogmiosUrl: string, kupoUrl: string, mempoolCache: { cacheInterval: number }, localTxSubmissionCache: { cacheInterval: number } }
 | { maestroToken: string, turboSubmit: boolean }
-| { blockfrostKey: string }
 | { blockfrostUrl: string, maybeBlockfrostKey?: string }
+| { utxoRpcHost: string, utxoRpcPort: number, utxoRpcUseTls: boolean, utxoRpcRetry?: GYUtxoRpcRetryConfig }
 
 The constructor tags don't need to appear in the JSON.
 -}
@@ -264,18 +265,29 @@ data GYCoreProviderInfo
   = GYNodeKupo {cpiSocketPath :: !FilePath, cpiKupoUrl :: !Text, cpiMempoolCache :: !(Maybe MempoolCacheSettings), cpiLocalTxSubmissionCache :: !(Maybe LocalTxSubmissionCacheSettings)}
   | GYOgmiosKupo {cpiOgmiosUrl :: !Text, cpiKupoUrl :: !Text, cpiMempoolCache :: !(Maybe MempoolCacheSettings), cpiLocalTxSubmissionCache :: !(Maybe LocalTxSubmissionCacheSettings)}
   | GYMaestro {cpiMaestroToken :: !(Confidential Text), cpiTurboSubmit :: !(Maybe Bool)}
-  | GYBlockfrost {cpiBlockfrostKey :: !(Confidential Text)}
   | GYBlockfrostCustom {cpiBlockfrostUrl :: !Text, cpiMaybeBlockfrostKey :: !(Maybe (Confidential Text))}
   | GYUtxoRpc {cpiUtxoRpcHost :: !Text, cpiUtxoRpcPort :: !Int, cpiUtxoRpcUseTls :: !Bool, cpiUtxoRpcRetry :: !(Maybe GYUtxoRpcRetryConfig)}
   deriving stock Show
 
-$( deriveFromJSON
-    defaultOptions
-      { fieldLabelModifier = \fldName -> case drop 3 fldName of x : xs -> toLower x : xs; [] -> []
-      , sumEncoding = UntaggedValue
-      }
-    ''GYCoreProviderInfo
- )
+-- Ends the declaration group, so that the splice below can see the type.
+$(pure [])
+
+instance FromJSON GYCoreProviderInfo where
+  parseJSON (Object o)
+    | KeyMap.member "blockfrostKey" o =
+        fail
+          "\"blockfrostKey\" is no longer supported, because the hosted service at blockfrost.io is shutting down. \
+          \Use \"blockfrostUrl\", with an optional \"maybeBlockfrostKey\", for another service with the Blockfrost API, \
+          \or a different provider"
+  parseJSON v =
+    $( mkParseJSON
+        defaultOptions
+          { fieldLabelModifier = \fldName -> case drop 3 fldName of x : xs -> toLower x : xs; [] -> []
+          , sumEncoding = UntaggedValue
+          }
+        ''GYCoreProviderInfo
+     )
+      v
 
 coreProviderIO :: FilePath -> IO GYCoreProviderInfo
 coreProviderIO = readJSON
@@ -293,7 +305,6 @@ isMaestro GYMaestro {} = True
 isMaestro _ = False
 
 isBlockfrost :: GYCoreProviderInfo -> Bool
-isBlockfrost GYBlockfrost {} = True
 isBlockfrost GYBlockfrostCustom {} = True
 isBlockfrost _ = False
 
@@ -361,263 +372,158 @@ withCfgProviders
   f =
     case cfgCoreProvider of
       GYNodeKupo path kupoUrl mmempoolCache mlocalTxSubCache -> do
-        -- YOUR EXISTING GYNodeKupo BRANCH, UNCHANGED
-        (gyGetParameters, gySlotActions', gyQueryUTxO', gyLookupDatum, gySubmitTxConfirmed, gyAwaitTxConfirmed, gyGetStakeAddressInfo, gyGetDRepState, gyGetDRepsState, gyGetStakePools, gyGetConstitution, gyGetProposals, gyGetMempoolTxs) <-
-          do
-            let info = nodeConnectInfo path cfgNetworkId
-            kEnv <- KupoApi.newKupoApiEnv $ Text.unpack kupoUrl
+        let info = nodeConnectInfo path cfgNetworkId
+        kEnv <- KupoApi.newKupoApiEnv $ Text.unpack kupoUrl
 
-            nodeSlotActions <-
-              makeSlotActions
-                slotCachingTime
-                (Node.nodeGetSlotOfCurrentBlock info)
+        nodeSlotActions <-
+          makeSlotActions
+            slotCachingTime
+            (Node.nodeGetSlotOfCurrentBlock info)
 
-            nodeGetParams <-
-              Node.nodeGetParameters info
+        nodeGetParams <-
+          Node.nodeGetParameters info
 
-            queryUtxo <- case mmempoolCache of
-              Nothing ->
-                pure $ KupoApi.kupoQueryUtxo kEnv
-              Just (MempoolCacheSettings cacheInterval) ->
-                augmentQueryUTxOWithMempool
-                  (KupoApi.kupoQueryUtxo kEnv)
-                  (Node.nodeMempoolTxs info)
-                  cacheInterval
+        queryUtxo <- case mmempoolCache of
+          Nothing ->
+            pure $ KupoApi.kupoQueryUtxo kEnv
+          Just (MempoolCacheSettings cacheInterval) ->
+            augmentQueryUTxOWithMempool
+              (KupoApi.kupoQueryUtxo kEnv)
+              (Node.nodeMempoolTxs info)
+              cacheInterval
 
-            (queryUtxo', submitTx) <- case mlocalTxSubCache of
-              Nothing ->
-                pure
-                  ( queryUtxo
-                  , Node.nodeSubmitTx info
-                  )
-              Just (LocalTxSubmissionCacheSettings cacheInterval) -> do
-                locallySubmittedTxsVar <-
-                  mkLocallySubmittedTxsVar cacheInterval
+        (queryUtxo', submitTx) <- case mlocalTxSubCache of
+          Nothing ->
+            pure
+              ( queryUtxo
+              , Node.nodeSubmitTx info
+              )
+          Just (LocalTxSubmissionCacheSettings cacheInterval) -> do
+            locallySubmittedTxsVar <-
+              mkLocallySubmittedTxsVar cacheInterval
 
-                let augmentedSubmitTx =
-                      augmentTxSubmission
-                        (Node.nodeSubmitTx info)
-                        locallySubmittedTxsVar
-
-                pure
-                  ( augmentQueryUTxOWithLocalSubmission
-                      queryUtxo
-                      locallySubmittedTxsVar
-                  , augmentedSubmitTx
-                  )
+            let augmentedSubmitTx =
+                  augmentTxSubmission
+                    (Node.nodeSubmitTx info)
+                    locallySubmittedTxsVar
 
             pure
-              ( nodeGetParams
-              , nodeSlotActions
-              , queryUtxo'
-              , KupoApi.kupoLookupDatum kEnv
-              , submitTx
-              , KupoApi.kupoAwaitTxConfirmed kEnv
-              , nodeStakeAddressInfo info
-              , nodeGetDRepState info
-              , nodeGetDRepsState info
-              , Node.nodeStakePools info
-              , Node.nodeConstitution info
-              , Node.nodeProposals info
-              , Node.nodeMempoolTxs info
+              ( augmentQueryUTxOWithLocalSubmission
+                  queryUtxo
+                  locallySubmittedTxsVar
+              , augmentedSubmitTx
               )
 
-        runProviders
-          gyGetParameters
-          gySlotActions'
-          gyQueryUTxO'
-          gyLookupDatum
-          gySubmitTxConfirmed
-          gyAwaitTxConfirmed
-          gyGetStakeAddressInfo
-          gyGetDRepState
-          gyGetDRepsState
-          gyGetStakePools
-          gyGetConstitution
-          gyGetProposals
-          gyGetMempoolTxs
+        runProviders $ \gyLog' ->
+          GYProviders
+            { gyGetParameters = nodeGetParams
+            , gySlotActions = nodeSlotActions
+            , gyQueryUTxO = queryUtxo'
+            , gyLookupDatum = KupoApi.kupoLookupDatum kEnv
+            , gySubmitTx = submitTx
+            , gyAwaitTxConfirmed = KupoApi.kupoAwaitTxConfirmed kEnv
+            , gyGetStakeAddressInfo = nodeStakeAddressInfo info
+            , gyGetDRepState = nodeGetDRepState info
+            , gyGetDRepsState = nodeGetDRepsState info
+            , gyGetStakePools = Node.nodeStakePools info
+            , gyGetConstitution = Node.nodeConstitution info
+            , gyGetProposals = Node.nodeProposals info
+            , gyGetMempoolTxs = Node.nodeMempoolTxs info
+            , gyLog'
+            }
 
       GYOgmiosKupo ogmiosUrl kupoUrl mmempoolCache mlocalTxSubCache -> do
-        -- YOUR EXISTING GYOgmiosKupo BRANCH, UNCHANGED
-        (gyGetParameters, gySlotActions', gyQueryUTxO', gyLookupDatum, gySubmitTxConfirmed, gyAwaitTxConfirmed, gyGetStakeAddressInfo, gyGetDRepState, gyGetDRepsState, gyGetStakePools, gyGetConstitution, gyGetProposals, gyGetMempoolTxs) <-
-          do
-            oEnv <- OgmiosApi.newOgmiosApiEnv $ Text.unpack ogmiosUrl
-            kEnv <- KupoApi.newKupoApiEnv $ Text.unpack kupoUrl
-            ogmiosSlotActions <- makeSlotActions slotCachingTime $ OgmiosApi.ogmiosGetSlotOfCurrentBlock oEnv
-            ogmiosGetParams <-
-              makeGetParameters
-                (OgmiosApi.ogmiosProtocolParameters oEnv)
-                (OgmiosApi.ogmiosStartTime oEnv)
-                (OgmiosApi.ogmiosEraSummaries oEnv)
-                (OgmiosApi.ogmiosGetSlotOfCurrentBlock oEnv)
-            queryUtxo <- case mmempoolCache of
-              Nothing -> pure $ KupoApi.kupoQueryUtxo kEnv
-              Just (MempoolCacheSettings cacheInterval) -> do
-                augmentQueryUTxOWithMempool (KupoApi.kupoQueryUtxo kEnv) (OgmiosApi.ogmiosMempoolTxsWs oEnv) cacheInterval
-            (queryUtxo', submitTx) <- case mlocalTxSubCache of
-              Nothing -> pure (queryUtxo, OgmiosApi.ogmiosSubmitTx oEnv)
-              Just (LocalTxSubmissionCacheSettings cacheInterval) -> do
-                locallySubmittedTxsVar <- mkLocallySubmittedTxsVar cacheInterval
-                let augmentedSubmitTx = augmentTxSubmission (OgmiosApi.ogmiosSubmitTx oEnv) locallySubmittedTxsVar
-                pure (augmentQueryUTxOWithLocalSubmission queryUtxo locallySubmittedTxsVar, augmentedSubmitTx)
-            pure
-              ( ogmiosGetParams
-              , ogmiosSlotActions
-              , queryUtxo'
-              , KupoApi.kupoLookupDatum kEnv
-              , submitTx
-              , KupoApi.kupoAwaitTxConfirmed kEnv
-              , OgmiosApi.ogmiosStakeAddressInfo oEnv
-              , OgmiosApi.ogmiosGetDRepState oEnv
-              , OgmiosApi.ogmiosGetDRepsState oEnv
-              , OgmiosApi.ogmiosStakePools oEnv
-              , OgmiosApi.ogmiosConstitution oEnv
-              , OgmiosApi.ogmiosProposals oEnv
-              , OgmiosApi.ogmiosMempoolTxsWs oEnv
-              )
-        runProviders
-          gyGetParameters
-          gySlotActions'
-          gyQueryUTxO'
-          gyLookupDatum
-          gySubmitTxConfirmed
-          gyAwaitTxConfirmed
-          gyGetStakeAddressInfo
-          gyGetDRepState
-          gyGetDRepsState
-          gyGetStakePools
-          gyGetConstitution
-          gyGetProposals
-          gyGetMempoolTxs
+        oEnv <- OgmiosApi.newOgmiosApiEnv $ Text.unpack ogmiosUrl
+        kEnv <- KupoApi.newKupoApiEnv $ Text.unpack kupoUrl
+        ogmiosSlotActions <- makeSlotActions slotCachingTime $ OgmiosApi.ogmiosGetSlotOfCurrentBlock oEnv
+        ogmiosGetParams <-
+          makeGetParameters
+            (OgmiosApi.ogmiosProtocolParameters oEnv)
+            (OgmiosApi.ogmiosStartTime oEnv)
+            (OgmiosApi.ogmiosEraSummaries oEnv)
+            (OgmiosApi.ogmiosGetSlotOfCurrentBlock oEnv)
+        queryUtxo <- case mmempoolCache of
+          Nothing -> pure $ KupoApi.kupoQueryUtxo kEnv
+          Just (MempoolCacheSettings cacheInterval) -> do
+            augmentQueryUTxOWithMempool (KupoApi.kupoQueryUtxo kEnv) (OgmiosApi.ogmiosMempoolTxsWs oEnv) cacheInterval
+        (queryUtxo', submitTx) <- case mlocalTxSubCache of
+          Nothing -> pure (queryUtxo, OgmiosApi.ogmiosSubmitTx oEnv)
+          Just (LocalTxSubmissionCacheSettings cacheInterval) -> do
+            locallySubmittedTxsVar <- mkLocallySubmittedTxsVar cacheInterval
+            let augmentedSubmitTx = augmentTxSubmission (OgmiosApi.ogmiosSubmitTx oEnv) locallySubmittedTxsVar
+            pure (augmentQueryUTxOWithLocalSubmission queryUtxo locallySubmittedTxsVar, augmentedSubmitTx)
+        runProviders $ \gyLog' ->
+          GYProviders
+            { gyGetParameters = ogmiosGetParams
+            , gySlotActions = ogmiosSlotActions
+            , gyQueryUTxO = queryUtxo'
+            , gyLookupDatum = KupoApi.kupoLookupDatum kEnv
+            , gySubmitTx = submitTx
+            , gyAwaitTxConfirmed = KupoApi.kupoAwaitTxConfirmed kEnv
+            , gyGetStakeAddressInfo = OgmiosApi.ogmiosStakeAddressInfo oEnv
+            , gyGetDRepState = OgmiosApi.ogmiosGetDRepState oEnv
+            , gyGetDRepsState = OgmiosApi.ogmiosGetDRepsState oEnv
+            , gyGetStakePools = OgmiosApi.ogmiosStakePools oEnv
+            , gyGetConstitution = OgmiosApi.ogmiosConstitution oEnv
+            , gyGetProposals = OgmiosApi.ogmiosProposals oEnv
+            , gyGetMempoolTxs = OgmiosApi.ogmiosMempoolTxsWs oEnv
+            , gyLog'
+            }
 
       GYMaestro (Confidential apiToken) turboSubmit -> do
-        -- YOUR EXISTING GYMaestro BRANCH, UNCHANGED
-        (gyGetParameters, gySlotActions', gyQueryUTxO', gyLookupDatum, gySubmitTxConfirmed, gyAwaitTxConfirmed, gyGetStakeAddressInfo, gyGetDRepState, gyGetDRepsState, gyGetStakePools, gyGetConstitution, gyGetProposals, gyGetMempoolTxs) <-
-          do
-            maestroApiEnv <- MaestroApi.networkIdToMaestroEnv apiToken cfgNetworkId
-            maestroSlotActions <- makeSlotActions slotCachingTime $ MaestroApi.maestroGetSlotOfCurrentBlock maestroApiEnv
-            maestroGetParams <-
-              makeGetParameters
-                (MaestroApi.maestroProtocolParams maestroApiEnv)
-                (MaestroApi.maestroSystemStart maestroApiEnv)
-                (MaestroApi.maestroEraHistory maestroApiEnv)
-                (MaestroApi.maestroGetSlotOfCurrentBlock maestroApiEnv)
-            pure
-              ( maestroGetParams
-              , maestroSlotActions
-              , MaestroApi.maestroQueryUtxo maestroApiEnv
-              , MaestroApi.maestroLookupDatum maestroApiEnv
-              , MaestroApi.maestroSubmitTx (Just True == turboSubmit) maestroApiEnv
-              , MaestroApi.maestroAwaitTxConfirmed maestroApiEnv
-              , MaestroApi.maestroStakeAddressInfo maestroApiEnv
-              , MaestroApi.maestroDRepState maestroApiEnv
-              , MaestroApi.maestroDRepsState maestroApiEnv
-              , MaestroApi.maestroStakePools maestroApiEnv
-              , MaestroApi.maestroConstitution maestroApiEnv
-              , MaestroApi.maestroProposals maestroApiEnv
-              , MaestroApi.maestroMempoolTxs maestroApiEnv
-              )
-        runProviders
-          gyGetParameters
-          gySlotActions'
-          gyQueryUTxO'
-          gyLookupDatum
-          gySubmitTxConfirmed
-          gyAwaitTxConfirmed
-          gyGetStakeAddressInfo
-          gyGetDRepState
-          gyGetDRepsState
-          gyGetStakePools
-          gyGetConstitution
-          gyGetProposals
-          gyGetMempoolTxs
-
-      GYBlockfrost (Confidential key) -> do
-        -- YOUR EXISTING GYBlockfrost BRANCH, UNCHANGED
-        (gyGetParameters, gySlotActions', gyQueryUTxO', gyLookupDatum, gySubmitTxConfirmed, gyAwaitTxConfirmed, gyGetStakeAddressInfo, gyGetDRepState, gyGetDRepsState, gyGetStakePools, gyGetConstitution, gyGetProposals, gyGetMempoolTxs) <-
-            do
-            let proj = Blockfrost.networkIdToProject cfgNetworkId key
-            blockfrostSlotActions <- makeSlotActions slotCachingTime $ Blockfrost.blockfrostGetSlotOfCurrentBlock proj
-            blockfrostGetParams <-
-              makeGetParameters
-                (Blockfrost.blockfrostProtocolParams proj)
-                (Blockfrost.blockfrostSystemStart proj)
-                (Blockfrost.blockfrostEraHistory proj)
-                (Blockfrost.blockfrostGetSlotOfCurrentBlock proj)
-            pure
-              ( blockfrostGetParams
-              , blockfrostSlotActions
-              , Blockfrost.blockfrostQueryUtxo proj
-              , Blockfrost.blockfrostLookupDatum proj
-              , Blockfrost.blockfrostSubmitTx proj
-              , Blockfrost.blockfrostAwaitTxConfirmed proj
-              , Blockfrost.blockfrostStakeAddressInfo proj
-              , Blockfrost.blockfrostDRepState proj
-              , Blockfrost.blockfrostDRepsState proj
-              , Blockfrost.blockfrostStakePools proj
-              , Blockfrost.blockfrostConstitution proj
-              , Blockfrost.blockfrostProposals proj
-              , Blockfrost.blockfrostMempoolTxs proj
-              )
-
-        runProviders
-          gyGetParameters
-          gySlotActions'
-          gyQueryUTxO'
-          gyLookupDatum
-          gySubmitTxConfirmed
-          gyAwaitTxConfirmed
-          gyGetStakeAddressInfo
-          gyGetDRepState
-          gyGetDRepsState
-          gyGetStakePools
-          gyGetConstitution
-          gyGetProposals
-          gyGetMempoolTxs
+        maestroApiEnv <- MaestroApi.networkIdToMaestroEnv apiToken cfgNetworkId
+        maestroSlotActions <- makeSlotActions slotCachingTime $ MaestroApi.maestroGetSlotOfCurrentBlock maestroApiEnv
+        maestroGetParams <-
+          makeGetParameters
+            (MaestroApi.maestroProtocolParams maestroApiEnv)
+            (MaestroApi.maestroSystemStart maestroApiEnv)
+            (MaestroApi.maestroEraHistory maestroApiEnv)
+            (MaestroApi.maestroGetSlotOfCurrentBlock maestroApiEnv)
+        runProviders $ \gyLog' ->
+          GYProviders
+            { gyGetParameters = maestroGetParams
+            , gySlotActions = maestroSlotActions
+            , gyQueryUTxO = MaestroApi.maestroQueryUtxo maestroApiEnv
+            , gyLookupDatum = MaestroApi.maestroLookupDatum maestroApiEnv
+            , gySubmitTx = MaestroApi.maestroSubmitTx (Just True == turboSubmit) maestroApiEnv
+            , gyAwaitTxConfirmed = MaestroApi.maestroAwaitTxConfirmed maestroApiEnv
+            , gyGetStakeAddressInfo = MaestroApi.maestroStakeAddressInfo maestroApiEnv
+            , gyGetDRepState = MaestroApi.maestroDRepState maestroApiEnv
+            , gyGetDRepsState = MaestroApi.maestroDRepsState maestroApiEnv
+            , gyGetStakePools = MaestroApi.maestroStakePools maestroApiEnv
+            , gyGetConstitution = MaestroApi.maestroConstitution maestroApiEnv
+            , gyGetProposals = MaestroApi.maestroProposals maestroApiEnv
+            , gyGetMempoolTxs = MaestroApi.maestroMempoolTxs maestroApiEnv
+            , gyLog'
+            }
 
       GYBlockfrostCustom url mkey -> do
-        -- YOUR EXISTING GYBlockfrostCustom BRANCH.
-        -- DO NOT CHANGE THIS BRANCH.
-        (gyGetParameters, gySlotActions', gyQueryUTxO', gyLookupDatum, gySubmitTxConfirmed, gyAwaitTxConfirmed, gyGetStakeAddressInfo, gyGetDRepState, gyGetDRepsState, gyGetStakePools, gyGetConstitution, gyGetProposals, gyGetMempoolTxs) <-
-          do
-            let key = maybe "" id $ coerce mkey
-                proj = Blockfrost.networkIdToProjectCustom url key
-            blockfrostSlotActions <- makeSlotActions slotCachingTime $ Blockfrost.blockfrostGetSlotOfCurrentBlock proj
-            blockfrostGetParams <-
-              makeGetParameters
-                (Blockfrost.blockfrostProtocolParams proj)
-                (Blockfrost.blockfrostSystemStart proj)
-                (Blockfrost.blockfrostEraHistory proj)
-                (Blockfrost.blockfrostGetSlotOfCurrentBlock proj)
-            pure
-              ( blockfrostGetParams
-              , blockfrostSlotActions
-              , Blockfrost.blockfrostQueryUtxo proj
-              , Blockfrost.blockfrostLookupDatum proj
-              , Blockfrost.blockfrostSubmitTx proj
-              , Blockfrost.blockfrostAwaitTxConfirmed proj
-              , Blockfrost.blockfrostStakeAddressInfo proj
-              , Blockfrost.blockfrostDRepState proj
-              , Blockfrost.blockfrostDRepsState proj
-              , Blockfrost.blockfrostStakePools proj
-              , Blockfrost.blockfrostConstitution proj
-              , Blockfrost.blockfrostProposals proj
-              , Blockfrost.blockfrostMempoolTxs proj
-              )
-        runProviders
-          gyGetParameters
-          gySlotActions'
-          gyQueryUTxO'
-          gyLookupDatum
-          gySubmitTxConfirmed
-          gyAwaitTxConfirmed
-          gyGetStakeAddressInfo
-          gyGetDRepState
-          gyGetDRepsState
-          gyGetStakePools
-          gyGetConstitution
-          gyGetProposals
-          gyGetMempoolTxs
+        let key = maybe "" id $ coerce mkey
+            proj = Blockfrost.networkIdToProjectCustom url key
+        blockfrostSlotActions <- makeSlotActions slotCachingTime $ Blockfrost.blockfrostGetSlotOfCurrentBlock proj
+        blockfrostGetParams <-
+          makeGetParameters
+            (Blockfrost.blockfrostProtocolParams proj)
+            (Blockfrost.blockfrostSystemStart proj)
+            (Blockfrost.blockfrostEraHistory proj)
+            (Blockfrost.blockfrostGetSlotOfCurrentBlock proj)
+        runProviders $ \gyLog' ->
+          GYProviders
+            { gyGetParameters = blockfrostGetParams
+            , gySlotActions = blockfrostSlotActions
+            , gyQueryUTxO = Blockfrost.blockfrostQueryUtxo proj
+            , gyLookupDatum = Blockfrost.blockfrostLookupDatum proj
+            , gySubmitTx = Blockfrost.blockfrostSubmitTx proj
+            , gyAwaitTxConfirmed = Blockfrost.blockfrostAwaitTxConfirmed proj
+            , gyGetStakeAddressInfo = Blockfrost.blockfrostStakeAddressInfo proj
+            , gyGetDRepState = Blockfrost.blockfrostDRepState proj
+            , gyGetDRepsState = Blockfrost.blockfrostDRepsState proj
+            , gyGetStakePools = Blockfrost.blockfrostStakePools proj
+            , gyGetConstitution = Blockfrost.blockfrostConstitution proj
+            , gyGetProposals = Blockfrost.blockfrostProposals proj
+            , gyGetMempoolTxs = Blockfrost.blockfrostMempoolTxs proj
+            , gyLog'
+            }
 
       GYUtxoRpc cpiUtxoRpcHost cpiUtxoRpcPort cpiUtxoRpcUseTls cpiUtxoRpcRetry -> do
         -- cpiUtxoRpcRetry is Nothing => grapesy's own defaults (no reconnect,
@@ -636,7 +542,7 @@ withCfgProviders
         plutusV3CostModel <- utxoRpcNetworkPlutusV3CostModel cfgNetworkId
 
         UtxoRpcApi.withUtxoRpcConnection urconf $ \conn -> do
-          gySlotActions' <-
+          gySlotActions <-
             UtxoRpcApi.utxoRpcSlotActions
               provider
               conn
@@ -647,52 +553,38 @@ withCfgProviders
               eraHistory
               plutusV3CostModel
 
-          runProviders
-            gyGetParameters
-            gySlotActions'
-            (UtxoRpcApi.utxoRpcQueryUtxo provider conn)
-            (UtxoRpcApi.utxoRpcLookupDatum provider conn)
-            (UtxoRpcApi.utxoRpcSubmitTx provider conn)
-            (UtxoRpcApi.utxoRpcAwaitTxConfirmed provider conn)
-            -- The next four are not stubs pending implementation -- UTxO-RPC
-            -- has no RPC for any of them. 'Certificate'/'DRep'/
-            -- 'PoolRegistrationCert'/'GovernanceActionProposal' exist only as
-            -- shapes embedded in a transaction body (what a tx *did*), never
-            -- as queryable current ledger state. Reconstructing them would
-            -- mean building and running a persistent chain-indexer on top of
-            -- 'dumpHistory'/'watchTx', out of scope for a provider module;
-            -- stake-address reward-account balance is a ledger-computed
-            -- value that can't be reconstructed from on-chain events at all.
-            -- Checked exhaustively against every Request/Response message in
-            -- 'SyncService'/'QueryService'/'SubmitService'/'WatchService' --
-            -- none of them return this state.
-            (\_ ->
-              error "UTxO-RPC: stake address info not implemented -- no RPC exposes reward-account state")
-            (\_ ->
-              error "UTxO-RPC: DRep state not implemented -- no RPC exposes current DRep registry")
-            (\_ ->
-              error "UTxO-RPC: DRep states not implemented -- no RPC exposes current DRep registry")
-            (pure (error "UTxO-RPC: stake pools not implemented -- no RPC exposes the pool registry"))
-            (UtxoRpcApi.utxoRpcGetConstitution provider)
-            (\_ ->
-              error "UTxO-RPC: governance proposals not implemented -- no RPC exposes active proposals")
-            (UtxoRpcApi.utxoRpcGetMempoolTxs provider conn)
+          runProviders $ \gyLog' ->
+            GYProviders
+              { gyGetParameters
+              , gySlotActions
+              , gyQueryUTxO = UtxoRpcApi.utxoRpcQueryUtxo provider conn
+              , gyLookupDatum = UtxoRpcApi.utxoRpcLookupDatum provider conn
+              , gySubmitTx = UtxoRpcApi.utxoRpcSubmitTx provider conn
+              , gyAwaitTxConfirmed = UtxoRpcApi.utxoRpcAwaitTxConfirmed provider conn
+              , gyGetConstitution = UtxoRpcApi.utxoRpcGetConstitution provider
+              , gyGetMempoolTxs = UtxoRpcApi.utxoRpcGetMempoolTxs provider conn
+              -- The fields that throw are not stubs pending implementation -- UTxO-RPC
+              -- has no RPC for any of them. 'Certificate'/'DRep'/
+              -- 'PoolRegistrationCert'/'GovernanceActionProposal' exist only as
+              -- shapes embedded in a transaction body (what a tx *did*), never
+              -- as queryable current ledger state. Reconstructing them would
+              -- mean building and running a persistent chain-indexer on top of
+              -- 'dumpHistory'/'watchTx', out of scope for a provider module;
+              -- stake-address reward-account balance is a ledger-computed
+              -- value that can't be reconstructed from on-chain events at all.
+              -- Checked exhaustively against every Request/Response message in
+              -- 'SyncService'/'QueryService'/'SubmitService'/'WatchService' --
+              -- none of them return this state.
+              , gyGetStakeAddressInfo = \_ -> throwIO $ GYProviderUnsupportedOperation "UTxO-RPC" "stake address info: no RPC exposes reward-account state"
+              , gyGetDRepState = \_ -> throwIO $ GYProviderUnsupportedOperation "UTxO-RPC" "DRep state: no RPC exposes current DRep registry"
+              , gyGetDRepsState = \_ -> throwIO $ GYProviderUnsupportedOperation "UTxO-RPC" "DRep states: no RPC exposes current DRep registry"
+              , gyGetStakePools = throwIO $ GYProviderUnsupportedOperation "UTxO-RPC" "stake pools: no RPC exposes the pool registry"
+              , gyGetProposals = \_ -> throwIO $ GYProviderUnsupportedOperation "UTxO-RPC" "governance proposals: no RPC exposes active proposals"
+              , gyLog'
+              }
 
   where
-    runProviders
-      gyGetParameters
-      gySlotActions'
-      gyQueryUTxO'
-      gyLookupDatum
-      gySubmitTx
-      gyAwaitTxConfirmed
-      gyGetStakeAddressInfo
-      gyGetDRepState
-      gyGetDRepsState
-      gyGetStakePools
-      gyGetConstitution
-      gyGetProposals
-      gyGetMempoolTxs =
+    runProviders mkProviders =
       bracket (mkLogEnv ns cfgLogging) closeScribes $ \logEnv -> do
         let gyLog' =
               GYLogConfiguration
@@ -700,23 +592,9 @@ withCfgProviders
                 , cfgLogContexts = mempty
                 , cfgLogDirector = Left logEnv
                 }
+            f' = if cfgLogTiming == Just True then f . logTiming else f
 
-        (gyQueryUTxO, gySlotActions) <-
-          pure
-            ( gyQueryUTxO'
-            , gySlotActions'
-            )
-
-        let f' =
-              maybe
-                f
-                (\case
-                    True -> f . logTiming
-                    False -> f
-                )
-                cfgLogTiming
-
-        e <- try $ f' GYProviders {..}
+        e <- try $ f' $ mkProviders gyLog'
 
         case e of
           Right a ->

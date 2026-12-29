@@ -18,12 +18,12 @@
 - [ ] CI: update its outdated secp256k1 (`ac83be3`) and blst (0.3.11) to node 12's 0.3.2 and 0.3.14. Can only be proven by a push
 
 ### 2. Provider cleanup
-- [ ] Remove `GYBlockfrost` (blockfrost.io is shutting down), its `{ blockfrostKey }` config form and `networkIdToProject`
-- [ ] Keep `GYBlockfrostCustom` (`{ blockfrostUrl, maybeBlockfrostKey? }`) and the shared query code; `blockfrost-client` stays
-- [ ] Update `isBlockfrost`, config docs, tests and changelog; an old key-only config gets a clear error
-- [ ] Replace the repeated 13-part provider block in `GYConfig.hs` with one shared record, only if it stays simple
-- [ ] Move test code (`tasty`, `hedgehog`, ledger test packages) out of the main library
-- [ ] Replace crashes with proper errors: Blockfrost, Maestro and Ogmios (about 30 calls each, not fixed upstream); in UTxO-RPC one live call, the asset lookup given ADA
+- [x] Remove `GYBlockfrost` (blockfrost.io is shutting down), its `{ blockfrostKey }` config form and `networkIdToProject`
+- [x] Keep `GYBlockfrostCustom` (`{ blockfrostUrl, maybeBlockfrostKey? }`) and the shared query code; `blockfrost-client` stays
+- [x] Update `isBlockfrost`, config docs, tests and changelog; an old key-only config gets a clear error
+- [x] Replace the repeated 13-part provider block in `GYConfig.hs` with one shared record, only if it stays simple
+- [x] Move test code (`tasty`, `hedgehog`, ledger test packages) out of the main library
+- [x] Replace crashes with proper errors: Blockfrost, Maestro and Ogmios (about 30 calls each, not fixed upstream); in UTxO-RPC one live call, the asset lookup given ADA
 - [ ] Bring in upstream fixes after the bump: `scriptHashFromPlutus`, governance queries, Ogmios 6.14, exported exceptions
 - Sentry, the database types and the examples stay: this is a general-purpose package
 

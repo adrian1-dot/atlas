@@ -192,5 +192,4 @@ supportedProviders = filter isProviderSupported
 isProviderSupported :: GYCoreConfig -> Bool
 isProviderSupported (cfgCoreProvider -> cp) = case cp of
   GYMaestro {} -> False
-  GYBlockfrost {} -> False
   _anyOther -> True

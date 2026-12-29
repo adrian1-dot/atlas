@@ -10,6 +10,13 @@ Stability   : develop
 module GeniusYield.Providers.Common (
   SomeDeserializeError (..),
   SubmitTxException (..),
+  GYProviderException (..),
+  invalidResponse,
+  requiredFrom,
+  rationalFrom,
+  coinFrom,
+  versionFrom,
+  costModelFrom,
   datumFromCBOR,
   newServantClientEnv,
   fromJson,
@@ -28,7 +35,8 @@ module GeniusYield.Providers.Common (
 import Data.Aeson qualified as Aeson
 import Data.ByteString.Base16 qualified as BS16
 import Data.ByteString.Lazy qualified as LBS
-import Data.Maybe (fromJust)
+import Data.Int (Int64)
+import Data.Maybe (fromJust, fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as Text
 import Data.Text.Encoding qualified as Text
@@ -43,6 +51,10 @@ import Servant.Client qualified as Servant
 import Servant.Client.Core qualified as Servant
 
 import Cardano.Api qualified as Api
+import Cardano.Ledger.BaseTypes qualified as Ledger
+import Cardano.Ledger.Coin qualified as Ledger
+import Cardano.Ledger.Compactible qualified as Ledger
+import Cardano.Ledger.Plutus qualified as Ledger
 import Cardano.Slotting.Slot (
   EpochNo (..),
   EpochSize (..),
@@ -51,7 +63,7 @@ import Cardano.Slotting.Time (
   RelativeTime (RelativeTime),
   mkSlotLength,
  )
-import Control.Exception (Exception)
+import Control.Exception (Exception, throw)
 import Data.Bifunctor (first)
 import Data.SOP.NonEmpty (NonEmpty (NonEmptyCons, NonEmptyOne), nonEmptyFromList, nonEmptyToList)
 import GeniusYield.CardanoApi.EraHistory (extractEraSummaries)
@@ -89,6 +101,44 @@ newtype SubmitTxException = SubmitTxException Text
   deriving stock Show
   deriving anyclass Exception
 
+-- | Errors that any of the providers can raise.
+data GYProviderException
+  = -- | The provider can not do this. Has the name of the provider and the operation.
+    GYProviderUnsupportedOperation !Text !Text
+  | -- | The provider answered with a value that we can not use. Has the name of the provider and what was wrong.
+    GYProviderInvalidResponse !Text !Text
+  deriving stock (Eq, Show)
+  deriving anyclass Exception
+
+{- | Throws a 'GYProviderInvalidResponse'. For use in pure conversions, whose result has to be fully evaluated before the
+provider returns it, so that the exception is raised by the query and not later.
+-}
+invalidResponse :: Text -> Text -> a
+invalidResponse provider = throw . GYProviderInvalidResponse provider
+
+-- | Throws a 'GYProviderInvalidResponse' if the value is missing. Takes the names of the provider and of the value.
+requiredFrom :: Text -> Text -> Maybe a -> a
+requiredFrom provider name = fromMaybe (invalidResponse provider $ name <> " is missing")
+
+-- | Throws a 'GYProviderInvalidResponse' if the value is out of bounds. Takes the names of the provider and of the value.
+rationalFrom :: Ledger.BoundedRational r => Text -> Text -> Rational -> r
+rationalFrom provider name r = fromMaybe (outOfBounds provider name r) $ Ledger.boundRational r
+
+-- | Throws a 'GYProviderInvalidResponse' if the value is out of bounds. Takes the names of the provider and of the value.
+coinFrom :: Text -> Text -> Integer -> Ledger.CompactForm Ledger.Coin
+coinFrom provider name c = fromMaybe (outOfBounds provider name c) $ Ledger.toCompact $ Ledger.Coin c
+
+-- | Throws a 'GYProviderInvalidResponse' if we do not know this major protocol version. Takes the name of the provider.
+versionFrom :: Integral a => Text -> a -> Ledger.Version
+versionFrom provider v = fromMaybe (outOfBounds provider "major protocol version" $ toInteger v) $ Ledger.mkVersion $ toInteger v
+
+-- | Throws a 'GYProviderInvalidResponse' if the cost model is not valid. Takes the name of the provider.
+costModelFrom :: Text -> Ledger.Language -> [Int64] -> (Ledger.Language, Ledger.CostModel)
+costModelFrom provider lang = (lang,) . either (\e -> invalidResponse provider $ Text.pack $ show lang <> " cost model: " <> show e) id . Ledger.mkCostModel lang
+
+outOfBounds :: Show a => Text -> Text -> a -> b
+outOfBounds provider name x = invalidResponse provider $ name <> " is out of bounds: " <> Text.pack (show x)
+
 -- | Get datum from bytes.
 datumFromCBOR :: Text -> Either SomeDeserializeError GYDatum
 datumFromCBOR d = do
@@ -123,7 +173,7 @@ fromJson :: FromData a => LBS.ByteString -> Either SomeDeserializeError a
 fromJson b = do
   v <- first (DeserializeErrorAeson . Text.pack) $ Aeson.eitherDecode b
   x <- first DeserializeErrorScriptDataJson $ Api.scriptDataFromJson Api.ScriptDataJsonDetailedSchema v
-  pure . fromJust . fromData $ Api.toPlutusData $ Api.getScriptData x
+  maybe (Left $ DeserializeErrorAeson "data does not have the expected shape") Right $ fromData $ Api.toPlutusData $ Api.getScriptData x
 
 makeLastEraEndUnbounded :: Api.EraHistory -> Api.EraHistory
 makeLastEraEndUnbounded eh =

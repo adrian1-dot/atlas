@@ -10,9 +10,13 @@
 * `certificateToApi`, `certificateFromApiMaybe` and `GYInvalidCertificate` use `cardano-api`'s new `Certificate` type from `Cardano.Api.Experimental.Certificate`.
 * Collateral is no longer added to transactions that mint only with simple scripts: it was never needed, and `cardano-api` 12 rejects it.
 * Private-testnet helpers moved to the public sub-library `atlas-cardano:privnet`, so the main library no longer depends on `cardano-testnet`.
+* Test helpers (`GeniusYield.Test.Utils`, `GeniusYield.Test.FakeCoin`, `GeniusYield.Test.FeeTracker`) moved to the public sub-library `atlas-cardano:testlib`, so the main library no longer depends on `tasty` or the ledger's test packages. `signingKeyToLedgerKeyPair` and `signingKeyFromLedgerKeyPair` are now in its `GeniusYield.Test.KeyPair`; their payment and stake variants are gone, because these work for every kind of key.
 * Removed the `clb` emulator and `GeniusYield.Test.Clb`.
 * A transaction output reference with an index above 65535 is now rejected when it is parsed, and `txOutRefFromTuple` throws for one. The ledger does not allow such an index.
 * Added `simpleScriptFromApiMaybe`, which returns `Nothing` for a simple script with a guard (Dijkstra era, not supported yet).
+* Removed the provider for the hosted Blockfrost service, which is shutting down: `GYBlockfrost`, its `{ blockfrostKey }` config and `networkIdToProject`. Such a config is now rejected with a message that says what to use instead. `GYBlockfrostCustom` still works with any other service that has the Blockfrost API.
+* Providers no longer crash on unexpected answers or on operations that they do not support. They throw the new `GYProviderException` instead, which names the provider and the value or operation. Protocol parameters are checked when they are queried, not when they are first used.
+* UTxO-RPC: looking up UTxOs at an address or payment credential with ada as the asset now returns all of them, like the other providers do.
 * The era histories we parse may have eight eras, including Dijkstra.
 
 ## 0.14.1

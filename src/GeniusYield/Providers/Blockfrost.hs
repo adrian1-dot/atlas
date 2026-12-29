@@ -15,7 +15,6 @@ module GeniusYield.Providers.Blockfrost (
   blockfrostConstitution,
   blockfrostProposals,
   blockfrostMempoolTxs,
-  networkIdToProject,
   networkIdToProjectCustom,
 ) where
 
@@ -25,7 +24,7 @@ import Cardano.Api qualified as Api
 import Cardano.Api.Ledger qualified as Api.L
 import Cardano.Api.Ledger qualified as Ledger
 import Cardano.Api qualified as Api.S
-import Cardano.Ledger.Coin qualified as Ledger
+import Cardano.Ledger.BaseTypes qualified as Ledger (BoundedRational)
 import Cardano.Ledger.Conway.PParams (
   ConwayPParams (..),
   THKD (..),
@@ -34,6 +33,8 @@ import Cardano.Ledger.Plutus qualified as Ledger
 import Cardano.Slotting.Slot qualified as CSlot
 import Cardano.Slotting.Time qualified as CTime
 import Control.Concurrent (threadDelay)
+import Control.DeepSeq (force)
+import Control.Exception (evaluate)
 import Control.Monad ((<=<))
 import Control.Monad.Except (throwError)
 import Data.Aeson qualified as Aeson
@@ -42,7 +43,6 @@ import Data.ByteString.Lazy qualified as LBS
 import Data.Either.Combinators (maybeToRight)
 import Data.Foldable (fold)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromJust)
 import Data.Sequence qualified as Seq
 import Data.Set qualified as Set
 import Data.Text qualified as Text
@@ -56,7 +56,6 @@ import Money qualified
 import Ouroboros.Consensus.HardFork.History (EraParams (eraGenesisWin))
 import Ouroboros.Consensus.HardFork.History qualified as Ouroboros
 import PlutusTx.Builtins qualified as Plutus
-import Test.Cardano.Ledger.Core.Rational (unsafeBoundRational)
 import Web.HttpApiData qualified as Web
 
 data BlockfrostProviderException
@@ -64,7 +63,6 @@ data BlockfrostProviderException
   | -- | This error should never actually happen (unless there's a bug).
     BlpvDeserializeFailure !Text !SomeDeserializeError
   | BlpvNoSlotInfo !Blockfrost.BlockHash
-  | BlpvUnsupportedOperation !Text
   | BlpvIncorrectEraHistoryLength ![Blockfrost.NetworkEraSummary]
   deriving stock (Eq, Show)
   deriving anyclass Exception
@@ -417,46 +415,46 @@ blockfrostProtocolParams proj = do
   Blockfrost.ProtocolParams {..} <-
     Blockfrost.runBlockfrost proj Blockfrost.getLatestEpochProtocolParams
       >>= handleBlockfrostError "ProtocolParams"
-  pure $
+  evaluate . force $
     Ledger.PParams $
       ConwayPParams
-        { cppTxFeePerByte = THKD $ Api.L.CoinPerByte $ Ledger.compactCoinOrError $ Ledger.Coin _protocolParamsMinFeeA
-        , cppTxFeeFixed = THKD $ Ledger.compactCoinOrError $ Ledger.Coin _protocolParamsMinFeeB
+        { cppTxFeePerByte = THKD $ Api.L.CoinPerByte $ coin "cppTxFeePerByte" _protocolParamsMinFeeA
+        , cppTxFeeFixed = THKD $ coin "cppTxFeeFixed" _protocolParamsMinFeeB
         , cppMaxBBSize = THKD $ fromIntegral _protocolParamsMaxBlockSize
         , cppMaxTxSize = THKD $ fromIntegral _protocolParamsMaxTxSize
         , cppMaxBHSize = THKD $ fromIntegral _protocolParamsMaxBlockHeaderSize
-        , cppKeyDeposit = THKD $ Ledger.compactCoinOrError $ Ledger.Coin $ lovelacesToInteger _protocolParamsKeyDeposit
-        , cppPoolDeposit = THKD $ Ledger.compactCoinOrError $ Ledger.Coin $ lovelacesToInteger _protocolParamsPoolDeposit
+        , cppKeyDeposit = THKD $ coin "cppKeyDeposit" $ lovelacesToInteger _protocolParamsKeyDeposit
+        , cppPoolDeposit = THKD $ coin "cppPoolDeposit" $ lovelacesToInteger _protocolParamsPoolDeposit
         , cppEMax =
             THKD $
               Ledger.EpochInterval . fromIntegral $
                 _protocolParamsEMax
         , cppNOpt = THKD $ fromIntegral _protocolParamsNOpt
-        , cppA0 = THKD $ fromMaybe (error "GeniusYield.Providers.Blockfrost.blockfrostProtocolParams: pool influence received from Blockfrost is out of bounds") $ Ledger.boundRational _protocolParamsA0
-        , cppRho = THKD $ fromMaybe (error "GeniusYield.Providers.Blockfrost.blockfrostProtocolParams: monetory expansion parameter received from Blockfrost is out of bounds") $ Ledger.boundRational _protocolParamsRho
-        , cppTau = THKD $ fromMaybe (error "GeniusYield.Providers.Blockfrost.blockfrostProtocolParams: treasury expansion parameter received from Blockfrost is out of bounds") $ Ledger.boundRational _protocolParamsTau
+        , cppA0 = THKD $ rational "cppA0" _protocolParamsA0
+        , cppRho = THKD $ rational "cppRho" _protocolParamsRho
+        , cppTau = THKD $ rational "cppTau" _protocolParamsTau
         , cppProtocolVersion =
             Ledger.ProtVer
-              { Ledger.pvMajor = Ledger.mkVersion _protocolParamsProtocolMajorVer & fromMaybe (error "GeniusYield.Providers.Blockfrost.blockfrostProtocolParams: major version received from Blockfrost is out of bounds")
+              { Ledger.pvMajor = version _protocolParamsProtocolMajorVer
               , Ledger.pvMinor = fromIntegral _protocolParamsProtocolMinorVer
               }
-        , cppMinPoolCost = THKD $ Ledger.compactCoinOrError $ Ledger.Coin $ lovelacesToInteger _protocolParamsMinPoolCost
-        , cppCoinsPerUTxOByte = THKD $ Api.L.CoinPerByte $ Ledger.compactCoinOrError $ Ledger.Coin $ lovelacesToInteger _protocolParamsCoinsPerUtxoSize
+        , cppMinPoolCost = THKD $ coin "cppMinPoolCost" $ lovelacesToInteger _protocolParamsMinPoolCost
+        , cppCoinsPerUTxOByte = THKD $ Api.L.CoinPerByte $ coin "cppCoinsPerUTxOByte" $ lovelacesToInteger _protocolParamsCoinsPerUtxoSize
         , cppCostModels =
             THKD $
               Ledger.mkCostModels $
                 Map.fromList $
                   Map.foldlWithKey'
                     ( \acc k x -> case k of
-                        Blockfrost.PlutusV1 -> (Ledger.PlutusV1, either (error (errPath <> "Couldn't build PlutusV1 cost models")) id $ Ledger.mkCostModel Ledger.PlutusV1 $ fromInteger <$> x) : acc
-                        Blockfrost.PlutusV2 -> (Ledger.PlutusV2, either (error (errPath <> "Couldn't build PlutusV2 cost models")) id $ Ledger.mkCostModel Ledger.PlutusV2 $ fromInteger <$> x) : acc
-                        Blockfrost.PlutusV3 -> (Ledger.PlutusV3, either (error (errPath <> "Couldn't build PlutusV3 cost models")) id $ Ledger.mkCostModel Ledger.PlutusV3 $ fromInteger <$> x) : acc
+                        Blockfrost.PlutusV1 -> costModel Ledger.PlutusV1 (fromInteger <$> x) : acc
+                        Blockfrost.PlutusV2 -> costModel Ledger.PlutusV2 (fromInteger <$> x) : acc
+                        Blockfrost.PlutusV3 -> costModel Ledger.PlutusV3 (fromInteger <$> x) : acc
                         -- Don't care about non plutus cost models.
                         _ -> acc
                     )
                     []
                     (Blockfrost.unCostModelsRaw _protocolParamsCostModelsRaw)
-        , cppPrices = THKD $ Ledger.Prices {Ledger.prSteps = fromMaybe (error (errPath <> "Couldn't bound Blockfrost's cpu steps")) $ Ledger.boundRational _protocolParamsPriceStep, Ledger.prMem = fromMaybe (error (errPath <> "Couldn't bound Blockfrost's memory units")) $ Ledger.boundRational _protocolParamsPriceMem}
+        , cppPrices = THKD $ Ledger.Prices {Ledger.prSteps = rational "price of steps" _protocolParamsPriceStep, Ledger.prMem = rational "price of memory" _protocolParamsPriceMem}
         , cppMaxTxExUnits =
             THKD $
               Ledger.OrdExUnits $
@@ -481,37 +479,42 @@ blockfrostProtocolParams proj = do
         , cppPoolVotingThresholds =
             THKD $
               Ledger.PoolVotingThresholds
-                { pvtPPSecurityGroup = unsafeBoundRational $ fj _protocolParamsPvtppSecurityGroup
-                , pvtMotionNoConfidence = unsafeBoundRational $ fj _protocolParamsPvtMotionNoConfidence
-                , pvtHardForkInitiation = unsafeBoundRational $ fj _protocolParamsPvtHardForkInitiation
-                , pvtCommitteeNormal = unsafeBoundRational $ fj _protocolParamsPvtCommitteeNormal
-                , pvtCommitteeNoConfidence = unsafeBoundRational $ fj _protocolParamsPvtCommitteeNoConfidence
+                { pvtPPSecurityGroup = rational "pvtPPSecurityGroup" $ required "pvtppSecurityGroup" _protocolParamsPvtppSecurityGroup
+                , pvtMotionNoConfidence = rational "pvtMotionNoConfidence" $ required "pvtMotionNoConfidence" _protocolParamsPvtMotionNoConfidence
+                , pvtHardForkInitiation = rational "pvtHardForkInitiation" $ required "pvtHardForkInitiation" _protocolParamsPvtHardForkInitiation
+                , pvtCommitteeNormal = rational "pvtCommitteeNormal" $ required "pvtCommitteeNormal" _protocolParamsPvtCommitteeNormal
+                , pvtCommitteeNoConfidence = rational "pvtCommitteeNoConfidence" $ required "pvtCommitteeNoConfidence" _protocolParamsPvtCommitteeNoConfidence
                 }
         , cppDRepVotingThresholds =
             THKD $
               Ledger.DRepVotingThresholds
-                { dvtUpdateToConstitution = unsafeBoundRational $ fj _protocolParamsDvtUpdateToConstitution
-                , dvtTreasuryWithdrawal = unsafeBoundRational $ fj _protocolParamsDvtTreasuryWithdrawal
-                , dvtPPTechnicalGroup = unsafeBoundRational $ fj _protocolParamsDvtPPTechnicalGroup
-                , dvtPPNetworkGroup = unsafeBoundRational $ fj _protocolParamsDvtPPNetworkGroup
-                , dvtPPGovGroup = unsafeBoundRational $ fj _protocolParamsDvtPPGovGroup
-                , dvtPPEconomicGroup = unsafeBoundRational $ fj _protocolParamsDvtPPEconomicGroup
-                , dvtMotionNoConfidence = unsafeBoundRational $ fj _protocolParamsDvtMotionNoConfidence
-                , dvtHardForkInitiation = unsafeBoundRational $ fj _protocolParamsDvtHardForkInitiation
-                , dvtCommitteeNormal = unsafeBoundRational $ fj _protocolParamsDvtCommitteeNormal
-                , dvtCommitteeNoConfidence = unsafeBoundRational $ fj _protocolParamsDvtCommitteeNoConfidence
+                { dvtUpdateToConstitution = rational "dvtUpdateToConstitution" $ required "dvtUpdateToConstitution" _protocolParamsDvtUpdateToConstitution
+                , dvtTreasuryWithdrawal = rational "dvtTreasuryWithdrawal" $ required "dvtTreasuryWithdrawal" _protocolParamsDvtTreasuryWithdrawal
+                , dvtPPTechnicalGroup = rational "dvtPPTechnicalGroup" $ required "dvtPPTechnicalGroup" _protocolParamsDvtPPTechnicalGroup
+                , dvtPPNetworkGroup = rational "dvtPPNetworkGroup" $ required "dvtPPNetworkGroup" _protocolParamsDvtPPNetworkGroup
+                , dvtPPGovGroup = rational "dvtPPGovGroup" $ required "dvtPPGovGroup" _protocolParamsDvtPPGovGroup
+                , dvtPPEconomicGroup = rational "dvtPPEconomicGroup" $ required "dvtPPEconomicGroup" _protocolParamsDvtPPEconomicGroup
+                , dvtMotionNoConfidence = rational "dvtMotionNoConfidence" $ required "dvtMotionNoConfidence" _protocolParamsDvtMotionNoConfidence
+                , dvtHardForkInitiation = rational "dvtHardForkInitiation" $ required "dvtHardForkInitiation" _protocolParamsDvtHardForkInitiation
+                , dvtCommitteeNormal = rational "dvtCommitteeNormal" $ required "dvtCommitteeNormal" _protocolParamsDvtCommitteeNormal
+                , dvtCommitteeNoConfidence = rational "dvtCommitteeNoConfidence" $ required "dvtCommitteeNoConfidence" _protocolParamsDvtCommitteeNoConfidence
                 }
-        , cppCommitteeMinSize = THKD $ fromIntegral $ unQuantity $ fj _protocolParamsCommitteeMinSize
-        , cppCommitteeMaxTermLength = THKD (Ledger.EpochInterval $ fromIntegral $ unQuantity $ fj _protocolParamsCommitteeMaxTermLength)
-        , cppGovActionLifetime = THKD (Ledger.EpochInterval $ fromIntegral $ unQuantity $ fj _protocolParamsGovActionLifetime)
-        , cppGovActionDeposit = THKD $ Ledger.compactCoinOrError $ Ledger.Coin $ fromIntegral $ lovelacesToInteger $ fj _protocolParamsGovActionDeposit
-        , cppDRepDeposit = THKD $ Ledger.compactCoinOrError $ Ledger.Coin $ fromIntegral $ lovelacesToInteger $ fj _protocolParamsDrepDeposit
-        , cppDRepActivity = THKD (Ledger.EpochInterval $ fromIntegral $ unQuantity $ fj _protocolParamsDrepActivity)
-        , cppMinFeeRefScriptCostPerByte = THKD $ unsafeBoundRational $ fj _protocolParamsMinFeeRefScriptCostPerByte
+        , cppCommitteeMinSize = THKD $ fromIntegral $ unQuantity $ required "committeeMinSize" _protocolParamsCommitteeMinSize
+        , cppCommitteeMaxTermLength = THKD (Ledger.EpochInterval $ fromIntegral $ unQuantity $ required "committeeMaxTermLength" _protocolParamsCommitteeMaxTermLength)
+        , cppGovActionLifetime = THKD (Ledger.EpochInterval $ fromIntegral $ unQuantity $ required "govActionLifetime" _protocolParamsGovActionLifetime)
+        , cppGovActionDeposit = THKD $ coin "cppGovActionDeposit" $ fromIntegral $ lovelacesToInteger $ required "govActionDeposit" _protocolParamsGovActionDeposit
+        , cppDRepDeposit = THKD $ coin "cppDRepDeposit" $ fromIntegral $ lovelacesToInteger $ required "drepDeposit" _protocolParamsDrepDeposit
+        , cppDRepActivity = THKD (Ledger.EpochInterval $ fromIntegral $ unQuantity $ required "drepActivity" _protocolParamsDrepActivity)
+        , cppMinFeeRefScriptCostPerByte = THKD $ rational "cppMinFeeRefScriptCostPerByte" $ required "minFeeRefScriptCostPerByte" _protocolParamsMinFeeRefScriptCostPerByte
         }
  where
-  errPath = "GeniusYield.Providers.Blockfrost.blockfrostProtocolParams: "
-  fj = fromJust
+  rational :: Ledger.BoundedRational r => Text -> Rational -> r
+  rational = rationalFrom "Blockfrost"
+  coin = coinFrom "Blockfrost"
+  costModel = costModelFrom "Blockfrost"
+  version = versionFrom "Blockfrost"
+  required :: Text -> Maybe a -> a
+  required = requiredFrom "Blockfrost"
 
 blockfrostStakePools :: Blockfrost.Project -> IO (Set (Api.Hash Api.StakePoolKey))
 blockfrostStakePools proj = do
@@ -618,39 +621,26 @@ blockfrostStakeAddressInfo p saddr = do
 -------------------------------------------------------------------------------
 
 blockfrostDRepState :: Blockfrost.Project -> GYCredential 'GYKeyRoleDRep -> IO (Maybe GYDRepState)
-blockfrostDRepState _p _c = error "Blockfrost SDK does not support fetching the DRep state"
+blockfrostDRepState _p _c = throwIO $ GYProviderUnsupportedOperation "Blockfrost" "fetching the DRep state"
 
 blockfrostDRepsState :: Blockfrost.Project -> Set.Set (GYCredential 'GYKeyRoleDRep) -> IO (Map.Map (GYCredential 'GYKeyRoleDRep) (Maybe GYDRepState))
-blockfrostDRepsState _p _cs = error "Blockfrost SDK does not support fetching the DReps state"
+blockfrostDRepsState _p _cs = throwIO $ GYProviderUnsupportedOperation "Blockfrost" "fetching the DReps state"
 
 blockfrostConstitution :: Blockfrost.Project -> IO GYConstitution
-blockfrostConstitution = error "Blockfrost does not support fetching the constitution"
+blockfrostConstitution _p = throwIO $ GYProviderUnsupportedOperation "Blockfrost" "fetching the constitution"
 
 blockfrostProposals :: Blockfrost.Project -> Set GYGovActionId -> IO (Seq.Seq GYGovActionState)
-blockfrostProposals _p _actionIds = error "Blockfrost SDK does not support fetching the proposals"
+blockfrostProposals _p _actionIds = throwIO $ GYProviderUnsupportedOperation "Blockfrost" "fetching the proposals"
 
 blockfrostMempoolTxs :: Blockfrost.Project -> IO [GYTx]
-blockfrostMempoolTxs _p = error "Blockfrost does not support fetching the mempool transactions" -- Blockfrost only provides transaction hashes, whereas we need complete transaction details.
+blockfrostMempoolTxs _p = throwIO $ GYProviderUnsupportedOperation "Blockfrost" "fetching the mempool transactions" -- Blockfrost only provides transaction hashes, whereas we need complete transaction details.
 
 -------------------------------------------------------------------------------
 -- Auxiliary functions
 -------------------------------------------------------------------------------
 
--- | Constructs a Blockfrost client.
-networkIdToProject ::
-  -- | The network identifier.
-  GYNetworkId ->
-  -- | The Blockfrost project identifier.
-  Text ->
-  Blockfrost.Project
-networkIdToProject nid pid =
-  Blockfrost.Project
-    { projectEnv = networkIdToBlockfrost nid
-    , projectId = pid
-    }
-
 -- | Constructs a Blockfrost client with a custom URL.
--- The custom URL should be the base URL for the Blockfrost instance (e.g., "https://custom.blockfrost.io")
+-- The custom URL should be the base URL for the Blockfrost instance (e.g., "http://localhost:3000")
 networkIdToProjectCustom ::
   -- | The custom Blockfrost URL.
   Text ->
@@ -662,13 +652,6 @@ networkIdToProjectCustom url pid =
     { projectEnv = Blockfrost.CustomURL (Text.unpack url)
     , projectId = pid
     }
-
-networkIdToBlockfrost :: GYNetworkId -> Blockfrost.Env
-networkIdToBlockfrost GYMainnet = Blockfrost.Mainnet
-networkIdToBlockfrost GYTestnetPreprod = Blockfrost.Preprod
-networkIdToBlockfrost GYTestnetPreview = Blockfrost.Preview
-networkIdToBlockfrost GYTestnetLegacy = Blockfrost.Testnet
-networkIdToBlockfrost GYPrivnet {} = error "CustomURL required for GYPrivnet. Please use networkIdToProjectCustom with a valid URL."
 
 datumHashFromBlockfrost :: Blockfrost.DatumHash -> Either SomeDeserializeError GYDatumHash
 datumHashFromBlockfrost = first (DeserializeErrorHex . Text.pack) . datumHashFromHexE . Text.unpack . Blockfrost.unDatumHash
@@ -717,9 +700,3 @@ lookupScriptHashIO _ Nothing = return Nothing
 lookupScriptHashIO p (Just h) = do
   e <- Blockfrost.runBlockfrost p $ lookupScriptHash h
   handleBlockfrostError "lookupScriptHash" e
-
-{-
-compareCostModelText :: forall (a :: Type). (IsParamName a, Ord a) => Text -> Text -> Ordering
-compareCostModelText (readParamName @a -> Just a) (readParamName -> Just b) = compare a b
-compareCostModelText a b = error $ "GeniusYield.Providers.Blockfrost.compareCostModelText: Couldn't parse cost model text, received: " <> show a <> " and " <> show b
--}

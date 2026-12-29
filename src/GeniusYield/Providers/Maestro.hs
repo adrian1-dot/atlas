@@ -31,7 +31,7 @@ module GeniusYield.Providers.Maestro (
 import Cardano.Api qualified as Api
 import Cardano.Api.Ledger qualified as Api.L
 import Cardano.Api.Ledger qualified as Ledger
-import Cardano.Ledger.Coin qualified as Ledger
+import Cardano.Ledger.BaseTypes qualified as Ledger (BoundedRational)
 import Cardano.Ledger.Conway.PParams (
   ConwayPParams (..),
   THKD (..),
@@ -40,13 +40,13 @@ import Cardano.Ledger.Plutus qualified as Ledger
 import Cardano.Slotting.Slot qualified as CSlot
 import Cardano.Slotting.Time qualified as CTime
 import Control.Concurrent (threadDelay)
-import Control.Exception (try)
+import Control.Exception (evaluate, try)
+import Control.DeepSeq (force)
 import Control.Monad ((<=<))
 import Data.Aeson qualified as Aeson
 import Data.Either.Combinators (maybeToRight)
 import Data.Int (Int64)
 import Data.Map.Strict qualified as M
-import Data.Maybe (fromJust)
 import Data.Sequence qualified as Seq
 import Data.Set qualified as Set
 import Data.Text qualified as Text
@@ -61,12 +61,17 @@ import Maestro.Types.V1 qualified as Maestro
 import Ouroboros.Consensus.HardFork.History qualified as Ouroboros
 import Ouroboros.Consensus.HardFork.History.EraParams (EraParams (eraGenesisWin))
 import PlutusTx.Builtins qualified as Plutus
-import Test.Cardano.Ledger.Core.Rational (unsafeBoundRational)
 import Web.HttpApiData qualified as Web
 
 -- | Convert our representation of Network ID to Maestro's.
 networkIdToMaestroEnv :: Text -> GYNetworkId -> IO (Maestro.MaestroEnv 'Maestro.V1)
-networkIdToMaestroEnv key nid = Maestro.mkMaestroEnv @'Maestro.V1 key (fromMaybe (error "Only preview, preprod and mainnet networks are supported by Maestro") $ M.lookup nid $ M.fromList [(GYMainnet, Maestro.Mainnet), (GYTestnetPreprod, Maestro.Preprod), (GYTestnetPreview, Maestro.Preview)]) Maestro.defaultBackoff
+networkIdToMaestroEnv key nid = do
+  network <- case nid of
+    GYMainnet -> pure Maestro.Mainnet
+    GYTestnetPreprod -> pure Maestro.Preprod
+    GYTestnetPreview -> pure Maestro.Preview
+    _ -> throwIO $ GYProviderUnsupportedOperation "Maestro" "networks other than mainnet, preprod and preview"
+  Maestro.mkMaestroEnv @'Maestro.V1 key network Maestro.defaultBackoff
 
 -- | Exceptions.
 data MaestroProviderException
@@ -257,7 +262,7 @@ utxoFromMaestroWithDatum u = do
     GYOutDatumNone -> pure (gyUtxo, Nothing)
     GYOutDatumInline d -> pure (gyUtxo, Just d)
     GYOutDatumHash _ ->
-      case Maestro.datumOptionBytes $ fromJust (Maestro.getDatum u) of
+      case Maestro.getDatum u >>= Maestro.datumOptionBytes of
         Nothing -> pure (gyUtxo, Nothing)
         Just db -> do
           d <- datumFromCBOR db
@@ -481,49 +486,40 @@ maestroQueryUtxo env =
 maestroProtocolParams :: Maestro.MaestroEnv 'Maestro.V1 -> IO ApiProtocolParameters
 maestroProtocolParams env = do
   Maestro.ProtocolParameters {..} <- handleMaestroError "ProtocolParams" <=< try $ Maestro.getTimestampedData <$> Maestro.getProtocolParameters env
-  pure $
+  evaluate . force $
     Ledger.PParams $
       ConwayPParams
-        { cppTxFeePerByte = THKD $ Api.L.CoinPerByte $ Ledger.compactCoinOrError $ Ledger.Coin $ toInteger protocolParametersMinFeeCoefficient
-        , cppTxFeeFixed = THKD $ Ledger.compactCoinOrError $ Ledger.Coin $ toInteger $ Maestro.asLovelaceLovelace $ Maestro.asAdaAda protocolParametersMinFeeConstant
+        { cppTxFeePerByte = THKD $ Api.L.CoinPerByte $ coin "cppTxFeePerByte" $ toInteger protocolParametersMinFeeCoefficient
+        , cppTxFeeFixed = THKD $ coin "cppTxFeeFixed" $ toInteger $ Maestro.asLovelaceLovelace $ Maestro.asAdaAda protocolParametersMinFeeConstant
         , cppMaxBBSize = THKD $ fromIntegral $ Maestro.asBytesBytes protocolParametersMaxBlockBodySize
         , cppMaxTxSize = THKD $ fromIntegral $ Maestro.asBytesBytes protocolParametersMaxTransactionSize
         , cppMaxBHSize = THKD $ fromIntegral $ Maestro.asBytesBytes protocolParametersMaxBlockHeaderSize
-        , cppKeyDeposit = THKD $ Ledger.compactCoinOrError $ Ledger.Coin $ toInteger $ Maestro.asLovelaceLovelace $ Maestro.asAdaAda protocolParametersStakeCredentialDeposit
-        , cppPoolDeposit = THKD $ Ledger.compactCoinOrError $ Ledger.Coin $ toInteger $ Maestro.asLovelaceLovelace $ Maestro.asAdaAda protocolParametersStakePoolDeposit
+        , cppKeyDeposit = THKD $ coin "cppKeyDeposit" $ toInteger $ Maestro.asLovelaceLovelace $ Maestro.asAdaAda protocolParametersStakeCredentialDeposit
+        , cppPoolDeposit = THKD $ coin "cppPoolDeposit" $ toInteger $ Maestro.asLovelaceLovelace $ Maestro.asAdaAda protocolParametersStakePoolDeposit
         , cppEMax =
             THKD $
               Ledger.EpochInterval . fromIntegral $
                 Maestro.unEpochNo protocolParametersStakePoolRetirementEpochBound
         , cppNOpt = THKD $ fromIntegral protocolParametersDesiredNumberOfStakePools
-        , cppA0 = THKD $ fromMaybe (error (errPath <> "Pool influence received from Maestro is out of bounds")) $ Ledger.boundRational $ Maestro.unMaestroRational protocolParametersStakePoolPledgeInfluence
-        , cppRho = THKD $ fromMaybe (error (errPath <> "Monetory expansion parameter received from Maestro is out of bounds")) $ Ledger.boundRational $ Maestro.unMaestroRational protocolParametersMonetaryExpansion
-        , cppTau = THKD $ fromMaybe (error (errPath <> "Treasury expansion parameter received from Maestro is out of bounds")) $ Ledger.boundRational $ Maestro.unMaestroRational protocolParametersTreasuryExpansion
+        , cppA0 = THKD $ rational "cppA0" $ Maestro.unMaestroRational protocolParametersStakePoolPledgeInfluence
+        , cppRho = THKD $ rational "cppRho" $ Maestro.unMaestroRational protocolParametersMonetaryExpansion
+        , cppTau = THKD $ rational "cppTau" $ Maestro.unMaestroRational protocolParametersTreasuryExpansion
         , cppProtocolVersion =
             Ledger.ProtVer
-              { Ledger.pvMajor = Ledger.mkVersion (Maestro.protocolVersionMajor protocolParametersVersion) & fromMaybe (error (errPath <> "Major version received from Maestro is out of bounds"))
+              { Ledger.pvMajor = version (Maestro.protocolVersionMajor protocolParametersVersion)
               , Ledger.pvMinor = fromIntegral $ Maestro.protocolVersionMinor protocolParametersVersion
               }
-        , cppMinPoolCost = THKD $ Ledger.compactCoinOrError $ Ledger.Coin $ toInteger $ Maestro.asLovelaceLovelace $ Maestro.asAdaAda protocolParametersMinStakePoolCost
-        , cppCoinsPerUTxOByte = THKD $ Api.L.CoinPerByte $ Ledger.compactCoinOrError $ Ledger.Coin $ toInteger protocolParametersMinUtxoDepositCoefficient
+        , cppMinPoolCost = THKD $ coin "cppMinPoolCost" $ toInteger $ Maestro.asLovelaceLovelace $ Maestro.asAdaAda protocolParametersMinStakePoolCost
+        , cppCoinsPerUTxOByte = THKD $ Api.L.CoinPerByte $ coin "cppCoinsPerUTxOByte" $ toInteger protocolParametersMinUtxoDepositCoefficient
         , cppCostModels =
             THKD $
               Ledger.mkCostModels $
                 M.fromList
-                  [
-                    ( Ledger.PlutusV1
-                    , either (error (errPath <> "Couldn't build PlutusV1 cost models")) id $ Ledger.mkCostModel Ledger.PlutusV1 $ coerce @_ @[Int64] (Maestro.costModelsPlutusV1 protocolParametersPlutusCostModels)
-                    )
-                  ,
-                    ( Ledger.PlutusV2
-                    , either (error (errPath <> "Couldn't build PlutusV2 cost models")) id $ Ledger.mkCostModel Ledger.PlutusV2 $ coerce @_ @[Int64] (Maestro.costModelsPlutusV2 protocolParametersPlutusCostModels)
-                    )
-                  ,
-                    ( Ledger.PlutusV3
-                    , either (error (errPath <> "Couldn't build PlutusV3 cost models")) id $ Ledger.mkCostModel Ledger.PlutusV3 $ coerce @_ @[Int64] (Maestro.costModelsPlutusV3 protocolParametersPlutusCostModels)
-                    )
+                  [ costModel Ledger.PlutusV1 $ coerce @_ @[Int64] (Maestro.costModelsPlutusV1 protocolParametersPlutusCostModels)
+                  , costModel Ledger.PlutusV2 $ coerce @_ @[Int64] (Maestro.costModelsPlutusV2 protocolParametersPlutusCostModels)
+                  , costModel Ledger.PlutusV3 $ coerce @_ @[Int64] (Maestro.costModelsPlutusV3 protocolParametersPlutusCostModels)
                   ]
-        , cppPrices = THKD $ Ledger.Prices {Ledger.prSteps = fromMaybe (error (errPath <> "Couldn't bound Maestro's cpu steps")) $ Ledger.boundRational $ Maestro.unMaestroRational $ Maestro.memoryCpuWithCpu protocolParametersScriptExecutionPrices, Ledger.prMem = fromMaybe (error (errPath <> "Couldn't bound Maestro's memory units")) $ Ledger.boundRational $ Maestro.unMaestroRational $ Maestro.memoryCpuWithMemory protocolParametersScriptExecutionPrices}
+        , cppPrices = THKD $ Ledger.Prices {Ledger.prSteps = rational "price of steps" $ Maestro.unMaestroRational $ Maestro.memoryCpuWithCpu protocolParametersScriptExecutionPrices, Ledger.prMem = rational "price of memory" $ Maestro.unMaestroRational $ Maestro.memoryCpuWithMemory protocolParametersScriptExecutionPrices}
         , cppMaxTxExUnits =
             THKD $
               Ledger.OrdExUnits $
@@ -548,36 +544,40 @@ maestroProtocolParams env = do
         , cppPoolVotingThresholds =
             THKD $
               Ledger.PoolVotingThresholds
-                { pvtPPSecurityGroup = unsafeBoundRational $ Maestro.unMaestroRational $ Maestro.ppUpdateStakePoolSecurity $ Maestro.stakePoolVotingThresholdsProtocolParametersUpdate protocolParametersStakePoolVotingThresholds
-                , pvtMotionNoConfidence = unsafeBoundRational $ Maestro.unMaestroRational $ Maestro.stakePoolVotingThresholdsNoConfidence protocolParametersStakePoolVotingThresholds
-                , pvtHardForkInitiation = unsafeBoundRational $ Maestro.unMaestroRational $ Maestro.stakePoolVotingThresholdsHardForkInitiation protocolParametersStakePoolVotingThresholds
-                , pvtCommitteeNormal = unsafeBoundRational $ Maestro.unMaestroRational $ Maestro.constitutionalCommitteeDefault $ Maestro.stakePoolVotingThresholdsConstitutionalCommittee protocolParametersStakePoolVotingThresholds
-                , pvtCommitteeNoConfidence = unsafeBoundRational $ Maestro.unMaestroRational $ Maestro.constitutionalCommitteeStateOfNoConfidence $ Maestro.stakePoolVotingThresholdsConstitutionalCommittee protocolParametersStakePoolVotingThresholds
+                { pvtPPSecurityGroup = rational "pvtPPSecurityGroup" $ Maestro.unMaestroRational $ Maestro.ppUpdateStakePoolSecurity $ Maestro.stakePoolVotingThresholdsProtocolParametersUpdate protocolParametersStakePoolVotingThresholds
+                , pvtMotionNoConfidence = rational "pvtMotionNoConfidence" $ Maestro.unMaestroRational $ Maestro.stakePoolVotingThresholdsNoConfidence protocolParametersStakePoolVotingThresholds
+                , pvtHardForkInitiation = rational "pvtHardForkInitiation" $ Maestro.unMaestroRational $ Maestro.stakePoolVotingThresholdsHardForkInitiation protocolParametersStakePoolVotingThresholds
+                , pvtCommitteeNormal = rational "pvtCommitteeNormal" $ Maestro.unMaestroRational $ Maestro.constitutionalCommitteeDefault $ Maestro.stakePoolVotingThresholdsConstitutionalCommittee protocolParametersStakePoolVotingThresholds
+                , pvtCommitteeNoConfidence = rational "pvtCommitteeNoConfidence" $ Maestro.unMaestroRational $ Maestro.constitutionalCommitteeStateOfNoConfidence $ Maestro.stakePoolVotingThresholdsConstitutionalCommittee protocolParametersStakePoolVotingThresholds
                 }
         , cppDRepVotingThresholds =
             THKD $
               Ledger.DRepVotingThresholds
-                { dvtUpdateToConstitution = unsafeBoundRational $ Maestro.unMaestroRational $ Maestro.drepVotingThresholdsConstitution protocolParametersDelegateRepresentativeVotingThresholds
-                , dvtTreasuryWithdrawal = unsafeBoundRational $ Maestro.unMaestroRational $ Maestro.drepVotingThresholdsTreasuryWithdrawals protocolParametersDelegateRepresentativeVotingThresholds
-                , dvtPPTechnicalGroup = unsafeBoundRational $ Maestro.unMaestroRational $ Maestro.ppUpdateDrepTechnical $ Maestro.drepVotingThresholdsProtocolParametersUpdate protocolParametersDelegateRepresentativeVotingThresholds
-                , dvtPPNetworkGroup = unsafeBoundRational $ Maestro.unMaestroRational $ Maestro.ppUpdateDrepNetwork $ Maestro.drepVotingThresholdsProtocolParametersUpdate protocolParametersDelegateRepresentativeVotingThresholds
-                , dvtPPGovGroup = unsafeBoundRational $ Maestro.unMaestroRational $ Maestro.ppUpdateDrepGovernance $ Maestro.drepVotingThresholdsProtocolParametersUpdate protocolParametersDelegateRepresentativeVotingThresholds
-                , dvtPPEconomicGroup = unsafeBoundRational $ Maestro.unMaestroRational $ Maestro.ppUpdateDrepEconomic $ Maestro.drepVotingThresholdsProtocolParametersUpdate protocolParametersDelegateRepresentativeVotingThresholds
-                , dvtMotionNoConfidence = unsafeBoundRational $ Maestro.unMaestroRational $ Maestro.drepVotingThresholdsNoConfidence protocolParametersDelegateRepresentativeVotingThresholds
-                , dvtHardForkInitiation = unsafeBoundRational $ Maestro.unMaestroRational $ Maestro.drepVotingThresholdsHardForkInitiation protocolParametersDelegateRepresentativeVotingThresholds
-                , dvtCommitteeNormal = unsafeBoundRational $ Maestro.unMaestroRational $ Maestro.constitutionalCommitteeDefault $ Maestro.drepVotingThresholdsConstitutionalCommittee protocolParametersDelegateRepresentativeVotingThresholds
-                , dvtCommitteeNoConfidence = unsafeBoundRational $ Maestro.unMaestroRational $ Maestro.constitutionalCommitteeStateOfNoConfidence $ Maestro.drepVotingThresholdsConstitutionalCommittee protocolParametersDelegateRepresentativeVotingThresholds
+                { dvtUpdateToConstitution = rational "dvtUpdateToConstitution" $ Maestro.unMaestroRational $ Maestro.drepVotingThresholdsConstitution protocolParametersDelegateRepresentativeVotingThresholds
+                , dvtTreasuryWithdrawal = rational "dvtTreasuryWithdrawal" $ Maestro.unMaestroRational $ Maestro.drepVotingThresholdsTreasuryWithdrawals protocolParametersDelegateRepresentativeVotingThresholds
+                , dvtPPTechnicalGroup = rational "dvtPPTechnicalGroup" $ Maestro.unMaestroRational $ Maestro.ppUpdateDrepTechnical $ Maestro.drepVotingThresholdsProtocolParametersUpdate protocolParametersDelegateRepresentativeVotingThresholds
+                , dvtPPNetworkGroup = rational "dvtPPNetworkGroup" $ Maestro.unMaestroRational $ Maestro.ppUpdateDrepNetwork $ Maestro.drepVotingThresholdsProtocolParametersUpdate protocolParametersDelegateRepresentativeVotingThresholds
+                , dvtPPGovGroup = rational "dvtPPGovGroup" $ Maestro.unMaestroRational $ Maestro.ppUpdateDrepGovernance $ Maestro.drepVotingThresholdsProtocolParametersUpdate protocolParametersDelegateRepresentativeVotingThresholds
+                , dvtPPEconomicGroup = rational "dvtPPEconomicGroup" $ Maestro.unMaestroRational $ Maestro.ppUpdateDrepEconomic $ Maestro.drepVotingThresholdsProtocolParametersUpdate protocolParametersDelegateRepresentativeVotingThresholds
+                , dvtMotionNoConfidence = rational "dvtMotionNoConfidence" $ Maestro.unMaestroRational $ Maestro.drepVotingThresholdsNoConfidence protocolParametersDelegateRepresentativeVotingThresholds
+                , dvtHardForkInitiation = rational "dvtHardForkInitiation" $ Maestro.unMaestroRational $ Maestro.drepVotingThresholdsHardForkInitiation protocolParametersDelegateRepresentativeVotingThresholds
+                , dvtCommitteeNormal = rational "dvtCommitteeNormal" $ Maestro.unMaestroRational $ Maestro.constitutionalCommitteeDefault $ Maestro.drepVotingThresholdsConstitutionalCommittee protocolParametersDelegateRepresentativeVotingThresholds
+                , dvtCommitteeNoConfidence = rational "dvtCommitteeNoConfidence" $ Maestro.unMaestroRational $ Maestro.constitutionalCommitteeStateOfNoConfidence $ Maestro.drepVotingThresholdsConstitutionalCommittee protocolParametersDelegateRepresentativeVotingThresholds
                 }
         , cppCommitteeMinSize = THKD $ fromIntegral protocolParametersConstitutionalCommitteeMinSize
         , cppCommitteeMaxTermLength = THKD (Ledger.EpochInterval $ fromIntegral protocolParametersConstitutionalCommitteeMaxTermLength)
         , cppGovActionLifetime = THKD (Ledger.EpochInterval $ fromIntegral protocolParametersGovernanceActionLifetime)
-        , cppGovActionDeposit = THKD $ Ledger.compactCoinOrError $ Ledger.Coin $ fromIntegral $ Maestro.asLovelaceLovelace $ Maestro.asAdaAda protocolParametersGovernanceActionDeposit
-        , cppDRepDeposit = THKD $ Ledger.compactCoinOrError $ Ledger.Coin $ fromIntegral $ Maestro.asLovelaceLovelace $ Maestro.asAdaAda protocolParametersDelegateRepresentativeDeposit
+        , cppGovActionDeposit = THKD $ coin "cppGovActionDeposit" $ fromIntegral $ Maestro.asLovelaceLovelace $ Maestro.asAdaAda protocolParametersGovernanceActionDeposit
+        , cppDRepDeposit = THKD $ coin "cppDRepDeposit" $ fromIntegral $ Maestro.asLovelaceLovelace $ Maestro.asAdaAda protocolParametersDelegateRepresentativeDeposit
         , cppDRepActivity = THKD (Ledger.EpochInterval $ fromIntegral protocolParametersDelegateRepresentativeMaxIdleTime)
-        , cppMinFeeRefScriptCostPerByte = THKD $ unsafeBoundRational $ Maestro.minFeeReferenceScriptsBase protocolParametersMinFeeReferenceScripts
+        , cppMinFeeRefScriptCostPerByte = THKD $ rational "cppMinFeeRefScriptCostPerByte" $ Maestro.minFeeReferenceScriptsBase protocolParametersMinFeeReferenceScripts
         }
  where
-  errPath = "GeniusYield.Providers.Maestro.maestroProtocolParams: "
+  rational :: Ledger.BoundedRational r => Text -> Rational -> r
+  rational = rationalFrom "Maestro"
+  coin = coinFrom "Maestro"
+  costModel = costModelFrom "Maestro"
+  version = versionFrom "Maestro"
 
 -- | Returns a set of all Stake Pool's '(Api.Hash Api.StakePoolKey)'.
 maestroStakePools :: Maestro.MaestroEnv 'Maestro.V1 -> IO (Set (Api.Hash Api.StakePoolKey))
@@ -607,6 +607,7 @@ maestroSystemStart env =
 maestroEraHistory :: Maestro.MaestroEnv 'Maestro.V1 -> IO Api.EraHistory
 maestroEraHistory env = do
   eraSumms <- handleMaestroError "EraHistory" =<< try (Maestro.getTimestampedData <$> Maestro.getEraHistory env)
+  mapM_ (evaluate . mkEra) eraSumms
   maybe (throwIO $ MspvIncorrectEraHistoryLength eraSumms) pure $ parseEraHist mkEra eraSumms
  where
   mkBound Maestro.EraBound {eraBoundEpoch, eraBoundSlot, eraBoundTime} =
@@ -620,10 +621,12 @@ maestroEraHistory env = do
     Ouroboros.EraParams
       { eraEpochSize = CSlot.EpochSize $ fromIntegral eraParametersEpochLength
       , eraSlotLength = CTime.mkSlotLength $ Maestro.epochSlotLengthMilliseconds eraParametersSlotLength / 1000
-      , eraSafeZone = Ouroboros.StandardSafeZone $ fromJust eraParametersSafeZone
-      , eraGenesisWin = fromIntegral $ fromJust eraParametersSafeZone -- TODO: Get it from provider? It is supposed to be 3k/f where k is security parameter (at present 2160) and f is active slot coefficient. Usually ledger set the safe zone size such that it guarantees at least k blocks...
+      , eraSafeZone = Ouroboros.StandardSafeZone safeZone
+      , eraGenesisWin = fromIntegral safeZone -- TODO: Get it from provider? It is supposed to be 3k/f where k is security parameter (at present 2160) and f is active slot coefficient. Usually ledger set the safe zone size such that it guarantees at least k blocks...
       , eraPerasRoundLength = Ouroboros.NoPerasEnabled
       }
+   where
+    safeZone = requiredFrom "Maestro" "safe zone of an era" eraParametersSafeZone
   mkEra Maestro.EraSummary {eraSummaryStart, eraSummaryEnd, eraSummaryParameters} =
     Ouroboros.EraSummary
       { eraStart = mkBound eraSummaryStart
@@ -679,16 +682,16 @@ maestroStakeAddressInfo env saddr = do
 -------------------------------------------------------------------------------
 
 maestroDRepState :: Maestro.MaestroEnv 'Maestro.V1 -> GYCredential 'GYKeyRoleDRep -> IO (Maybe GYDRepState)
-maestroDRepState _p _c = error "Maestro does not support fetching the DRep state"
+maestroDRepState _p _c = throwIO $ GYProviderUnsupportedOperation "Maestro" "fetching the DRep state"
 
 maestroDRepsState :: Maestro.MaestroEnv 'Maestro.V1 -> Set.Set (GYCredential 'GYKeyRoleDRep) -> IO (Map (GYCredential 'GYKeyRoleDRep) (Maybe GYDRepState))
-maestroDRepsState _p _cs = error "Maestro does not support fetching the DReps state"
+maestroDRepsState _p _cs = throwIO $ GYProviderUnsupportedOperation "Maestro" "fetching the DReps state"
 
 maestroConstitution :: Maestro.MaestroEnv 'Maestro.V1 -> IO GYConstitution
-maestroConstitution = error "Maestro does not support fetching the constitution"
+maestroConstitution _p = throwIO $ GYProviderUnsupportedOperation "Maestro" "fetching the constitution"
 
 maestroProposals :: Maestro.MaestroEnv 'Maestro.V1 -> Set GYGovActionId -> IO (Seq.Seq GYGovActionState)
-maestroProposals _p _actionIds = error "Maestro does not support fetching the proposals"
+maestroProposals _p _actionIds = throwIO $ GYProviderUnsupportedOperation "Maestro" "fetching the proposals"
 
 maestroMempoolTxs :: Maestro.MaestroEnv 'Maestro.V1 -> IO [GYTx]
-maestroMempoolTxs _p = error "Maestro does not support fetching the mempool transactions"
+maestroMempoolTxs _p = throwIO $ GYProviderUnsupportedOperation "Maestro" "fetching the mempool transactions"

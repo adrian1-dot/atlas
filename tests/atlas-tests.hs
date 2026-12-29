@@ -1,6 +1,7 @@
 module Main (main) where
 
 import Cardano.Api qualified as Api
+import Control.Monad (filterM)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as LBS
 import System.Directory (doesFileExist)
@@ -108,12 +109,13 @@ simpleScriptAPIv2 = validatorToApi giftValidatorV2
 -- utilities
 -------------------------------------------------------------------------------
 
--- | Configs for the live providers, or none unless all of them and the test wallet key are present.
+{- | Configs for the live providers, or none unless the test wallet key and the Maestro config are present. The config
+for a service with the Blockfrost API is optional.
+-}
 loadProviderConfigs :: IO [GYCoreConfig]
 loadProviderConfigs = do
-  let configFiles = ["maestro-config.json", "blockfrost-config.json"]
-  available <- and <$> traverse doesFileExist ("preprod-submit-test-wallet.skey" : configFiles)
-  if available then traverse coreConfigIO configFiles else pure []
+  available <- and <$> traverse doesFileExist ["preprod-submit-test-wallet.skey", "maestro-config.json"]
+  if available then traverse coreConfigIO =<< filterM doesFileExist ["maestro-config.json", "blockfrost-config.json"] else pure []
 
 {- | Useful when tests are run with @cabal run@ from the root of the project,
 not the package.

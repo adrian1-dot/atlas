@@ -1713,8 +1713,7 @@ utxoRpcQueryAddress provider conn address' assetClass = do
                 ( defMessage
                     & Cardano_Fields.exactAddress .~ convertAddressToBytes address'
             )
-            & Cardano_Fields.maybe'asset .~ Just
-                (convertAssetPattern assetClass')
+            & Cardano_Fields.maybe'asset .~ convertAssetPattern assetClass'
 
   utxoRpcSearchUtxos provider conn pattern'
 
@@ -1753,21 +1752,21 @@ utxoRpcQueryPaymentCredential provider conn credential assetClass = do
           Just assetClass' ->
             defMessage
               & Cardano_Fields.maybe'address .~ Just addressPattern
-              & Cardano_Fields.maybe'asset .~ Just
-                  (convertAssetPattern assetClass')
+              & Cardano_Fields.maybe'asset .~ convertAssetPattern assetClass'
 
   utxoRpcSearchUtxos provider conn pattern'
 
+-- | 'Nothing' for ada: every UTxO has some, so there is nothing to filter by.
 convertAssetPattern ::
   GYAssetClass ->
-  ProtoCardano.AssetPattern
+  Maybe ProtoCardano.AssetPattern
 convertAssetPattern assetClass =
   case assetClass of
     GYLovelace ->
-      error "UTxO-RPC: AssetPattern cannot represent lovelace"
+      Nothing
 
     GYToken policyId' tokenName ->
-      defMessage
+      Just $ defMessage
         & Cardano_Fields.policyId .~
             Api.serialiseToRawBytes
               (mintingPolicyIdToApi policyId')

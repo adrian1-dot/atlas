@@ -1,0 +1,1 @@
+{ "utxoRpcHost": "localhost", "utxoRpcPort": 50051, "utxoRpcUseTls": false }
