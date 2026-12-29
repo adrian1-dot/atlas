@@ -291,7 +291,16 @@ balanceTxStep
   cstrat =
     let adjustedOuts = map (adjustTxOut (minimumUTxO pp)) outs
         valueMint = maybe mempty fst mmint
-        needsCollateral = maybe False (any (isPlutusMint . fst) . snd) mmint || any (isScriptWitness . gyTxInWitness . gyTxInDet) ins || any (isCertScriptWitness . gyTxCertWitness') certs || any (isPlutusScriptWitness . gyTxWdrlWitness) wdrls || any (isPlutusScriptWitness . fst) (Map.elems vps) || any (isPlutusScriptWitness . snd) pps
+        mintedPolicies = Set.fromList [policyId | (GYToken policyId _, _) <- valueToList valueMint]
+        -- Amounts that cancel out leave nothing to mint, so their policy does not run.
+        isMinted = (`Set.member` mintedPolicies) . mintingPolicyIdFromWitness
+        needsCollateral allIns =
+          any (\(p, _) -> isPlutusMint p && isMinted p) (maybe [] snd mmint)
+            || any (isScriptWitness . gyTxInWitness . gyTxInDet) allIns
+            || any (isCertScriptWitness . gyTxCertWitness') certs
+            || any (isPlutusScriptWitness . gyTxWdrlWitness) wdrls
+            || any (isPlutusScriptWitness . fst) (Map.elems vps)
+            || any (isPlutusScriptWitness . snd) pps
         (stakeCredDeregsAmt :: Natural, stakeCredRegsAmt :: Natural) =
           foldl'
             ( \acc@(!accDeregsAmt, !accRegsAmt) (gyTxCertCertificate' -> cert) -> case cert of
@@ -329,8 +338,8 @@ balanceTxStep
            in wdrlsAda + stakeCredDeregsAmt + drepDeregsAmt
         -- Ada lost due to stake credential registration, etc.
         adaSink = stakeCredRegsAmt + drepRegsAmt + spRegsAmt + govActionsAmt + donation
-        collaterals
-          | needsCollateral = utxosFromUTxO collateral
+        collaterals allIns
+          | needsCollateral allIns = utxosFromUTxO collateral
           | otherwise = mempty
      in \extraLovelace -> runExceptT $ do
           for_ adjustedOuts $ \txOut ->
@@ -360,7 +369,9 @@ balanceTxStep
                 , inputMapper = gytxecUtxoInputMapper ec
                 }
               cstrat
-          pure (ins ++ addIns, collaterals, adjustedOuts ++ changeOuts)
+          -- The input mapper may turn selected inputs into script inputs, so collateral is decided on all of them.
+          let allIns = ins ++ addIns
+          pure (allIns, collaterals allIns, adjustedOuts ++ changeOuts)
    where
     isScriptWitness GYTxInWitnessKey = False
     isScriptWitness GYTxInWitnessScript {} = True
@@ -433,6 +444,7 @@ finalizeGYBalancedTx
             <> [apkh | (a, GYTxBuildWitnessKey) <- Data.Bifunctor.second fst <$> Map.toList vps, Just apkh <- [voterToPKH a]]
             <> [apkh | (a, GYTxBuildWitnessKey) <- pps, Just apkh <- [propProcToPKH a]]
             <> estimateKeyWitnessesFromInputs ins
+            <> map toPubKeyHash (Set.toList $ foldMap' getTotalKeysInSimpleScript simpleScripts)
             <> Set.toList signers
      where
       extractPaymentPkhFromAddress gyaddr =
@@ -455,15 +467,22 @@ finalizeGYBalancedTx
       estimateKeyWitnessesFromInputs txInDets =
         -- Count key witnesses.
         [apkh | txInDet@GYTxInDetailed {gyTxInDet = GYTxIn {gyTxInWitness = GYTxInWitnessKey}} <- txInDets, let gyaddr = gyTxInDetAddress txInDet, Just apkh <- [extractPaymentPkhFromAddress gyaddr]]
-          ++
-          -- Estimate key witnesses required by native scripts.
-          map toPubKeyHash (Set.toList $ foldl' estimateKeyWitnessesFromNativeScripts mempty txInDets)
-       where
-        estimateKeyWitnessesFromNativeScripts acc (gyTxInWitness . gyTxInDet -> GYTxInWitnessSimpleScript gyInSS) =
-          case gyInSS of
-            GYBuildSimpleScriptInlined s -> getTotalKeysInSimpleScript s <> acc
-            GYBuildSimpleScriptReference _ s -> getTotalKeysInSimpleScript s <> acc
-        estimateKeyWitnessesFromNativeScripts acc _ = acc
+
+      -- Simple scripts need the signatures of their keys, whatever they are used for.
+      simpleScripts =
+        map simpleScriptOf $
+          [s | GYTxInWitnessSimpleScript s <- map (gyTxInWitness . gyTxInDet) ins]
+            <> [s | (GYBuildSimpleScript s, _) <- maybe [] snd mmint]
+            <> [ s
+               | GYTxBuildWitnessSimpleScript s <-
+                  map gyTxWdrlWitness wdrls
+                    <> mapMaybe gyTxCertWitness' certs
+                    <> map fst (Map.elems vps)
+                    <> map snd pps
+               ]
+
+      simpleScriptOf (GYBuildSimpleScriptInlined s) = s
+      simpleScriptOf (GYBuildSimpleScriptReference _ s) = s
 
     inRefs :: Api.TxInsReference Api.BuildTx ApiEra
     inRefs = case inRefs' of

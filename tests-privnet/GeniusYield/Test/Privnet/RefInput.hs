@@ -20,7 +20,6 @@ import Test.Tasty (
   testGroup,
  )
 
-import Control.Monad.Except (tryError)
 import Data.FileEmbed
 import GeniusYield.HTTP.Errors
 import GeniusYield.Imports
@@ -51,14 +50,6 @@ refInputTests setup =
     ]
  where
   mkPrivnetTestFor_ = flip mkPrivnetTestFor setup
-
--- | Succeeds only if the action fails with an expected error.
-mustFailWith :: GYTxGameMonad m => (GYTxMonadException -> Bool) -> m a -> m ()
-mustFailWith isExpectedError act =
-  tryError act >>= \case
-    Left e | isExpectedError e -> gyLogInfo' "" . printf "Caught expected error %s" $ show e
-    Left e -> throwError e
-    Right _ -> throwAppError $ someBackendError "Expected the action to fail, but it succeeded"
 
 guessRefInputRun :: GYTxMonad m => GYTxOutRef -> GYTxOutRef -> Integer -> m ()
 guessRefInputRun refInputORef consumeRef guess = do

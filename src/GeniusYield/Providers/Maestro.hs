@@ -328,6 +328,7 @@ maestroUtxosAtAddresses env addrs = do
 
 -- | Query UTxOs present at multiple addresses with datums.
 maestroUtxosAtAddressesWithDatums :: Maestro.MaestroEnv 'Maestro.V1 -> [GYAddress] -> IO [(GYUTxO, Maybe GYDatum)]
+maestroUtxosAtAddressesWithDatums _ [] = pure []
 maestroUtxosAtAddressesWithDatums env addrs = do
   let addrsInText = map addressToText addrs
   -- Here one would not get `MaestroNotFound` error.
@@ -369,6 +370,7 @@ maestroUtxosAtPaymentCredentialWithDatums env paymentCredential mAssetClass = do
 
 -- | Query UTxOs present at multiple payment credentials.
 maestroUtxosAtPaymentCredentials :: Maestro.MaestroEnv 'Maestro.V1 -> [GYPaymentCredential] -> IO GYUTxOs
+maestroUtxosAtPaymentCredentials _ [] = pure mempty
 maestroUtxosAtPaymentCredentials env pcs = do
   let paymentCredentialsBech32 = map paymentCredentialToBech32 pcs
   -- Here one would not get `MaestroNotFound` error.
@@ -380,6 +382,7 @@ maestroUtxosAtPaymentCredentials env pcs = do
 
 -- | Query UTxOs present at multiple payment credentials with datums.
 maestroUtxosAtPaymentCredentialsWithDatums :: Maestro.MaestroEnv 'Maestro.V1 -> [GYPaymentCredential] -> IO [(GYUTxO, Maybe GYDatum)]
+maestroUtxosAtPaymentCredentialsWithDatums _ [] = pure []
 maestroUtxosAtPaymentCredentialsWithDatums env pcs = do
   let paymentCredentialsBech32 = map paymentCredentialToBech32 pcs
   -- Here one would not get `MaestroNotFound` error.

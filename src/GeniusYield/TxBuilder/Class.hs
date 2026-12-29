@@ -1165,15 +1165,16 @@ obtainTxBodyContentBuildTx' (txBodyToApi -> txBody@(CApi.ShelleyTxBody _sbe _ltx
     Ledger.ConwayPlutusPurpose Ledger.AsIx Ledger.ConwayEra ->
     CApi.ScriptDatum witRole ->
     m (CApi.BuildTxWith CApi.BuildTx (CApi.ScriptWitness witRole CApi.ConwayEra))
-  resolveScriptWitness refScripts sh purp dat = do
-    (red, exUnits) <- resolveRedeemer purp
+  resolveScriptWitness refScripts sh purp dat =
+    -- Simple scripts have no redeemer, so it is looked up for Plutus scripts only.
     case Map.lookup sh refScripts of
       Nothing ->
         case findScript sh of
           Nothing -> throwError $ GYObtainTxBodyContentException $ GYNoScriptForHash sh
           Just (Ledger.NativeScript ts) ->
             pure $ CApi.BuildTxWith $ CApi.SimpleScriptWitness CApi.SimpleScriptInConway $ CApi.SScript (CApi.fromAllegraTimelock ts)
-          Just (Ledger.PlutusScript ps) ->
+          Just (Ledger.PlutusScript ps) -> do
+            (red, exUnits) <- resolveRedeemer purp
             pure $
               CApi.BuildTxWith $
                 ( case ps of
@@ -1184,17 +1185,11 @@ obtainTxBodyContentBuildTx' (txBodyToApi -> txBody@(CApi.ShelleyTxBody _sbe _ltx
                   dat
                   red
                   exUnits
-      Just (ref, as) -> pure $
-        CApi.BuildTxWith $
-          case as of
-            GYPlutusScript ps ->
-              referenceScriptToApiPlutusScriptWitness
-                ref
-                ps
-                dat
-                red
-                exUnits
-            GYSimpleScript _ss -> CApi.SimpleScriptWitness CApi.SimpleScriptInConway $ CApi.SReferenceScript $ txOutRefToApi ref
+      Just (ref, GYPlutusScript ps) -> do
+        (red, exUnits) <- resolveRedeemer purp
+        pure $ CApi.BuildTxWith $ referenceScriptToApiPlutusScriptWitness ref ps dat red exUnits
+      Just (ref, GYSimpleScript _ss) ->
+        pure $ CApi.BuildTxWith $ CApi.SimpleScriptWitness CApi.SimpleScriptInConway $ CApi.SReferenceScript $ txOutRefToApi ref
 
   resolveKeyAndScriptWitness ::
     forall kr witRole.

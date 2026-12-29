@@ -33,7 +33,7 @@
 
 ### 3. Remove the hardcoded chain values (needs Dolos v2)
 - [ ] Era history: restore `utxoRpcEraHistory`, accept 7 or 8 eras, handle preview's zero-length eras
-- [ ] V3 cost model: compare Dolos v2's answer with the live chain on preprod and mainnet, then drop the copy
+- [ ] V3 cost model: compare Dolos v2's answer with the live chain on preprod and mainnet, then drop the copy. Until then the copy is used at protocol version 12 too: if the network updates the V3 cost model, it rejects every V3 script transaction we build from UTxO-RPC parameters
 
 ### 4. Plutus V4, output format selectable
 - [ ] Support the Dijkstra era next to Conway, with its new parameters and fee rules

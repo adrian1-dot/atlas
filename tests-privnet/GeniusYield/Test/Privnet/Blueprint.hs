@@ -8,12 +8,11 @@ module GeniusYield.Test.Privnet.Blueprint (
 ) where
 
 import Control.Monad (void)
-import Control.Monad.Except (handleError)
 import Data.ByteString (ByteString)
 import Data.ByteString.Base16 qualified as BS16
 import GeniusYield.Test.Privnet.Asserts (isTxBodyErrorAutoBalance)
 import GeniusYield.Test.Privnet.Setup
-import GeniusYield.Test.Utils (TestInfo (testWallets), Wallets (..))
+import GeniusYield.Test.Utils (TestInfo (testWallets), Wallets (..), mustFailWith)
 import GeniusYield.TxBuilder
 import GeniusYield.Types
 import PlutusTx.Builtins qualified as PlutusTx
@@ -37,8 +36,7 @@ blueprintTests setup =
           pure $ txOutRefFromTuple (tid, 0)
         let satRedeemer = redeemerFromPlutusData $ BPbaz_MyRedeemer0MyRedeemer 5 (g "aabbccddee")
             unsatRedeemer = redeemerFromPlutusData $ BPbaz_MyRedeemer0MyRedeemer 6 (g "aabbccddee")
-        handleError
-          (\e -> if isTxBodyErrorAutoBalance e then pure () else throwError e)
+        mustFailWith isTxBodyErrorAutoBalance
           $ asUser user
           $ do
             void $ buildTxBody $ mustHaveInput @'PlutusV3 $ GYTxIn oref (GYTxInWitnessScript (GYBuildPlutusScriptInlined val) (Just dat) unsatRedeemer)

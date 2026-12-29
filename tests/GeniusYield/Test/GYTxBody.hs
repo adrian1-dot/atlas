@@ -17,6 +17,7 @@ import Numeric.Natural (Natural)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (
   Assertion,
+  assertBool,
   assertFailure,
   testCase,
   (@?=),
@@ -25,10 +26,13 @@ import Test.Tasty.HUnit (
 import GeniusYield.TxBuilder.Common (maximumRequiredCollateralLovelace)
 import GeniusYield.Types.Address (
   GYAddress,
+  addressToPubKeyHash,
   unsafeAddressFromText,
  )
 import GeniusYield.Types.BuildScript
+import GeniusYield.Types.PaymentKeyHash (GYPaymentKeyHash)
 import GeniusYield.Types.PlutusVersion (PlutusVersion (PlutusV2))
+import GeniusYield.Types.PubKeyHash (AsPubKeyHash (fromPubKeyHash))
 import GeniusYield.Types.Redeemer (unitRedeemer)
 import GeniusYield.Types.Script
 import GeniusYield.Types.SlotConfig (
@@ -36,7 +40,8 @@ import GeniusYield.Types.SlotConfig (
   simpleSlotConfig,
  )
 import GeniusYield.Types.Tx (GYTxId, txFromCBOR, txToCBOR)
-import GeniusYield.Types.TxBody (getTxBody, unsignedTx)
+import GeniusYield.Types.TxBody (getTxBody, txBodyFee, unsignedTx)
+import GeniusYield.Types.TxIn (GYTxInWitness (GYTxInWitnessScript))
 import GeniusYield.Types.TxOut (
   GYTxOut,
   mkGYTxOutNoDatum,
@@ -70,8 +75,10 @@ import GeniusYield.Transaction (
  )
 import GeniusYield.Transaction.Common (
   GYBalancingError (..),
+  GYTxExtraConfiguration (..),
   adjustTxOut,
   minimumUTxO,
+  utxoToTxInDetailed,
  )
 import GeniusYield.Types.ProtocolParameters (ApiProtocolParameters)
 
@@ -189,7 +196,7 @@ balanceTxStepTests =
       Right (_, collaterals, _) <-
         balanceTxStep
           (mockBuildTxEnv @'PlutusV2 [valueFromLovelace 10_000_000])
-          (Just (valueSingleton (mockAsset "A") 100, [(GYBuildPlutusScript $ GYBuildPlutusScriptInlined alwaysSucceeds, unitRedeemer)]))
+          (Just (valueSingleton (GYToken (mintingPolicyId alwaysSucceeds) "A") 100, [(GYBuildPlutusScript $ GYBuildPlutusScriptInlined alwaysSucceeds, unitRedeemer)]))
           []
           []
           mempty
@@ -215,7 +222,69 @@ balanceTxStepTests =
           GYRandomImproveMultiAsset
           2_000_000
       collaterals @?= utxosFromList []
+  , testCase "No collateral needed when the amounts to mint cancel out" $ do
+      Right (_, collaterals, _) <-
+        balanceTxStep
+          (mockBuildTxEnv @'PlutusV2 [valueFromLovelace 10_000_000])
+          (Just (mempty, [(GYBuildPlutusScript $ GYBuildPlutusScriptInlined alwaysSucceeds, unitRedeemer)]))
+          []
+          []
+          mempty
+          mempty
+          0
+          []
+          []
+          GYRandomImproveMultiAsset
+          2_000_000
+      collaterals @?= utxosFromList []
+  , testCase "Collateral needed when coin selection adds a script input" $ do
+      let witness :: GYTxInWitness 'PlutusV2
+          witness = GYTxInWitnessScript (GYBuildPlutusScriptInlined alwaysSucceeds) Nothing unitRedeemer
+          scriptWallet = def {gytxecUtxoInputMapper = (`utxoToTxInDetailed` witness)}
+      Right (_, collaterals, _) <-
+        balanceTxStep
+          (mockBuildTxEnv @'PlutusV2 [valueFromLovelace 10_000_000]) {gyBTxEnvExtraConfiguration = scriptWallet}
+          Nothing
+          []
+          []
+          mempty
+          mempty
+          0
+          []
+          []
+          GYRandomImproveMultiAsset
+          2_000_000
+      collaterals @?= utxosFromList [collateralUtxo]
+  , testCase "Fee covers the signature for a simple minting script" $ do
+      let ownKey = fromPubKeyHash . fromJust $ addressToPubKeyHash mockChangeAddress
+          otherKey = fromPubKeyHash . fromJust $ addressToPubKeyHash mockOutAddress
+      ownKeyFee <- simpleMintFee ownKey
+      otherKeyFee <- simpleMintFee otherKey
+      -- The inputs need the signature of our own key anyway. Another key adds a signature of at least 100 bytes.
+      assertBool (show (ownKeyFee, otherKeyFee)) $ otherKeyFee - ownKeyFee >= 44 * 100
   ]
+ where
+  simpleMintFee :: GYPaymentKeyHash -> IO Integer
+  simpleMintFee key = do
+    let policy = RequireSignature key
+    res <-
+      buildUnsignedTxBody
+        (mockBuildTxEnv @'PlutusV2 [valueFromLovelace 100_000_000]) {gyBTxEnvProtocolParams = feeProtocolParams}
+        GYRandomImproveMultiAsset
+        []
+        []
+        mempty
+        (Just (valueSingleton (GYToken (simpleScriptToPolicyId policy) "A") 1, [(GYBuildSimpleScript $ GYBuildSimpleScriptInlined policy, unitRedeemer)]))
+        []
+        []
+        Nothing
+        Nothing
+        mempty
+        Nothing
+        mempty
+        []
+        0
+    either (assertFailure . show) (pure . txBodyFee) res
 
 {- | The Dijkstra hard fork (protocol version 12) still accepts transactions in the Conway format, and that is the
 format we build: an array of four elements, body, witnesses, validity flag and auxiliary data.

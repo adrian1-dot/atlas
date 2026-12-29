@@ -2,7 +2,6 @@ module GeniusYield.Test.Unified.BetRef.TakePot (
   takeBetPotTests,
 ) where
 
-import Control.Monad.Except (handleError)
 import Control.Monad.Extra (maybeM)
 import Data.Maybe (listToMaybe)
 import Test.Tasty (
@@ -34,12 +33,7 @@ takeBetPotTests setup =
  where
   mkPrivnetTestFor_ = flip mkPrivnetTestFor setup
   -- Must fail with script execution error (which is fired in the body error auto balance).
-  mustFailPrivnet =
-    handleError
-      ( \case
-          GYBuildTxException GYBuildTxBodyErrorAutoBalance {} -> pure ()
-          e -> throwError e
-      )
+  mustFailPrivnet = mustFailWith (\case GYBuildTxException GYBuildTxBodyErrorAutoBalance {} -> True; _ -> False)
 
 takeBetsTest :: GYTxGameMonad m => TestInfo -> m ()
 takeBetsTest TestInfo {..} =

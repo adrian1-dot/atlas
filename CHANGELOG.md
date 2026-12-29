@@ -8,12 +8,15 @@
 * `GYUtxoRpcRetryConfig` gained two optional fields, `urrcKeepAlivePingIntervalSec` and `urrcIdleTimeoutSec`, for HTTP/2 keep-alive pings (`utxoRpcKeepAlive` in `UtxoRpcConfig`). Both are rounded up to whole seconds. The first is how often to ping, the second how long a connection may stay silent, pings included, before it is closed. Without either, keep-alive is off.
 * Upgraded to the cardano-node 12 package set (`cardano-api` 12.0, `grapesy` 1.3), so protocol parameters with protocol version 12 are accepted. Transactions are still written in the Conway format.
 * `certificateToApi`, `certificateFromApiMaybe` and `GYInvalidCertificate` use `cardano-api`'s new `Certificate` type from `Cardano.Api.Experimental.Certificate`.
-* Collateral is no longer added to transactions that mint only with simple scripts: it was never needed, and `cardano-api` 12 rejects it.
+* Collateral is no longer added to transactions that mint only with simple scripts: it was never needed, and `cardano-api` 12 rejects it. The same goes for Plutus policies whose amounts cancel out.
+* Collateral is added when coin selection picks inputs that `gytxecUtxoInputMapper` turns into Plutus script inputs. Before, the network rejected such transactions.
+* Fees cover the signatures for simple scripts that are used to mint, withdraw, vote, propose or in certificates. Before, only those for inputs were counted, and the network could reject the transaction.
+* `obtainTxBodyContentBuildTx` works for transactions with simple scripts.
 * The private testnet runs on `cardano-testnet` 12. `withPrivnet` takes a single `TestnetCreationOptions`, and it stops the nodes before it returns.
 * `GeniusYield.Providers.LiteChainIndex`, `GeniusYield.Providers.Node.AwaitTx` and `GeniusYield.Providers.Node.Query` are exposed, because the private-testnet helpers use them.
 * Private-testnet helpers moved to the public sub-library `atlas-cardano:privnet`, so the main library no longer depends on `cardano-testnet`.
 * Test helpers (`GeniusYield.Test.Utils`, `GeniusYield.Test.FakeCoin`, `GeniusYield.Test.FeeTracker`) moved to the public sub-library `atlas-cardano:testlib`, so the main library no longer depends on `tasty` or the ledger's test packages. `signingKeyToLedgerKeyPair` and `signingKeyFromLedgerKeyPair` are now in its `GeniusYield.Test.KeyPair`; their payment and stake variants are gone, because these work for every kind of key.
-* Removed the `clb` emulator and `GeniusYield.Test.Clb`.
+* Removed the `clb` emulator and `GeniusYield.Test.Clb`. `mustFailWith` in `GeniusYield.Test.Utils` replaces its `mustFail`.
 * A transaction output reference with an index above 65535 is now rejected when it is parsed, and `txOutRefFromTuple` throws for one. The ledger does not allow such an index.
 * Added `simpleScriptFromApiMaybe`, which returns `Nothing` for a simple script with a guard (Dijkstra era, not supported yet).
 * Removed the provider for the hosted Blockfrost service, which is shutting down: `GYBlockfrost`, its `{ blockfrostKey }` config and `networkIdToProject`. Such a config is now rejected with a message that says what to use instead. `GYBlockfrostCustom` still works with any other service that has the Blockfrost API.
@@ -24,7 +27,7 @@
     * `scriptHashFromPlutus`, `txOutRefToPlutusV3`, `voteToPlutus`, `voteFromPlutus`, `govActionIdToPlutus` and `govActionIdFromPlutus`, and JSON instances for `GYVote` and `GYGovActionId`.
     * Support for the stake address information of Ogmios 6.14. Older versions of Ogmios no longer work for this query.
     * `BlockfrostProviderException`, `KupoProviderException` and `MaestroProviderException` are exported.
-    * Maestro: looking up the UTxOs of an empty list of addresses returns none, instead of failing.
+    * Maestro: looking up the UTxOs of an empty list of addresses or payment credentials returns none, instead of failing.
 * The era histories we parse may have eight eras, including Dijkstra.
 
 ## 0.14.1

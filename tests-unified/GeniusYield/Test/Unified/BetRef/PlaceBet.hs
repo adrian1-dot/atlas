@@ -7,7 +7,6 @@ module GeniusYield.Test.Unified.BetRef.PlaceBet (
   betRevealDelta,
 ) where
 
-import Control.Monad.Except (handleError)
 import Control.Monad.Extra (maybeM)
 import Data.Maybe (listToMaybe)
 import Data.Set qualified as Set
@@ -48,11 +47,7 @@ placeBetTests setup =
     , mkPrivnetTestFor_ "Placing first bet" firstBetTest'
     , mkPrivnetTestFor_ "Multiple bets" multipleBetsTest
     , mkPrivnetTestFor' "Multiple bets - too small step" GYDebug setup $
-        handleError
-          ( \case
-              GYBuildTxException GYBuildTxBodyErrorAutoBalance {} -> pure ()
-              e -> throwError e
-          )
+        mustFailWith (\case GYBuildTxException GYBuildTxBodyErrorAutoBalance {} -> True; _ -> False)
           . failingMultipleBetsTest
     ]
  where
