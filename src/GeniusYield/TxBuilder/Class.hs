@@ -1069,7 +1069,7 @@ obtainTxBodyContentBuildTx txBody = fst <$> obtainTxBodyContentBuildTx' txBody
 
 {- | Obtain the content that builds the given 'GYTxBody'. Also returns the set of UTxOs used as input in this transaction (reference and spending inputs).
 
-__CAUTION__: This does not account for voting procedures and proposal procedures present inside the original transaction.
+__CAUTION__: This does not account for voting procedures and proposal procedures present inside the original transaction, nor for its network id.
 
 Throws 'GYUnsupportedTxBodyContent' if the transaction has Plutus scripts in its auxiliary data, or something from the Dijkstra era that is not supported yet: script guards, required top-level guards, direct deposits, conditions on account balances, or sub-transactions.
 A transaction that runs a script which only its own outputs carry throws 'GYNoScriptForHash'.

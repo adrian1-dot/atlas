@@ -7,6 +7,7 @@ import Cardano.Api qualified as Api
 import Cardano.Api.Experimental qualified as Exp
 import Cardano.Api.Experimental.Tx qualified as Exp
 import Cardano.Slotting.Time (SystemStart (..))
+import Control.Concurrent (threadDelay)
 import Control.Exception (try)
 import Data.Bifunctor (first)
 import Data.Default (def)
@@ -75,11 +76,13 @@ txBuilderTests =
         getParameters <- makeGetParameters (readIORef source) (pure $ SystemStart start) (pure eraHist) (readIORef tip)
         gyGetProtocolParameters' getParameters >>= (@?= feeProtocolParams)
         writeIORef source dijkstraParams
+        writeIORef tip startOfEpoch
+        -- They are kept for a second, and the cache looks at the clock once a second.
+        threadDelay 2_500_000
         gyGetProtocolParameters' getParameters >>= (@?= dijkstraParams)
         -- From the first block on, the answer is kept.
-        writeIORef tip startOfEpoch
-        gyGetProtocolParameters' getParameters >>= (@?= dijkstraParams)
         writeIORef source feeProtocolParams
+        threadDelay 2_500_000
         gyGetProtocolParameters' getParameters >>= (@?= dijkstraParams)
     , testCase "A transaction with a sub-transaction is not rebuilt" $ do
         let providers = withParams (DijkstraProtocolParameters feeDijkstraParams) $ mockProviders id $ utxosFromList wallet

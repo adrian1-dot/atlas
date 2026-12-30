@@ -46,7 +46,7 @@
     * `GYTx` and `GYTxBody` have the format of either era, which `txEra` and `txBodyEra` return. `txFromCBOR` and `txBodyFromCBOR` read both. `txToApi`, `txBodyToApi` and `txBodyToApiTxBodyContent` return an `InAnyShelleyBasedEra`, and `txFromApi`, `txBodyFromApi`, `makeSignedTransaction'` and `txWitToKeyWitnessApi` work for both eras.
     * `ApiProtocolParameters` is either `ConwayProtocolParameters` or `DijkstraProtocolParameters`. `conwayProtocolParameters` returns those that both eras have.
     * `obtainTxBodyContentBuildTx` returns a `GYTxBodyContent`, which carries its era.
-    * The Dijkstra ledger rejects a script that is in the witnesses and also in an output of the transaction. So with its parameters, such a script is left out of the witnesses, in both formats.
+    * The Dijkstra ledger rejects a script that is in the witnesses and also in an output of the transaction. So with its parameters, such a script is left out of the witnesses, in both formats. The fee still counts it.
     * With the parameters of a Dijkstra ledger, a transaction in the Conway format pays that ledger's price for reference scripts.
     * `txWitFromHexBS` reads witness sets with content that only the Dijkstra era knows, and keeps their signatures.
     * The constructors of `GYTx` and `GYTxBody` are exported. New: the module `GeniusYield.Transaction.BodyContent`, `protocolParametersInEra`, `eraFromExp`, `minimumGYUTxO`, `refScriptFee`, `propProcToDijkstraLedger`, `govActionStateFromDijkstraLedger` and `govStateFromDijkstraLedger`.

@@ -526,11 +526,15 @@ finalizeInEra
 
     -- The Dijkstra ledger takes scripts from the outputs of the transaction too, and rejects a second copy in the witnesses.
     withoutCreatedScripts :: Ledger.Tx Ledger.TopTx (LedgerEra era) -> Ledger.Tx Ledger.TopTx (LedgerEra era)
-    withoutCreatedScripts ltx = Exp.obtainCommonConstraints era $ case envParams of
-      ConwayProtocolParameters _ -> ltx
-      DijkstraProtocolParameters _ ->
-        let created = Set.fromList [Ledger.hashScript s | out <- toList $ ltx ^. Ledger.bodyTxL . Ledger.outputsTxBodyL, Ledger.SJust s <- [out ^. Ledger.referenceScriptTxOutL]]
-         in ltx & Ledger.witsTxL . Ledger.scriptTxWitsL %~ (`Map.withoutKeys` created)
+    withoutCreatedScripts ltx
+      | ledgerIsInDijkstra =
+          Exp.obtainCommonConstraints era $
+            let created = Set.fromList [Ledger.hashScript s | out <- toList $ ltx ^. Ledger.bodyTxL . Ledger.outputsTxBodyL, Ledger.SJust s <- [out ^. Ledger.referenceScriptTxOutL]]
+             in ltx & Ledger.witsTxL . Ledger.scriptTxWitsL %~ (`Map.withoutKeys` created)
+      | otherwise = ltx
+
+    -- Most providers only return the parameters that the Conway era has, so the constructor does not tell.
+    ledgerIsInDijkstra = Ledger.pvMajor (conwayProtocolParameters envParams ^. Ledger.ppProtocolVersionL) >= eraProtVerLow @(LedgerEra Exp.DijkstraEra)
 
     ins = insBeforeAddingFeeUtxo <> (case gytxecFeeUtxo ec of Nothing -> mempty; Just feeUtxo -> [utxoToTxInDetailed feeUtxo GYTxInWitnessKey])
 

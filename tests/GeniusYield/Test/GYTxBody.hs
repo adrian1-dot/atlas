@@ -385,7 +385,11 @@ dijkstraLedgerTests =
           witnessScripts body @?= 0
        | era <- [GYConway, GYDijkstra]
        ]
-    <> [ testCase "A Conway ledger needs that script in the witnesses" $ do
+    <> [ testCase "A script that an output carries is not in the witnesses: provider without Dijkstra parameters" $ do
+          let params = ConwayProtocolParameters $ feeConwayParams & Ledger.ppProtocolVersionL .~ Ledger.ProtVer (natVersion @12) 0
+          body <- either (assertFailure . show) pure =<< buildPartsWith params mintAndCreate
+          witnessScripts body @?= 0
+       , testCase "A Conway ledger needs that script in the witnesses" $ do
           body <- either (assertFailure . show) pure =<< buildParts mintAndCreate
           witnessScripts body @?= 1
        , testCase "The bytes of a sub-transaction stay the same" $ do

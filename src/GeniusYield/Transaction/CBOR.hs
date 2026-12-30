@@ -48,8 +48,9 @@ We as of now, only modify @transaction_body@ (terms are as defined in [CDDL](htt
 The modifications done is as follows:-
 
 * All indefinite-length items are made definite.
-* Sub-transactions (Dijkstra era) are left as they are, because they carry their own signatures.
 * Wherever map occurs, it's keys are sorted as required by [CIP 21](https://cips.cardano.org/cips/cip21/).
+
+A transaction with sub-transactions (Dijkstra era) is returned as it is, because they carry their own signatures.
 -}
 simplifyTxCbor :: GYTx -> Either CborSimplificationError GYTx
 simplifyTxCbor tx@(GYTx era _) = do
@@ -57,10 +58,17 @@ simplifyTxCbor tx@(GYTx era _) = do
   (leftOver, term) <- first TransactionDeserialisationError $ deserialiseFromBytes decodeTerm $ LBS.fromStrict txCBOR
   when (leftOver /= mempty) $ Left $ TransactionHasLeftOver $ TE.decodeUtf8 $ BS16.encode $ LBS.toStrict leftOver
   case term of
+    TList (txBody : _)
+      | hasSubTransactions txBody -> Right tx
     TList (txBody : otherFields) -> do
       let txBody' = simplifyTxBodyCbor txBody
       first (ModifiedTransactionDoesntDeserialise . T.pack) $ txFromCBORInEra era $ toStrictByteString $ encodeTerm $ TList (txBody' : otherFields)
     _other -> Left $ TransactionIsAbsurd "Transaction is defined as list but received otherwise"
+ where
+  hasSubTransactions = \case
+    TMap fields -> any ((== TInt 23) . fst) fields
+    TMapI fields -> any ((== TInt 23) . fst) fields
+    _otherwise -> False
 
 {- | Function to modify our CBOR tree according to the given function. If the given function returns `Nothing` it means, it is not applicable to the given `term` and thus we recurse down. Note that the given function (say @f@) must satisfy the following property:-
 
@@ -89,15 +97,8 @@ simplifyTxBodyCbor txBody =
   let txBodyDefinite = recursiveTermModification makeTermsDefinite txBody
       -- Second, we'll sort keys in any map.
       txBodySortedKeys = recursiveTermModification sortMapKeys txBodyDefinite
-   in keepingSubTransactions txBodySortedKeys
+   in txBodySortedKeys
  where
-  -- Sub-transactions are signed on their own, so their bytes have to stay as they are.
-  keepingSubTransactions simplified = case (txBody, simplified) of
-    (TMap original, TMap fields) -> TMap $ restore original <$> fields
-    (TMapI original, TMap fields) -> TMap $ restore original <$> fields
-    _otherwise -> simplified
-  restore original (key, value) = (key, if key == TInt 23 then fromMaybe value (lookup key original) else value)
-
   sortMapKeys :: Term -> Maybe Term
   sortMapKeys (TMap keyValsToSort) =
     if allSameType

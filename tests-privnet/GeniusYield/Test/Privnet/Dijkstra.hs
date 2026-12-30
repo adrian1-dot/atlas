@@ -3,7 +3,7 @@ module GeniusYield.Test.Privnet.Dijkstra (
   dijkstraTests,
 ) where
 
-import Control.Monad (forM_)
+import Control.Monad (forM_, unless)
 import Data.Default (def)
 import Data.List (nub)
 import Data.Maybe (fromJust)
@@ -38,15 +38,21 @@ dijkstraTests networkEra setup =
           ctxRun ctx user $ signAndSubmitConfirmed_ body
     , testCaseSteps "the mempool is listed once" $ \info -> withSetup info setup $ \ctx -> do
         let user = ctxUserF ctx
-        body <- ctxRunBuilder ctx user $ buildTxBody @'PlutusV2 $ mustHaveOutput $ mkGYTxOutNoDatum (userAddr $ ctxUser2 ctx) (valueFromLovelace 5_000_000)
-        txId <- ctxRun ctx user $ signTxBody body >>= submitTx
-        listed <- timeout 20_000_000 $ map (txBodyTxId . getTxBody) <$> gyGetMempoolTxs (ctxProviders ctx)
-        ctxRun ctx user $ awaitTxConfirmed txId
-        case listed of
-          Nothing -> assertFailure "The mempool is still being listed after 20 seconds"
-          Just txIds -> do
-            info $ "In the mempool: " <> show txIds
-            txIds @?= nub txIds
+            -- The transaction can get into a block before we look.
+            attempt :: Int -> IO ()
+            attempt 0 = assertFailure "The transaction was never in the mempool"
+            attempt n = do
+              body <- ctxRunBuilder ctx user $ buildTxBody @'PlutusV2 $ mustHaveOutput $ mkGYTxOutNoDatum (userAddr $ ctxUser2 ctx) (valueFromLovelace 5_000_000)
+              txId <- ctxRun ctx user $ signTxBody body >>= submitTx
+              listed <- timeout 20_000_000 $ map (txBodyTxId . getTxBody) <$> gyGetMempoolTxs (ctxProviders ctx)
+              ctxRun ctx user $ awaitTxConfirmed txId
+              case listed of
+                Nothing -> assertFailure "The mempool is still being listed after 20 seconds"
+                Just txIds -> do
+                  info $ "In the mempool: " <> show txIds
+                  txIds @?= nub txIds
+                  unless (txId `elem` txIds) $ attempt $ n - 1
+        attempt 5
     , onDijkstra "payment" $ \info ctx -> do
         let user = ctxUserF ctx
         (txId, body) <- submit ctx user $ mustHaveOutput $ mkGYTxOutNoDatum (userAddr $ ctxUser2 ctx) (valueFromLovelace 5_000_000)
