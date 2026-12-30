@@ -33,8 +33,10 @@ admin = w1 -- Runs some administrative action, e.g. deplys the script
 oracle = w8 -- A user that is going to reveal the answer
 holder = w9 -- A user to store the reference script
 
+-- | In slots of 0.1 seconds. Several bets have to be confirmed one after the other in this time, on slow machines too.
 betUntilDelta :: Integer
-betUntilDelta = 300
+betUntilDelta = 600
+
 betRevealDelta :: Integer
 betRevealDelta = 300
 

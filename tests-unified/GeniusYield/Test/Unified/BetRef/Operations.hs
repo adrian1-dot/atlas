@@ -97,6 +97,10 @@ placeBet refScript brp guess bet ownAddr mPreviousBetsUtxoRef = do
       gyLogDebug' "" $ printf "2. previous guesses %s" (show previousGuesses)
       betUntilSlot <- enclosingSlotFromTime' (timeFromPlutus $ brpBetUntil brp)
       gyLogDebug' "" $ printf "3. bet until slot %s" (show betUntilSlot)
+      -- The network can only convert slots to times for a while ahead, 300 slots in the private network. So the
+      -- transaction ends sooner than the betting, if that is further away.
+      currSlot <- slotOfCurrentBlock
+      let invalidAfter = min betUntilSlot $ unsafeAdvanceSlot currSlot 200
       return $
         input brp refScript previousBetsUtxoRef dat (Bet guess)
           <> mustHaveOutput
@@ -110,7 +114,7 @@ placeBet refScript brp guess bet ownAddr mPreviousBetsUtxoRef = do
                     )
               , gyTxOutRefS = Nothing
               }
-          <> isInvalidAfter betUntilSlot
+          <> isInvalidAfter invalidAfter
           <> mustBeSignedBy pkh
 
 -- | Operation to take UTxO corresponding to previous bets.
