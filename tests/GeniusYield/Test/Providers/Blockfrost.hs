@@ -3,7 +3,7 @@ module GeniusYield.Test.Providers.Blockfrost (
 ) where
 
 import Blockfrost.Client qualified as Blockfrost
-import Cardano.Ledger.Api qualified as Api (ppCostModelsL)
+import Cardano.Ledger.Api qualified as Api (ppCostModelsL, ppMaxBlockExUnitsL, ppMaxTxExUnitsL)
 import Cardano.Ledger.BaseTypes qualified as Ledger
 import Cardano.Ledger.Coin qualified as Ledger
 import Cardano.Ledger.Core qualified as Ledger
@@ -15,7 +15,7 @@ import Data.Aeson (eitherDecodeFileStrict)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromJust)
 import Test.Tasty (TestTree, testGroup)
-import Test.Tasty.HUnit (assertBool, assertFailure, testCase, (@?=))
+import Test.Tasty.HUnit (assertFailure, testCase, (@?=))
 
 import GeniusYield.Providers.Blockfrost (protocolParamsFromBlockfrost)
 import GeniusYield.Types.ProtocolParameters
@@ -52,7 +52,11 @@ blockfrostProviderTests =
             pp ^. ppPerasQuorumThresholdSafetyMarginL @?= rational 0.05
             pp ^. ppRefInputsCostPerMultiAssetByteL @?= Ledger.CoinPerByte (Ledger.CompactCoin 0)
             pp ^. ppRefInputsCostPerDatumByteL @?= Ledger.CoinPerByte (Ledger.CompactCoin 0)
-            assertBool "There is no cost model for Plutus V4" $ Map.member Ledger.PlutusV4 $ Ledger.costModelsValid $ pp ^. Api.ppCostModelsL
+            pp ^. Ledger.ppTxFeePerByteL @?= Ledger.CoinPerByte (Ledger.CompactCoin 44)
+            pp ^. Ledger.ppTxFeeFixedL @?= Ledger.Coin 155_381
+            pp ^. Api.ppMaxTxExUnitsL @?= Ledger.ExUnits {Ledger.exUnitsMem = 16_500_000, Ledger.exUnitsSteps = 10_000_000_000}
+            pp ^. Api.ppMaxBlockExUnitsL @?= Ledger.ExUnits {Ledger.exUnitsMem = 72_000_000, Ledger.exUnitsSteps = 20_000_000_000}
+            costModels pp @?= costModelsOf [minBound .. maxBound] params
     , testCase "Those that are null or equal on Preview" $ do
         params <- fromService
         let changed =
@@ -71,6 +75,10 @@ blockfrostProviderTests =
             pp ^. ppRefInputsCostPerDatumByteL @?= Ledger.CoinPerByte (Ledger.CompactCoin 2)
     , testCase "Of a service that does not have the new ones" $
         fromService >>= isConway . \params -> params {Blockfrost._protocolParamsRefScriptCostStride = Nothing}
+    , testCase "Of a service that does not have the cost model for Plutus V4" $
+        fromService
+          >>= isConway . \params ->
+            params {Blockfrost._protocolParamsCostModelsRaw = Blockfrost.CostModelsRaw $ Map.delete Blockfrost.PlutusV4 $ Blockfrost.unCostModelsRaw $ Blockfrost._protocolParamsCostModelsRaw params}
     , testCase "Before the hard fork" $
         fromService >>= isConway . \params -> params {Blockfrost._protocolParamsProtocolMajorVer = 11}
     ]
@@ -82,6 +90,19 @@ blockfrostProviderTests =
   rational :: Ledger.BoundedRational r => Rational -> r
   rational = fromJust . Ledger.boundRational
 
+  costModels pp = Ledger.getCostModelParams <$> Ledger.costModelsValid (pp ^. Api.ppCostModelsL)
+
+  costModelsOf languages params =
+    Map.fromList
+      [ (language, fromInteger <$> model)
+      | language <- languages
+      , (name, model) <- Map.toList $ Blockfrost.unCostModelsRaw $ Blockfrost._protocolParamsCostModelsRaw params
+      , show name == show language
+      ]
+
   isConway params = case protocolParamsFromBlockfrost params of
-    ConwayProtocolParameters _ -> pure ()
+    ConwayProtocolParameters pp -> do
+      pp ^. Ledger.ppProtocolVersionL @?= Ledger.ProtVer (fromJust $ Ledger.mkVersion $ Blockfrost._protocolParamsProtocolMajorVer params) 0
+      pp ^. Api.ppMaxTxExUnitsL @?= Ledger.ExUnits {Ledger.exUnitsMem = 16_500_000, Ledger.exUnitsSteps = 10_000_000_000}
+      costModels pp @?= costModelsOf [Ledger.PlutusV1, Ledger.PlutusV2, Ledger.PlutusV3] params
     DijkstraProtocolParameters _ -> assertFailure "These are Dijkstra parameters"

@@ -32,7 +32,8 @@ import Cardano.Ledger.Conway.PParams (
   ConwayPParams (..),
   THKD (..),
  )
-import Cardano.Ledger.Core qualified as Ledger (upgradePParams)
+import Cardano.Ledger.Core qualified as Ledger (eraProtVerLow, upgradePParams)
+import Cardano.Ledger.Dijkstra (DijkstraEra)
 import Cardano.Ledger.Dijkstra.PParams (UpgradeDijkstraPParams (..))
 import Cardano.Ledger.Plutus qualified as Ledger
 import Cardano.Slotting.Slot qualified as CSlot
@@ -425,35 +426,37 @@ blockfrostProtocolParams proj =
         ConwayProtocolParameters pp' -> ConwayProtocolParameters $ force pp'
         DijkstraProtocolParameters pp' -> DijkstraProtocolParameters $ force pp'
 
-{- | The parameters of the era that the network is in. Not every service has the parameters that are new in the Dijkstra era. Without them,
-these are the Conway parameters, which are enough for a transaction in the Conway format.
+{- | The Dijkstra parameters if the network is in that era and the service has all the parameters that are new in it. If one is missing,
+these are the Conway parameters. They are enough for a transaction in the Conway format, as long as the network has not changed the price
+steps for reference scripts: Conway parameters have fixed ones. A missing @max_pledge_leverage@ or @peras_bootstrap_round@ does not count,
+because the service returns null for them if the network has none.
 -}
 protocolParamsFromBlockfrost :: Blockfrost.ProtocolParams -> ApiProtocolParameters
 protocolParamsFromBlockfrost Blockfrost.ProtocolParams {..} =
   case newInDijkstra of
-    Just new | _protocolParamsProtocolMajorVer >= 12 -> DijkstraProtocolParameters $ Ledger.upgradePParams new conway
+    Just new | version _protocolParamsProtocolMajorVer >= Ledger.eraProtVerLow @DijkstraEra -> DijkstraProtocolParameters $ Ledger.upgradePParams new conway
     _noDijkstra -> ConwayProtocolParameters conway
  where
   newInDijkstra = do
-    udppMaxRefScriptSizePerBlock <- fromInteger . unQuantity <$> _protocolParamsMaxRefScriptSizePerBlock
-    udppMaxRefScriptSizePerTx <- fromInteger . unQuantity <$> _protocolParamsMaxRefScriptSizePerTx
-    udppRefScriptCostStride <- required "refScriptCostStride above 0" . Ledger.nonZero . fromInteger . unQuantity <$> _protocolParamsRefScriptCostStride
+    udppMaxRefScriptSizePerBlock <- int <$> _protocolParamsMaxRefScriptSizePerBlock
+    udppMaxRefScriptSizePerTx <- int <$> _protocolParamsMaxRefScriptSizePerTx
+    udppRefScriptCostStride <- fromMaybe (invalidResponse "Blockfrost" "refScriptCostStride is 0") . Ledger.nonZero . int <$> _protocolParamsRefScriptCostStride
     udppRefScriptCostMultiplier <- rational "refScriptCostMultiplier" <$> _protocolParamsRefScriptCostMultiplier
     udppMinPoolMargin <- rational "minPoolMargin" <$> _protocolParamsMinPoolMargin
     udppPlutusV4CostModel <- snd . costModel Ledger.PlutusV4 . map fromInteger <$> Map.lookup Blockfrost.PlutusV4 costModels
-    udppLeiosAnnouncementPeriodLength <- Ledger.Milliseconds32 . fromInteger . unQuantity <$> _protocolParamsLeiosAnnouncementPeriodLength
-    udppLeiosVotePeriodLength <- Ledger.Milliseconds32 . fromInteger . unQuantity <$> _protocolParamsLeiosVotePeriodLength
-    udppLeiosDiffusionPeriodLength <- Ledger.Milliseconds32 . fromInteger . unQuantity <$> _protocolParamsLeiosDiffusionPeriodLength
-    udppLeiosCommitteeSize <- fromInteger . unQuantity <$> _protocolParamsLeiosCommitteeSize
+    udppLeiosAnnouncementPeriodLength <- Ledger.Milliseconds32 . int <$> _protocolParamsLeiosAnnouncementPeriodLength
+    udppLeiosVotePeriodLength <- Ledger.Milliseconds32 . int <$> _protocolParamsLeiosVotePeriodLength
+    udppLeiosDiffusionPeriodLength <- Ledger.Milliseconds32 . int <$> _protocolParamsLeiosDiffusionPeriodLength
+    udppLeiosCommitteeSize <- int <$> _protocolParamsLeiosCommitteeSize
     udppLeiosQuorumStakeThreshold <- rational "leiosQuorumStakeThreshold" <$> _protocolParamsLeiosQuorumStakeThreshold
-    udppMaxEndorserBlockReferencesSize <- fromInteger . unQuantity <$> _protocolParamsLeiosMaxEbReferencesSize
-    udppMaxEndorserBlockTxsSize <- fromInteger . unQuantity <$> _protocolParamsLeiosMaxEbTxsSize
+    udppMaxEndorserBlockReferencesSize <- int <$> _protocolParamsLeiosMaxEbReferencesSize
+    udppMaxEndorserBlockTxsSize <- int <$> _protocolParamsLeiosMaxEbTxsSize
     udppMaxEndorserBlockExUnits <- exUnits <$> _protocolParamsLeiosMaxEbExSteps <*> _protocolParamsLeiosMaxEbExMem
-    udppMaxRefScriptSizePerEndorserBlock <- fromInteger . unQuantity <$> _protocolParamsLeiosMaxRefScriptSizePerEb
-    udppPerasMinCandidateBlockAge <- CSlot.SlotInterval . fromInteger . unQuantity <$> _protocolParamsPerasMinCandidateBlockAge
+    udppMaxRefScriptSizePerEndorserBlock <- int <$> _protocolParamsLeiosMaxRefScriptSizePerEb
+    udppPerasMinCandidateBlockAge <- CSlot.SlotInterval . int <$> _protocolParamsPerasMinCandidateBlockAge
     udppPerasHealingFactor <- rational "perasHealingFactor" <$> _protocolParamsPerasHealingFactor
-    udppPerasCertBoost <- fromInteger . unQuantity <$> _protocolParamsPerasCertBoost
-    udppPerasTargetCommitteeSize <- fromInteger . unQuantity <$> _protocolParamsPerasTargetCommitteeSize
+    udppPerasCertBoost <- int <$> _protocolParamsPerasCertBoost
+    udppPerasTargetCommitteeSize <- int <$> _protocolParamsPerasTargetCommitteeSize
     udppPerasQuorumThresholdSafetyMargin <- rational "perasQuorumThresholdSafetyMargin" <$> _protocolParamsPerasQuorumThresholdSafetyMargin
     udppRefInputsCostPerMultiAssetByte <- coinPerByte "refInputsCostPerMultiAssetByte" <$> _protocolParamsRefInputsCostPerMultiAssetByte
     udppRefInputsCostPerDatumByte <- coinPerByte "refInputsCostPerDatumByte" <$> _protocolParamsRefInputsCostPerDatumByte
@@ -461,7 +464,7 @@ protocolParamsFromBlockfrost Blockfrost.ProtocolParams {..} =
       UpgradeDijkstraPParams
         { -- For these two, nothing is a value of its own.
           udppMaxPledgeLeverage = Ledger.MaxPledgeLeverage $ Ledger.maybeToStrictMaybe $ rational "maxPledgeLeverage" <$> _protocolParamsMaxPledgeLeverage
-        , udppPerasBootstrapRound = Ledger.maybeToStrictMaybe $ fromInteger . unQuantity <$> _protocolParamsPerasBootstrapRound
+        , udppPerasBootstrapRound = Ledger.maybeToStrictMaybe $ int <$> _protocolParamsPerasBootstrapRound
         , ..
         }
 
@@ -546,9 +549,11 @@ protocolParamsFromBlockfrost Blockfrost.ProtocolParams {..} =
   exUnits steps mem =
     Ledger.OrdExUnits
       Ledger.ExUnits
-        { Ledger.exUnitsSteps = fromInteger $ unQuantity steps
-        , Ledger.exUnitsMem = fromInteger $ unQuantity mem
+        { Ledger.exUnitsSteps = int steps
+        , Ledger.exUnitsMem = int mem
         }
+  int :: Num a => Blockfrost.Quantity -> a
+  int = fromInteger . unQuantity
   coinPerByte name = Api.L.CoinPerByte . coin name . unQuantity
   rational :: Ledger.BoundedRational r => Text -> Rational -> r
   rational = rationalFrom "Blockfrost"
