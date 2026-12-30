@@ -1,6 +1,6 @@
 # Design: transactions in the Conway or the Dijkstra format
 
-Status: option B with the library's existing patterns. The steps at the end are built. Nested transactions are being built.
+Status: option B with the library's existing patterns. The steps at the end are built. Nested transactions are built too.
 
 ## Why
 

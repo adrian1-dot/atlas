@@ -47,9 +47,9 @@
 ### 5. The other Dijkstra features
 - [x] Guards: key and script guards in the transaction builder, with their redeemers. Also simple scripts with a guard
 - [x] Direct deposits and account balance checks, including balancing
-- [ ] Nested transactions: the design is in `DIJKSTRA_DESIGN.md` and waits for a decision. Then build, balance, sign and calculate fees across the batch
+- [x] Nested transactions as in CIP-0118: build, balance, sign and calculate fees across the bundle, see `DIJKSTRA_DESIGN.md`
 - [x] V1-V3 scripts can't be combined with script guards, required top-level guards, direct deposits and balance checks: `VersionIsGreaterOrEqual v 'PlutusV4`, like votes and proposals do for V3. The ledger allows them next to key guards, and next to nested transactions as long as they run in the top-level transaction (`guardDijkstraFeaturesForPlutusV1toV3`, `transFailUnsupportedScriptInSubTx`)
-- [ ] Private-testnet test for each feature (done for all but nested transactions)
+- [x] Private-testnet test for each feature
 
 Open items tracking upstream Dolos/UTxO-RPC behavior this provider works around. Referenced from `src/GeniusYield/Providers/UtxoRpc.hs`.
 

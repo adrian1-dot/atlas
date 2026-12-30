@@ -1,6 +1,8 @@
 -- | Tests of the transaction builder against a provider that answers from a list of UTxOs.
 module GeniusYield.Test.TxBuilder (
   txBuilderTests,
+  mockProviders,
+  withParams,
 ) where
 
 import Cardano.Api qualified as Api
@@ -33,7 +35,6 @@ import GeniusYield.Test.GYTxBody (
   mockChangeAddress,
   mockTxId,
   mockTxOutFromLovelace,
-  withSubTransaction,
  )
 import GeniusYield.Transaction.CBOR (simplifyTxCbor)
 import GeniusYield.Transaction.Common (GYTxExtraConfiguration (..))
@@ -95,21 +96,9 @@ txBuilderTests =
         writeIORef source feeProtocolParams
         threadDelay 2_500_000
         gyGetProtocolParameters' getParameters >>= (@?= dijkstraParams)
-    , testCase "A transaction with a sub-transaction is not rebuilt" $ do
-        let providers = withParams (DijkstraProtocolParameters feeDijkstraParams) $ mockProviders id $ utxosFromList wallet
-        body <-
-          runGYTxBuilderMonadIO GYTestnetPreprod providers [mockChangeAddress] mockChangeAddress Nothing $
-            buildTxBodyWithExtraConfiguration @'PlutusV2 def {gytxecEra = GYDijkstra} mempty
-        res <- try $ runGYTxQueryMonadIO GYTestnetPreprod providers $ obtainTxBodyContentBuildTx $ getTxBody $ fst $ withSubTransaction $ unsignedTx body
-        case res of
-          Left (GYObtainTxBodyContentException (GYUnsupportedTxBodyContent _)) -> pure ()
-          Left e -> assertFailure $ "Unexpected error: " <> show e
-          Right (GYTxBodyContent _ content) -> assertFailure $ "Expected an error, but got " <> show (Exp.txIns content)
     ]
  where
   wallet = utxosToList $ buildOwnUtxos $ replicate 3 $ valueFromLovelace 100_000_000
-
-  withParams params providers = providers {gyGetParameters = (gyGetParameters providers) {gyGetProtocolParameters' = pure params}}
 
   signer = fromJust $ addressToPubKeyHash mockChangeAddress
 
@@ -157,6 +146,9 @@ txBuilderTests =
         foldMap (\utxo -> mustHaveInput $ GYTxIn (utxoRef utxo) GYTxInWitnessKey) wallet
           <> mustHaveOutput (mockTxOutFromLovelace 5_000_000)
 
+withParams :: ApiProtocolParameters -> GYProviders -> GYProviders
+withParams params providers = providers {gyGetParameters = (gyGetParameters providers) {gyGetProtocolParameters' = pure params}}
+
 -- | A provider that knows the given UTxOs. The function sets the order in which it returns UTxOs with their datums.
 mockProviders :: (forall a. [a] -> [a]) -> GYUTxOs -> GYProviders
 mockProviders order utxos =
@@ -186,7 +178,7 @@ mockProviders order utxos =
           , gyQueryUtxosAtAddress' = \_ _ -> pure utxos
           , gyQueryUtxosWithAsset' = unused
           , gyQueryUtxosAtAddressWithDatums' = Nothing
-          , gyQueryUtxosAtAddresses' = const $ pure utxos
+          , gyQueryUtxosAtAddresses' = \addrs -> pure $ filterUTxOs ((`elem` addrs) . utxoAddress) utxos
           , gyQueryUtxosAtAddressesWithDatums' = Nothing
           , gyQueryUtxosAtPaymentCredential' = \_ _ -> unused ()
           , gyQueryUtxosAtPaymentCredWithDatums' = Nothing

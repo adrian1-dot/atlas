@@ -35,6 +35,7 @@ module GeniusYield.Types.TxBody (
   txBodyFeeValue,
   txBodyUTxOs,
   txBodyUTxOsWithDatums,
+  txViewUTxOsWithDatums,
   txBodyTxIns,
   txBodyTxInsReference,
   txBodyTxId,
@@ -188,12 +189,16 @@ txBodyFee body = withTxView body $ \_ tx -> Ledger.unCoin $ Exp.ttvFee $ Exp.bvT
 txBodyFeeValue :: GYTxBody -> GYValue
 txBodyFeeValue = valueFromLovelace . txBodyFee
 
--- | Return utxos created by tx (body).
+-- | Return utxos created by tx (body), without those of the transactions it carries. See 'GeniusYield.Types.SubTx.txBodyAllUTxOs'.
 txBodyUTxOs :: GYTxBody -> GYUTxOs
 txBodyUTxOs = utxosFromList . fmap fst . txBodyUTxOsWithDatums
 
 txBodyUTxOsWithDatums :: GYTxBody -> [(GYUTxO, Maybe GYDatum)]
-txBodyUTxOsWithDatums body = withTxView body $ \era tx ->
+txBodyUTxOsWithDatums body = withTxView body txViewUTxOsWithDatums
+
+-- | The outputs of a transaction, which may be an inner one.
+txViewUTxOsWithDatums :: Exp.Era era -> Exp.TxView level (LedgerEra era) -> [(GYUTxO, Maybe GYDatum)]
+txViewUTxOsWithDatums era tx =
   let datums = Exp.twvDatums $ Exp.tvWitnesses tx
       withDatum utxo =
         ( utxo
@@ -211,7 +216,7 @@ txBodyUTxOsWithDatums body = withTxView body $ \era tx ->
 outputToUTxO :: Exp.Era era -> Api.TxIn -> Exp.TxOut (LedgerEra era) -> GYUTxO
 outputToUTxO era ref (Exp.TxOut out) = Exp.obtainCommonConstraints era $ utxoFromApi' ref $ Api.fromShelleyTxOut (Api.convert era) out
 
--- | Returns the 'GYTxOutRef' consumed by the tx.
+-- | Returns the 'GYTxOutRef' consumed by the tx, without those of the transactions it carries. See 'GeniusYield.Types.SubTx.txBodyAllTxIns'.
 txBodyTxIns :: GYTxBody -> [GYTxOutRef]
 txBodyTxIns body = withTxView body $ \_ -> map txOutRefFromApi . Exp.bvIns . Exp.tvBody
 

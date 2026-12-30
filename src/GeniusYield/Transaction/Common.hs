@@ -34,7 +34,7 @@ import Cardano.Ledger.Conway.Tx qualified as Ledger (tierRefScriptFee)
 import Control.Applicative ((<|>))
 import Control.Lens ((^.))
 import Data.Default (Default (..))
-import Data.List (nubBy)
+import Data.List (nub, nubBy)
 import Data.Map.Strict qualified as Map
 import GeniusYield.Imports
 import GeniusYield.Transaction.BodyContent
@@ -50,6 +50,7 @@ import GeniusYield.Types.PubKeyHash
 import GeniusYield.Types.Redeemer
 import GeniusYield.Types.Script
 import GeniusYield.Types.Slot
+import GeniusYield.Types.SubTx
 import GeniusYield.Types.TxCert.Internal
 import GeniusYield.Types.TxIn
 import GeniusYield.Types.TxMetadata
@@ -70,18 +71,24 @@ data GYTxDijkstraFeatures v = GYTxDijkstraFeatures
   -- ^ Lovelace to put into accounts.
   , gytxdfAccountBalances :: !(Map GYStakeAddress GYAccountBalanceRange)
   -- ^ What accounts must hold before the withdrawals, certificates and deposits of this transaction.
+  , gytxdfStartingAccountBalances :: !(Map GYStakeAddress GYAccountBalanceRange)
+  -- ^ What accounts must hold before the inner transactions as well. An inner transaction can not have this.
+  , gytxdfTopLevelGuards :: ![GYTopLevelGuard]
+  -- ^ Guards that the outermost transaction must have. For an inner transaction, that is the one which carries it.
   }
   deriving stock (Eq, Show)
 
 instance Semigroup (GYTxDijkstraFeatures v) where
-  GYTxDijkstraFeatures g1 d1 b1 <> GYTxDijkstraFeatures g2 d2 b2 =
+  GYTxDijkstraFeatures g1 d1 b1 s1 t1 <> GYTxDijkstraFeatures g2 d2 b2 s2 t2 =
     GYTxDijkstraFeatures
       (uniqueGuards $ g1 <> g2)
       (Map.unionWith (+) d1 d2)
       (Map.unionWith (<>) b1 b2)
+      (Map.unionWith (<>) s1 s2)
+      (nub $ t1 <> t2)
 
 instance Monoid (GYTxDijkstraFeatures v) where
-  mempty = GYTxDijkstraFeatures mempty mempty mempty
+  mempty = GYTxDijkstraFeatures mempty mempty mempty mempty mempty
 
 -- | A guard runs once. We cannot combine redeemers, so we pick the first.
 uniqueGuards :: [(GYBuildScript v, GYRedeemer)] -> [(GYBuildScript v, GYRedeemer)]
@@ -108,6 +115,10 @@ data GYBalancedTx v = GYBalancedTx
   , gybtxProposalProcedures :: ![(GYProposalProcedurePB, GYTxBuildWitness v)]
   , gybtxDonation :: !Natural
   , gybtxDijkstraFeatures :: !(GYTxDijkstraFeatures v)
+  , gybtxSubTxs :: ![GYSubTx]
+  -- ^ Inner transactions, in the order in which the ledger applies them.
+  , gybtxSubTxUtxos :: !GYUTxOs
+  -- ^ The inputs and reference inputs of the inner transactions.
   }
 
 -- | A further detailed version of 'GYTxIn', containing all information about a UTxO.
@@ -214,8 +225,12 @@ data GYBuildTxError
     GYBuildTxPlutusV4NotSupported
   | -- | A transaction in the Dijkstra format needs the protocol parameters of that era. The provider returned those of the Conway era, because the network has not forked yet or because the provider does not support them.
     GYBuildTxDijkstraParametersMissing
-  | -- | The transaction has guards, direct deposits or conditions on account balances, or involves a simple script with a guard. The Conway format cannot represent that, see 'gytxecEra'.
+  | -- | The transaction has guards, direct deposits, conditions on account balances or inner transactions, or involves a simple script with a guard. The Conway format cannot represent that, see 'gytxecEra'.
     GYBuildTxDijkstraFormatNeeded
+  | -- | An inner transaction can not carry transactions or have conditions on account balances before the whole bundle. Only the outermost one can.
+    GYBuildTxOnlyForOutermostTx
+  | -- | The transaction requires the same top-level guard with two different datums. It can name each guard only once.
+    GYBuildTxTopLevelGuardConflict !GYTopLevelGuard !GYTopLevelGuard
   | GYBuildTxCborSimplificationError !CborSimplificationError
 
 deriving stock instance Show GYBuildTxError

@@ -7,9 +7,9 @@ module GeniusYield.Test.GYTxBody (
   feeProtocolParams,
   gyTxBodyTests,
   mockChangeAddress,
+  mockOutAddress,
   mockTxId,
   mockTxOutFromLovelace,
-  withSubTransaction,
 ) where
 
 import Cardano.Api qualified as Api
@@ -182,6 +182,7 @@ balanceTxStepTests =
           mempty
           0
           mempty
+          mempty
           []
           []
           GYRandomImproveMultiAsset
@@ -199,6 +200,7 @@ balanceTxStepTests =
           mempty
           0
           mempty
+          mempty
           []
           []
           GYRandomImproveMultiAsset
@@ -214,6 +216,7 @@ balanceTxStepTests =
           mempty
           mempty
           0
+          mempty
           mempty
           []
           []
@@ -231,6 +234,7 @@ balanceTxStepTests =
           mempty
           0
           mempty
+          mempty
           []
           []
           GYRandomImproveMultiAsset
@@ -246,6 +250,7 @@ balanceTxStepTests =
           mempty
           mempty
           0
+          mempty
           mempty
           []
           []
@@ -265,6 +270,7 @@ balanceTxStepTests =
           mempty
           mempty
           0
+          mempty
           mempty
           []
           []
@@ -306,6 +312,8 @@ transactionFormatTests =
         mempty
         []
         0
+        mempty
+        []
         mempty
     tx <- either (assertFailure . show) (pure . unsignedTx) res
     let cbor = txToCBOR tx
@@ -486,7 +494,7 @@ dijkstraFeatureTests =
           txBodyCollateral body @?= mempty
        , testCase "Combined features" $ do
           let feature amount redeemer range =
-                GYTxDijkstraFeatures
+                mempty
                   { gytxdfGuards = [(GYBuildPlutusScript v4Script, redeemerFromPlutusData (redeemer :: Integer))]
                   , gytxdfDirectDeposits = Map.singleton v4StakeAddress amount
                   , gytxdfAccountBalances = Map.singleton v4StakeAddress range
@@ -511,6 +519,7 @@ dijkstraFeatureTests =
               mempty
               0
               mempty {gytxdfDirectDeposits = Map.singleton v4StakeAddress 5_000_000}
+              mempty
               []
               []
               GYLargestFirstMultiAsset
@@ -703,6 +712,8 @@ buildPartsWith params TxParts {..} =
     partsProposals
     partsDonation
     partsFeatures
+    []
+    mempty
 
 -------------------------------------------------------------------------------
 -- Mock Values

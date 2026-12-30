@@ -102,6 +102,7 @@ library
     GeniusYield.Transaction.CoinSelection.UTxOIndex.Internal
     GeniusYield.Transaction.CoinSelection.UTxOSelection
     GeniusYield.Transaction.Common
+    GeniusYield.Transaction.SubTx
     GeniusYield.TxBuilder
     GeniusYield.TxBuilder.Class
     GeniusYield.TxBuilder.Common
@@ -163,6 +164,7 @@ library
     GeniusYield.Types.StakeAddressInfo
     GeniusYield.Types.StakeKeyHash
     GeniusYield.Types.StakePoolId
+    GeniusYield.Types.SubTx
     GeniusYield.Types.Time
     GeniusYield.Types.Tx
     GeniusYield.Types.TxBody
@@ -253,6 +255,7 @@ library
     cardano-crypto,
     cardano-crypto-class,
     cardano-ledger-alonzo,
+    cardano-ledger-dijkstra,
     cardano-ledger-api,
     cardano-ledger-binary,
     cardano-ledger-byron,
@@ -355,6 +358,7 @@ test-suite atlas-tests
     GeniusYield.Test.GYTxBody
     GeniusYield.Test.GYTxOutRefCbor
     GeniusYield.Test.GYTxSkeleton
+    GeniusYield.Test.NestedTxs
     GeniusYield.Test.Providers
     GeniusYield.Test.Providers.Mashup
     GeniusYield.Test.Providers.UtxoRpc
@@ -424,6 +428,7 @@ test-suite atlas-privnet-tests
     GeniusYield.Test.Privnet.Dijkstra
     GeniusYield.Test.Privnet.FeeTracking
     GeniusYield.Test.Privnet.Gov
+    GeniusYield.Test.Privnet.NestedTxs
     GeniusYield.Test.Privnet.PlutusVersions
     GeniusYield.Test.Privnet.RefInput
     GeniusYield.Test.Privnet.SimpleScripts

@@ -29,7 +29,7 @@
     * Support for the stake address information of Ogmios 6.14. Older versions of Ogmios no longer work for this query.
     * `BlockfrostProviderException`, `KupoProviderException` and `MaestroProviderException` are exported.
     * Maestro: looking up the UTxOs of an empty list of addresses or payment credentials returns none, instead of failing.
-* `obtainTxBodyContentBuildTx` throws the new `GYUnsupportedTxBodyContent` for a transaction with Plutus scripts in its auxiliary data, or with sub-transactions, required top-level guards or conditions on account balances before the sub-transactions, because it would lose them.
+* `obtainTxBodyContentBuildTx` throws the new `GYUnsupportedTxBodyContent` for a transaction with Plutus scripts in its auxiliary data, because it would lose them.
 * A script is left out of the witnesses if an input or a reference input of the transaction carries it too. Before, the network rejected such a transaction, for example one that mints with the script itself and spends with it by reference. The fee still counts it.
 * `makeGetParameters` keeps new protocol parameters only from the first block of an epoch on. Before, it could keep those of the last epoch for a whole epoch.
 * `gyGetMempoolTxs` of the local node provider returns. Before, it read the first transaction of the mempool again and again, for as long as the mempool had one.
@@ -57,6 +57,14 @@
     * `txBodyReqSignatories` returns the key guards of a Dijkstra transaction, which replace the required signers.
     * The collateral that is reserved for a script transaction follows the Dijkstra parameters for the price of reference scripts.
     * A transaction without a validity flag is read as a Dijkstra transaction, if it is a valid one. Before, it was read as a Conway transaction. `txFromCBORInEra` reads one format only.
+* Nested transactions of the Dijkstra era ([CIP-0118](https://github.com/cardano-foundation/CIPs/tree/master/CIP-0118)): a transaction can carry others that their owners have signed, and the network accepts all of them or none.
+    * `buildSubTxBody` builds an inner transaction. It takes what the transaction leaves over for the others and what it lacks. There is no fee, and the budgets of its scripts are calculated. The result is a `GYSubTxBody`, which `signGYSubTxBody` turns into a `GYSubTx`. Both can be sent to others as hex or CBOR.
+    * `mustHaveSubTx` carries one. The builder balances the bundle, and pays the fee and the collateral for all of it.
+    * `mustHaveTopLevelGuard` asks for a guard in the outermost transaction, and `mustHaveStartingAccountBalance` is a condition on an account before the whole bundle.
+    * `txBodySubTxs` lists the inner transactions. `txBodyTxIns`, `txBodyUTxOs` and the other functions of a transaction body do not include them. `txBodyAllTxIns` and `txBodyAllUTxOs` do.
+    * Providers that add the mempool to their answers include what inner transactions spend and create.
+    * `obtainTxBodyContentBuildTx'` keeps inner transactions, and also returns the UTxOs of their inputs.
+    * `GYTxSkeleton` has the new field `gytxSubTxs`, and `GYTxBuilderMonad` the new method `buildSubTxBodyWithStrategy`, which has a default. `buildUnsignedTxBody` takes the inner transactions and their UTxOs as two more arguments, and `balanceTxStep` what the rest of the bundle adds.
 * UTxO-RPC: looking up the UTxOs of an address, payment credential or asset gets every page of the result. Before, it returned the first page only when the server split the result.
 * UTxO-RPC: one UTxO with a Plutus V4 reference script no longer fails the lookup for its whole address.
 * Kupo: a reference script that can not be read is now an error. Before, its UTxO was returned without a script, and spending it cost too low a fee.

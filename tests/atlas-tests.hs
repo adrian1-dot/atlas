@@ -27,6 +27,7 @@ import GeniusYield.Test.Config (configTests)
 import GeniusYield.Test.GYTxBody (gyTxBodyTests)
 import GeniusYield.Test.GYTxOutRefCbor (gyTxOutRefCborTests)
 import GeniusYield.Test.GYTxSkeleton (gyTxSkeletonTests)
+import GeniusYield.Test.NestedTxs (nestedTxsTests)
 import GeniusYield.Test.Providers (providersOnlineTests, providersTests)
 import GeniusYield.Test.Secrets (secretsTests)
 import GeniusYield.Test.SimpleScript (simpleScriptTests)
@@ -95,6 +96,7 @@ main = do
       , simpleScriptTests configs
       , providersTests
       , txBuilderTests
+      , nestedTxsTests
       , secretsTests
       ]
         <> onlineTests
