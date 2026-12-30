@@ -9,6 +9,7 @@ Stability   : develop
 module GeniusYield.Transaction.Common (
   GYBalancedTx (..),
   GYTxDijkstraFeatures (..),
+  uniqueGuards,
   GYTxInDetailed (..),
   utxoFromTxInDetailed,
   utxoToTxInDetailed,
@@ -64,7 +65,7 @@ Start from 'mempty', so that code keeps working when there are more fields.
 -}
 data GYTxDijkstraFeatures v = GYTxDijkstraFeatures
   { gytxdfGuards :: ![(GYBuildScript v, GYRedeemer)]
-  -- ^ Scripts that must approve the transaction.
+  -- ^ Scripts that must approve the transaction: simple scripts or Plutus V4 scripts. A script runs once, with the first redeemer given for it.
   , gytxdfDirectDeposits :: !(Map GYStakeAddress Natural)
   -- ^ Lovelace to put into accounts.
   , gytxdfAccountBalances :: !(Map GYStakeAddress GYAccountBalanceRange)
@@ -75,13 +76,16 @@ data GYTxDijkstraFeatures v = GYTxDijkstraFeatures
 instance Semigroup (GYTxDijkstraFeatures v) where
   GYTxDijkstraFeatures g1 d1 b1 <> GYTxDijkstraFeatures g2 d2 b2 =
     GYTxDijkstraFeatures
-      -- A guard runs once. We cannot combine redeemers, so we pick the first.
-      (nubBy ((==) `on` mintingPolicyIdFromWitness . fst) $ g1 <> g2)
+      (uniqueGuards $ g1 <> g2)
       (Map.unionWith (+) d1 d2)
       (Map.unionWith (<>) b1 b2)
 
 instance Monoid (GYTxDijkstraFeatures v) where
   mempty = GYTxDijkstraFeatures mempty mempty mempty
+
+-- | A guard runs once. We cannot combine redeemers, so we pick the first.
+uniqueGuards :: [(GYBuildScript v, GYRedeemer)] -> [(GYBuildScript v, GYRedeemer)]
+uniqueGuards = nubBy ((==) `on` mintingPolicyIdFromWitness . fst)
 
 {- | An *almost* finalized Tx.
 

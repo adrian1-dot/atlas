@@ -36,6 +36,11 @@ simpleScriptTests configs =
           simpleScriptFromApi (simpleScriptToApi ss) @?= ss
           simpleScriptFromCBOR' (Base16.encode $ Api.serialiseToCBOR $ Api.SimpleScript $ simpleScriptToApi ss) @?= Just ss
           getTotalKeysInSimpleScript ss @?= Set.singleton "966e394a544f242081e41d1965137b1bb412ac230d40ed5407821c37"
+      , testCase "a guard is found at every depth" $ do
+          let guard = RequireGuard $ GYPaymentCredentialByScript "2f3d4cf10d0471a1db9f2d2907de867968c27bca6272f062cd1c2413"
+              before = RequireTimeBefore $ slotFromWord64 1
+          forM_ [guard, RequireAllOf [before, guard], RequireAnyOf [before, guard], RequireMOf 1 [before, RequireAllOf [guard]]] $ \ss -> simpleScriptHasGuard ss @?= True
+          simpleScriptHasGuard (RequireAllOf [before, RequireAnyOf [before], RequireMOf 1 [before]]) @?= False
       ]
       <> [ testCase "able to read on-chain simple script" $ do
             forM_ configs $ \config -> withCfgProviders config mempty $ \provider -> do

@@ -15,8 +15,6 @@ module GeniusYield.Types.Script.SimpleScript (
   simpleScriptToApi,
   simpleScriptFromApi,
   simpleScriptHasGuard,
-  guardToLedger,
-  guardFromLedger,
   readSimpleScript,
   getTotalKeysInSimpleScript,
   hashSimpleScript,

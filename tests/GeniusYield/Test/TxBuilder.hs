@@ -6,16 +6,19 @@ module GeniusYield.Test.TxBuilder (
 import Cardano.Api qualified as Api
 import Cardano.Api.Experimental qualified as Exp
 import Cardano.Api.Experimental.Tx qualified as Exp
+import Cardano.Ledger.Credential qualified as Ledger
 import Cardano.Slotting.Time (SystemStart (..))
 import Control.Concurrent (threadDelay)
 import Control.Exception (try)
 import Data.Bifunctor (first)
 import Data.Default (def)
+import Data.Function ((&))
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.Maybe (fromJust)
 import Data.Set qualified as Set
 import Data.Time.Clock (getCurrentTime)
 import Data.Time.Clock.POSIX (posixSecondsToUTCTime, utcTimeToPOSIXSeconds)
+import GHC.Exts (IsList (fromList, toList))
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertFailure, testCase, (@?=))
 
@@ -28,6 +31,7 @@ import GeniusYield.Test.GYTxBody (
   feeDijkstraParams,
   feeProtocolParams,
   mockChangeAddress,
+  mockTxId,
   mockTxOutFromLovelace,
   withSubTransaction,
  )
@@ -62,9 +66,14 @@ txBuilderTests =
           Left (GYQueryUTxOException (GYNoUtxoAtRef ref)) -> ref @?= missing
           Left e -> assertFailure $ "Unexpected error: " <> show e
           Right (GYTxBodyContent _ content) -> assertFailure $ "Expected an error, but got " <> show (Exp.txIns content)
-    , rebuildsTheSameBytes "Conway" feeProtocolParams GYConway v3Skeleton
-    , rebuildsTheSameBytes "Dijkstra" (DijkstraProtocolParameters feeDijkstraParams) GYDijkstra v3Skeleton
-    , rebuildsTheSameBytes "guards, a direct deposit and an account balance" (DijkstraProtocolParameters feeDijkstraParams) GYDijkstra dijkstraSkeleton
+    , rebuildsTheSameBytes "Conway" feeProtocolParams def v3Skeleton
+    , rebuildsTheSameBytes "Dijkstra" (DijkstraProtocolParameters feeDijkstraParams) def {gytxecEra = GYDijkstra} v3Skeleton
+    , rebuildsTheSameBytes "guards, a direct deposit and an account balance" (DijkstraProtocolParameters feeDijkstraParams) def {gytxecEra = GYDijkstra} dijkstraSkeleton
+    , rebuildsTheSameBytes "a key guard before a guard by reference" (DijkstraProtocolParameters feeDijkstraParams) def {gytxecEra = GYDijkstra, gytxecPreBodyContentMapper = const keyGuardFirst} $
+        mustBeGuardedBy @'PlutusV4 (GYBuildPlutusScript $ GYBuildPlutusScriptReference (utxoRef referenceUtxo) alwaysSucceedsV4) (redeemerFromPlutusData (42 :: Integer))
+    , rebuildsTheSameBytes "a simple script that asks for a guard" (DijkstraProtocolParameters feeDijkstraParams) def {gytxecEra = GYDijkstra} $
+        mustMint @'PlutusV4 (GYBuildSimpleScript $ GYBuildSimpleScriptInlined $ RequireGuard $ GYPaymentCredentialByScript $ scriptHash alwaysSucceedsV4) unitRedeemer "A" 1
+          <> mustBeGuardedBy (GYBuildPlutusScript $ GYBuildPlutusScriptInlined alwaysSucceedsV4) unitRedeemer
     , testCase "Parameters from before the first block of an epoch are not kept" $ do
         now <- getCurrentTime
         let eraHist = Api.EraHistory mainnetEraHist
@@ -104,6 +113,12 @@ txBuilderTests =
 
   signer = fromJust $ addressToPubKeyHash mockChangeAddress
 
+  referenceUtxo = (head wallet) {utxoRef = txOutRefFromTuple (mockTxId, 99), utxoRefScript = Just $ GYPlutusScript alwaysSucceedsV4}
+
+  -- We put scripts first, but transactions of others may not.
+  keyGuardFirst :: Exp.TxBodyContent era -> Exp.TxBodyContent era
+  keyGuardFirst content = content & Exp.setTxGuards (fromList $ (Ledger.KeyHashObj $ pubKeyHashToLedger signer, Nothing) : toList (Exp.txGuards content))
+
   v3Skeleton :: GYTxSkeleton 'PlutusV3
   v3Skeleton =
     mustMint (GYBuildPlutusScript $ GYBuildPlutusScriptInlined alwaysSucceedsV3) unitRedeemer "A" 1
@@ -125,12 +140,12 @@ txBuilderTests =
    where
     account = stakeAddressFromCredential GYTestnetPreprod $ GYStakeCredentialByScript $ scriptHash alwaysSucceedsV4
 
-  rebuildsTheSameBytes name params format skeleton =
+  rebuildsTheSameBytes name params config skeleton =
     testCase ("A rebuilt transaction has the same bytes: " <> name) $ do
-      let providers = withParams params $ mockProviders reverse $ utxosFromList wallet
+      let providers = withParams params $ mockProviders reverse $ utxosFromList $ referenceUtxo : wallet
       body <-
         runGYTxBuilderMonadIO GYTestnetPreprod providers [mockChangeAddress] mockChangeAddress Nothing $
-          buildTxBodyWithExtraConfiguration def {gytxecEra = format} skeleton
+          buildTxBodyWithExtraConfiguration config skeleton
       GYTxBodyContent era content <- runGYTxQueryMonadIO GYTestnetPreprod providers $ obtainTxBodyContentBuildTx body
       case Exp.makeUnsignedTx era content of
         Left e -> assertFailure $ show e

@@ -42,15 +42,15 @@ accountBalanceBelow n = GYAccountBalanceRange Nothing (Just n)
 accountBalanceExactly :: Natural -> GYAccountBalanceRange
 accountBalanceExactly n = GYAccountBalanceRange (Just n) (Just $ n + 1)
 
--- | 'Nothing' if the range has no bound.
-accountBalanceRangeToLedger :: GYAccountBalanceRange -> Maybe (Ledger.AccountBalanceInterval era)
+-- | A range without bounds becomes "at least 0", so the ledger still checks that the stake address is registered.
+accountBalanceRangeToLedger :: GYAccountBalanceRange -> Ledger.AccountBalanceInterval era
 accountBalanceRangeToLedger = \case
-  GYAccountBalanceRange Nothing Nothing -> Nothing
-  GYAccountBalanceRange (Just l) Nothing -> Just $ Ledger.AccountBalanceLowerBound (Ledger.Inclusive $ coin l)
-  GYAccountBalanceRange Nothing (Just u) -> Just $ Ledger.AccountBalanceUpperBound (Ledger.Exclusive $ coin u)
+  GYAccountBalanceRange Nothing Nothing -> Ledger.AccountBalanceLowerBound (Ledger.Inclusive $ coin 0)
+  GYAccountBalanceRange (Just l) Nothing -> Ledger.AccountBalanceLowerBound (Ledger.Inclusive $ coin l)
+  GYAccountBalanceRange Nothing (Just u) -> Ledger.AccountBalanceUpperBound (Ledger.Exclusive $ coin u)
   GYAccountBalanceRange (Just l) (Just u)
-    | u == l + 1 -> Just $ Ledger.AccountBalanceExact $ coin l
-    | otherwise -> Just $ Ledger.AccountBalanceBothBounds (Ledger.Inclusive $ coin l) (Ledger.Exclusive $ coin u)
+    | u == l + 1 -> Ledger.AccountBalanceExact $ coin l
+    | otherwise -> Ledger.AccountBalanceBothBounds (Ledger.Inclusive $ coin l) (Ledger.Exclusive $ coin u)
  where
   coin = Ledger.Coin . toInteger
 

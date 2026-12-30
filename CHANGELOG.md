@@ -30,6 +30,7 @@
     * `BlockfrostProviderException`, `KupoProviderException` and `MaestroProviderException` are exported.
     * Maestro: looking up the UTxOs of an empty list of addresses or payment credentials returns none, instead of failing.
 * `obtainTxBodyContentBuildTx` throws the new `GYUnsupportedTxBodyContent` for a transaction with Plutus scripts in its auxiliary data, or with sub-transactions, required top-level guards or conditions on account balances before the sub-transactions, because it would lose them.
+* A script is left out of the witnesses if an input or a reference input of the transaction carries it too. Before, the network rejected such a transaction, for example one that mints with the script itself and spends with it by reference.
 * `makeGetParameters` keeps new protocol parameters only from the first block of an epoch on. Before, it could keep those of the last epoch for a whole epoch.
 * `gyGetMempoolTxs` of the local node provider returns. Before, it read the first transaction of the mempool again and again, for as long as the mempool had one.
 * `LCIClient` also reads blocks from before the Conway era. Without a resume point, it starts at the first block and keeps the datums of every era in memory.
@@ -45,8 +46,8 @@
     * `GYTx` and `GYTxBody` have the format of either era, which `txEra` and `txBodyEra` return. `txFromCBOR` and `txBodyFromCBOR` read both. `txToApi`, `txBodyToApi` and `txBodyToApiTxBodyContent` return an `InAnyShelleyBasedEra`, and `txFromApi`, `txBodyFromApi`, `makeSignedTransaction'` and `txWitToKeyWitnessApi` work for both eras.
     * `ApiProtocolParameters` is either `ConwayProtocolParameters` or `DijkstraProtocolParameters`. `conwayProtocolParameters` returns those that both eras have.
     * Guards, direct deposits and conditions on account balances: `mustBeGuardedBy`, `mustHaveDirectDeposit` and `mustHaveAccountBalance`, with the new `GYAccountBalanceRange`. They need a skeleton for Plutus V4, because the ledger does not run older Plutus scripts in the same transaction. In the Conway format, building returns the new `GYBuildTxDijkstraFormatNeeded`.
-    * `buildUnsignedTxBody` and `balanceTxStep` take a `GYTxDijkstraFeatures` after the donation. Pass `mempty` to keep what you had. `GYTxSkeleton` has the new field `gytxDijkstraFeatures`.
-    * `GYSimpleScript` has the new constructor `RequireGuard`. Before, `simpleScriptFromApi` threw for a script with a guard.
+    * `buildUnsignedTxBody` and `balanceTxStep` take a `GYTxDijkstraFeatures` after the donation. Pass `mempty` to keep what you had. It is exported from `GeniusYield.Transaction.Common`. `GYTxSkeleton` has the new field `gytxDijkstraFeatures`, and `GYBalancedTx` has `gybtxDijkstraFeatures`.
+    * `GYSimpleScript` has the new constructor `RequireGuard`. Before, `simpleScriptFromApi` threw for a script with a guard, and the readers for JSON and CBOR rejected one. The Conway format has no guards, so what `anyScriptToApiScriptInEra` returns for one throws when it is converted to a ledger type.
     * `obtainTxBodyContentBuildTx` returns a `GYTxBodyContent`, which carries its era.
     * The Dijkstra ledger rejects a script that is in the witnesses and also in an output of the transaction. So with its parameters, such a script is left out of the witnesses, in both formats. The fee still counts it.
     * With the parameters of a Dijkstra ledger, a transaction in the Conway format pays that ledger's price for reference scripts.

@@ -473,7 +473,7 @@ finalizeInEra
           numSkeletonOuts
           (isJust $ gytxecFeeUtxo ec)
     Exp.UnsignedTx ltx <- first (GYBuildTxBodyErrorAutoBalance . Exp.TxBodyErrorMakeUnsignedTx) $ Exp.makeUnsignedTx era bc
-    first GYBuildTxCborSimplificationError $ simplifyGYTxBodyCbor $ getTxBody $ GYTx era $ Exp.obtainCommonConstraints era $ Api.ShelleyTx (Api.convert era) $ withoutCreatedScripts ltx
+    first GYBuildTxCborSimplificationError $ simplifyGYTxBodyCbor $ getTxBody $ GYTx era $ Exp.obtainCommonConstraints era $ Api.ShelleyTx (Api.convert era) $ withoutAvailableScripts ltx
    where
     scripts = witnessScripts ins mmint wdrls certs vps pps features
 
@@ -539,14 +539,16 @@ finalizeInEra
      where
       size = sum [scriptSize s | GYUTxO {utxoRefScript = Just s} <- utxosToList $ utxosIn <> utxosRefInputs]
 
-    -- The Dijkstra ledger takes scripts from the outputs of the transaction too, and rejects a second copy in the witnesses.
-    withoutCreatedScripts :: Ledger.Tx Ledger.TopTx (LedgerEra era) -> Ledger.Tx Ledger.TopTx (LedgerEra era)
-    withoutCreatedScripts ltx
-      | ledgerIsInDijkstra =
-          Exp.obtainCommonConstraints era $
-            let created = Set.fromList [Ledger.hashScript s | out <- toList $ ltx ^. Ledger.bodyTxL . Ledger.outputsTxBodyL, Ledger.SJust s <- [out ^. Ledger.referenceScriptTxOutL]]
-             in ltx & Ledger.witsTxL . Ledger.scriptTxWitsL %~ (`Map.withoutKeys` created)
-      | otherwise = ltx
+    -- The ledger rejects a script in the witnesses that an input or a reference input carries too. The Dijkstra ledger also
+    -- takes scripts from the outputs of the transaction.
+    withoutAvailableScripts :: Ledger.Tx Ledger.TopTx (LedgerEra era) -> Ledger.Tx Ledger.TopTx (LedgerEra era)
+    withoutAvailableScripts ltx =
+      Exp.obtainCommonConstraints era $
+        let referenced = Set.fromList [scriptHashToLedger $ hashAnyScript s | GYUTxO {utxoRefScript = Just s} <- utxosToList $ utxosIn <> utxosRefInputs]
+            created
+              | ledgerIsInDijkstra = Set.fromList [Ledger.hashScript s | out <- toList $ ltx ^. Ledger.bodyTxL . Ledger.outputsTxBodyL, Ledger.SJust s <- [out ^. Ledger.referenceScriptTxOutL]]
+              | otherwise = mempty
+         in ltx & Ledger.witsTxL . Ledger.scriptTxWitsL %~ (`Map.withoutKeys` (referenced <> created))
 
     -- Most providers only return the parameters that the Conway era has, so the constructor does not tell.
     ledgerIsInDijkstra = Ledger.pvMajor (conwayProtocolParameters envParams ^. Ledger.ppProtocolVersionL) >= eraProtVerLow @(LedgerEra Exp.DijkstraEra)
@@ -613,7 +615,7 @@ finalizeInEra
         (certificateToApi @era cert,) <$> maybe (Just Exp.AnyKeyWitnessPlaceholder) (certificateWitnessToExp @era) wit
       votes' <- votes
       proposals' <- proposals pp
-      guards <- forM (gytxdfGuards features) $ \(script, redeemer) ->
+      guards <- forM (uniqueGuards $ gytxdfGuards features) $ \(script, redeemer) ->
         (Ledger.ScriptHashObj @Ledger.Guard $ scriptHashToLedger $ mintingPolicyIdToScriptHash $ mintingPolicyIdFromWitness script,) . Just <$> guardWitnessToExp @era script redeemer
       Just $
         Exp.defaultTxBodyContent
@@ -636,10 +638,10 @@ finalizeInEra
           -- There is one entry for each voter, so there is nothing to merge that could fail.
           & (if null votes' then id else either (error . ("absurd: " <>) . show) Exp.setTxVotingProcedures $ Exp.mkTxVotingProcedures votes')
           & (if donation == 0 then id else Exp.setTxTreasuryDonation $ fromIntegral donation)
-          -- The hashes come from the scripts themselves, and duplicates were removed.
+          -- The hashes come from the scripts themselves, and 'uniqueGuards' removed duplicates.
           & (if null guards then id else Exp.obtainCommonConstraints era $ either (error . ("absurd: " <>) . show) Exp.setTxGuards $ Exp.mkTxGuards guards)
           & Exp.setTxDirectDeposits (Ledger.DirectDeposits $ Map.fromList [(stakeAddressToLedger addr, Ledger.Coin $ toInteger n) | (addr, n) <- Map.toList $ gytxdfDirectDeposits features])
-          & Exp.setTxAccountBalanceIntervals (Ledger.AccountBalanceIntervals $ Map.fromList [(stakeAddressToLedger addr, interval) | (addr, range) <- Map.toList $ gytxdfAccountBalances features, Just interval <- [accountBalanceRangeToLedger range]])
+          & Exp.setTxAccountBalanceIntervals (Ledger.AccountBalanceIntervals $ Map.fromList [(stakeAddressToLedger addr, accountBalanceRangeToLedger range) | (addr, range) <- Map.toList $ gytxdfAccountBalances features])
 
 -- | The output that gives back the collateral which isn't needed.
 returnCollateral :: forall era. Exp.IsEra era => GYAddress -> GYValue -> Exp.TxReturnCollateral (LedgerEra era)

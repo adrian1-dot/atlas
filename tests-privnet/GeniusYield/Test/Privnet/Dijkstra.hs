@@ -83,6 +83,8 @@ dijkstraTests networkEra setup =
         refTx <- lock ctx user $ Just $ GYPlutusScript alwaysSucceedsV4
         (refTxId, _) <- submit ctx user $ mustBeGuardedBy (GYBuildPlutusScript $ GYBuildPlutusScriptReference refTx alwaysSucceedsV4) unitRedeemer
         info $ "Guarded by a reference script in the transaction " <> show refTxId
+        (bothTxId, _) <- submit ctx user $ mustBeGuardedBy (inlined alwaysSucceedsV4) unitRedeemer <> mustMint (GYBuildPlutusScript $ GYBuildPlutusScriptReference refTx alwaysSucceedsV4) unitRedeemer "both" 1
+        info $ "The script itself and a reference to it in the transaction " <> show bothTxId
         assertThrown (\case GYBuildTxException (GYBuildTxBodyErrorAutoBalance _) -> True; _ -> False) $
           build ctx user $
             mustBeGuardedBy (inlined alwaysFailsV4) unitRedeemer
@@ -91,11 +93,14 @@ dijkstraTests networkEra setup =
             guardScript = RequireSignature $ userPaymentPkh user
             policy = RequireAllOf [RequireGuard $ GYPaymentCredentialByScript $ hashSimpleScript guardScript, RequireGuard $ GYPaymentCredentialByKey $ userPaymentPkh user]
             mint = mustMint (simple policy) unitRedeemer "guarded" 1
-        (txId, _) <- submit ctx user $ mint <> mustBeGuardedBy (simple guardScript) unitRedeemer <> mustBeSignedBy (userPaymentPkh user)
+            scriptGuard = mustBeGuardedBy (simple guardScript) unitRedeemer
+            keyGuard = mustBeSignedBy $ userPaymentPkh user
+        (txId, _) <- submit ctx user $ mint <> scriptGuard <> keyGuard
         info $ "Minted with the transaction " <> show txId
-        info "Refused without the guards"
-        unguarded <- build ctx user mint
-        refusedFor "ScriptWitnessNotValidating" $ ctxRun ctx user $ signAndSubmitConfirmed_ unguarded
+        info "Refused without one of the guards"
+        forM_ [scriptGuard, keyGuard] $ \onlyGuard -> do
+          unguarded <- build ctx user $ mint <> onlyGuard
+          refusedFor "ScriptWitnessNotValidating" $ ctxRun ctx user $ signAndSubmitConfirmed_ unguarded
     , onDijkstra "direct deposit and account balance" $ \info ctx -> do
         let user = ctxUserF ctx
         owner <- newTempUserCtx ctx user (valueFromLovelace 100_000_000) CreateUserConfig {cucGenerateCollateral = False, cucGenerateStakeKey = True}

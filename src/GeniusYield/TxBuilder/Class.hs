@@ -870,7 +870,7 @@ mustHaveProposalProcedure pp w = mustHaveProposalProcedures [(pp, w)]
 mustHaveProposalProcedures :: VersionIsGreaterOrEqual v 'PlutusV3 => [(GYProposalProcedurePB, GYTxBuildWitness v)] -> GYTxSkeleton v
 mustHaveProposalProcedures pps = emptyGYTxSkeleton {gytxProposalProcedures = GYTxSkeletonProposalProcedures pps}
 
-{- | The script must approve the transaction, although it neither spends nor mints anything. The redeemer is not used for a simple script.
+{- | The script must approve the transaction, although it neither spends nor mints anything. The redeemer is not used for a simple script. A script is a guard once: if it is given twice, the first redeemer counts.
 
 Needs the Dijkstra format, see 'GeniusYield.Transaction.Common.gytxecEra'. In that format, 'mustBeSignedBy' makes a key a guard.
 -}

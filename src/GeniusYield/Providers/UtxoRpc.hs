@@ -1608,7 +1608,7 @@ convertNativeScript :: NativeScript -> Either String GYSimpleScript
 convertNativeScript nativeScript = do
   nativeScript' <-
     maybe
-      (Left "UTxO-RPC native script has no native_script value")
+      (Left "UTxO-RPC native script has no native_script value. It may have a guard, which UTxO-RPC v1alpha does not know")
       Right
       (nativeScript ^. maybe'nativeScript)
 

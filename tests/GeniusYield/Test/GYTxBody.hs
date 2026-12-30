@@ -378,21 +378,36 @@ buildDijkstra parts =
 -- | What changes for both formats when the ledger is in the Dijkstra era.
 dijkstraLedgerTests :: [TestTree]
 dijkstraLedgerTests =
-  [ testCase ("The price steps for reference scripts are those of the ledger: " <> show era) $ do
+  [ testCase ("The price steps for reference scripts are those of the ledger: " <> show era <> ", " <> name) $ do
       let params =
             feeDijkstraParams
               & Ledger.ppMinFeeRefScriptCostPerByteL .~ fromJust (Ledger.boundRational 15)
               & Ledger.ppRefScriptCostMultiplierL .~ fromJust (Ledger.boundRational 2)
-              & Ledger.ppRefScriptCostStrideL .~ Ledger.knownNonZeroBounded @1
-          script = GYPlutusScript alwaysSucceedsV3
+              & Ledger.ppRefScriptCostStrideL .~ Ledger.knownNonZeroBounded @10
           feeWith refScript = txBodyFee <$> buildOn params era emptyParts {partsRefIns = utxosFromList [collateralUtxo {utxoRefScript = refScript}]}
       without <- feeWith Nothing
       with <- feeWith $ Just script
       with - without @?= Ledger.unCoin (refScriptFee params $ scriptSize script)
   | era <- [GYConway, GYDijkstra]
+  , (name, script) <-
+      [("Plutus script", GYPlutusScript alwaysSucceedsV3), ("simple script", GYSimpleScript plain)]
+        <> [("simple script with a guard", GYSimpleScript $ RequireAllOf [RequireGuard $ GYPaymentCredentialByScript mockScriptHash]) | era == GYDijkstra]
   ]
     <> [ testCase ("A script that an output carries is not in the witnesses: " <> show era) $ do
           body <- buildOn feeDijkstraParams era mintAndCreate
+          witnessScripts body @?= 0
+       | era <- [GYConway, GYDijkstra]
+       ]
+    <> [ testCase ("A script that a reference input carries is not in the witnesses: " <> show era) $ do
+          let reference = collateralUtxo {utxoRef = txOutRefFromTuple (mockTxId, 8), utxoRefScript = Just $ GYPlutusScript alwaysSucceedsV3}
+              withdrawal = GYTxWdrl (stakeAddressFromCredential GYTestnetPreprod $ GYStakeCredentialByScript $ scriptHash alwaysSucceedsV3) 0
+          body <-
+            buildOn feeDijkstraParams era $
+              mintAndCreate
+                { partsOuts = []
+                , partsRefIns = utxosFromList [reference]
+                , partsWdrls = [withdrawal $ GYTxBuildWitnessPlutusScript (GYBuildPlutusScriptReference (utxoRef reference) alwaysSucceedsV3) unitRedeemer]
+                }
           witnessScripts body @?= 0
        | era <- [GYConway, GYDijkstra]
        ]
@@ -411,12 +426,16 @@ dijkstraLedgerTests =
           let signature = "8258206400a17ee58ce12a54c6edb7b964f0eb217e00dac75f2a47eccb6eedd02809a4584048bfa2dbf21514cafd1425b0072c67dd09cce82f5688169cff4761ca47e6557371ecc1ccbadde231dee179cf17d9dac29a61ac64ff9ef2dbd94968ec26301801"
           expected <- either assertFailure pure $ txWitFromHexBS $ "a100d9010281" <> signature
           txWitFromHexBS ("a200d9010281" <> signature <> "08d901028146450101002499") @?= Right expected
+       , testCase "The size of a simple script is that of its Conway encoding" $
+          scriptSize (GYSimpleScript plain) @?= BS.length (Api.serialiseToCBOR $ Api.SimpleScript $ simpleScriptToApi plain)
        , testCase "Something that is no transaction in either format" $
           case txFromCBOR "\x80" of
             Left _ -> pure ()
             Right tx -> assertFailure $ txToHex tx
        ]
  where
+  plain = RequireAllOf [RequireTimeAfter $ slotFromWord64 1_000, RequireMOf 1 [RequireSignature $ fromPubKeyHash $ fromJust $ addressToPubKeyHash mockOutAddress, RequireAnyOf []]]
+
   mintAndCreate =
     emptyParts
       { partsMint = Just (valueSingleton (GYToken (mintingPolicyId alwaysSucceedsV3) "A") 1, [(GYBuildPlutusScript $ GYBuildPlutusScriptInlined alwaysSucceedsV3, unitRedeemer)])
@@ -469,7 +488,35 @@ dijkstraFeatureTests =
             @?= feature 3 1 (GYAccountBalanceRange (Just 10) (Just 20))
        , testCase "Account balances and those of the ledger" $
           forM_ [accountBalanceAtLeast 5, accountBalanceBelow 5, accountBalanceExactly 5, accountBalanceExactly 0, accountBalanceAtLeast 5 <> accountBalanceBelow 9] $ \range ->
-            accountBalanceRangeFromLedger <$> accountBalanceRangeToLedger range @?= Just range
+            accountBalanceRangeFromLedger (accountBalanceRangeToLedger range) @?= range
+       , testCase "An account balance without bounds still asks for a registered account" $
+          accountBalanceRangeFromLedger (accountBalanceRangeToLedger $ GYAccountBalanceRange Nothing Nothing) @?= accountBalanceAtLeast 0
+       , testCase "Coin selection covers a direct deposit" $ do
+          Right (ins, _, _) <-
+            balanceTxStep
+              (mockBuildTxEnv @'PlutusV2 [valueFromLovelace 4_000_000, valueFromLovelace 4_000_000])
+              Nothing
+              []
+              []
+              mempty
+              mempty
+              0
+              mempty {gytxdfDirectDeposits = Map.singleton v4StakeAddress 5_000_000}
+              []
+              []
+              GYLargestFirstMultiAsset
+              1_000_000
+          length ins @?= 2
+       , testCase "The wallet pays a direct deposit, not the fee UTxO" $ do
+          let feeUtxo = collateralUtxo {utxoRef = txOutRefFromTuple (mockTxId, 7), utxoAddress = mockOutAddress, utxoValue = valueFromLovelace 10_000_000}
+          body <- buildDijkstra emptyParts {partsConfig = def {gytxecFeeUtxo = Just feeUtxo}, partsFeatures = mempty {gytxdfDirectDeposits = Map.singleton v4StakeAddress 3_000_000}}
+          sum [valueAda $ utxoValue utxo | utxo <- utxosToList $ txBodyUTxOs body, utxoAddress utxo == mockOutAddress] @?= 10_000_000 - txBodyFee body
+       , testCase "A guard that is given twice runs once, with the first redeemer" $ do
+          let guard redeemer = (GYBuildPlutusScript v4Script, redeemerFromPlutusData (redeemer :: Integer))
+              guarded guards = txToHex . unsignedTx <$> buildDijkstra emptyParts {partsFeatures = mempty {gytxdfGuards = guards}}
+          twice <- guarded [guard 1, guard 2]
+          once <- guarded [guard 1]
+          twice @?= once
        ]
  where
   refused name parts =
