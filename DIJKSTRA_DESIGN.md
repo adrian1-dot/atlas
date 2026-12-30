@@ -1,6 +1,6 @@
 # Design: transactions in the Conway or the Dijkstra format
 
-Status: option B with the library's existing patterns. The steps at the end are built. Nested transactions are not.
+Status: option B with the library's existing patterns. The steps at the end are built. Nested transactions are being built.
 
 ## Why
 
@@ -37,7 +37,7 @@ Two of them were wrong on a network that has forked, whatever we write: `queryCo
 `GYTx` and `GYTxBody` stay plain types that carry their era. It uses the two patterns that the library already has:
 
 - **The format is a runtime value, like in the move from Babbage to Conway.** `GYEra = GYConway | GYDijkstra` comes back as a field of `GYTxExtraConfiguration`, Conway by default. It can go again once every network has forked.
-- **Features are bound to a Plutus version in the types, like votes and proposals to V3.** Guards, direct deposits, balance checks and nested transactions need `VersionIsGreaterOrEqual v 'PlutusV4`, so they can not be combined with a V1 to V3 script.
+- **Features are bound to a Plutus version in the types, like votes and proposals to V3.** Guards, direct deposits and balance checks need `VersionIsGreaterOrEqual v 'PlutusV4`, so they can not be combined with a V1 to V3 script.
 
 The version `v` of a skeleton can not choose the format: it is only a minimum, so a `'PlutusV2` skeleton may have V4 scripts too.
 
@@ -58,44 +58,27 @@ The version `v` of a skeleton can not choose the format: it is only a minimum, s
 4. The private-testnet suite runs on a Conway and on a Dijkstra network. The existing tests use the Conway format on both, and `Test.Privnet.Dijkstra` the Dijkstra format.
 5. Guards, direct deposits and balance checks are one value, `GYTxDijkstraFeatures`, in the skeleton and in the builder. The Conway format refuses them with `GYBuildTxDijkstraFormatNeeded`, and also every simple script with a guard, even one that is only a reference script.
 
-## Nested transactions (proposal, not built)
+## Nested transactions
 
-A transaction can carry other, already signed transactions. The network accepts all of them or none. If a script of an inner transaction fails on chain, the outer one loses its collateral, so whoever includes a foreign transaction should run its scripts first. Two uses stand out:
+A transaction can carry other, already signed transactions. The network accepts all of them or none. The rules are those of [CIP-0118](https://github.com/cardano-foundation/CIPs/tree/master/CIP-0118) and of the ledger. We add none of our own, and leave checks to the ledger's code where it has them.
 
-- **Offers:** Alice signs "I give 100 tokens and want 50 ada". Anyone can put that into their own transaction and pay the 50 ada.
-- **Paid fees:** a user without ada signs a transaction, and somebody else puts it into theirs and pays the fee.
+### Rules
 
-### What the ledger does
-
-- Only the sum has to balance, not each transaction.
-- Inner transactions have no fee, no collateral and no transactions of their own. The outer one pays the fee and the collateral for all.
-- Every inner transaction needs at least one input of its own.
-- Every input must exist before the whole bundle, so one part can not spend an output of another part. Two parts can not spend the same output.
-- Inner transactions run Plutus V4 and simple scripts only (`UnsupportedScriptInSubTx`).
-- Whether the outer one may run V1 to V3 is unclear. CIP-0118 says in "New version" that a transaction with inner ones can not, and describes in "Using older PlutusV1 - PlutusV3 scripts" a special mode in which it can. The ledger implements that mode, and a node 12 accepts such transactions (`Test.Privnet.PlutusVersions`). We still take the strict reading for now: V4 only.
-- An inner transaction can name guards that the outer one must have (`requiredTopLevelGuards`): with a datum for a Plutus script, without one for a key or a simple script.
-- A script may be in the witnesses only if no part of the bundle carries it as a reference script.
+- The bundle has to balance, not each transaction in it. So an inner transaction can be an offer, or leave its fee and minimum ada to others.
+- Inner transactions have no fee, no collateral and no transactions of their own. The outer one pays the fee, and provides the collateral for every script. If a script fails, only the collateral is taken.
+- Every transaction needs an input of its own. Every input must exist before the bundle, and only one part can spend it.
+- Scripts are shared: a script in the witnesses, inputs, reference inputs or outputs of one part can be used by all. None may be in the witnesses if a part carries it as a reference script. Datums are not shared, but the outer transaction may have extra ones for the outputs and reference inputs of the inner ones.
+- An inner transaction can name guards that the outer one must have (`requiredTopLevelGuards`): with a datum for a Plutus script, without one for a key or a simple script. Whoever builds the outer transaction adds them, with the redeemers. Only these guards see the whole bundle.
+- Inner transactions run Plutus V4 and simple scripts only.
+- If the outer transaction runs a V1 to V3 script, it has to balance by itself, the inner ones have to balance each other, and the outer one can not use the features that are new in Dijkstra. The CIP says this in "Using older PlutusV1 - PlutusV3 scripts". Its section "New version" excludes such scripts next to inner transactions, but the ledger implements the former, and `Test.Privnet.PlutusVersions` shows that a node accepts it.
+- The size limit counts the whole bundle.
 - The outer transaction can have conditions on account balances before the bundle (`startingAccountBalanceIntervals`).
 
-`cardano-api` balances the outer transaction with finished inner ones inside. It neither balances an inner transaction nor calculates its script budgets. That part would be ours, and it has to happen before the inner transaction is signed.
-
-### Proposed interface
+### Interface
 
 - `GYSubTxBody` and `GYSubTx` (signed), with CBOR and hex functions. They are not a `GYTx`, because they can not be submitted alone.
-- `buildSubTxBody given wanted skeleton`: `given` is what the inner transaction leaves over for the others, and `wanted` is what it lacks. Coin selection and change work as usual, as if there were one more output with `given` and one more input with `wanted`. With both empty, it balances on its own, and the outer transaction only pays the fee. It always selects at least one real input.
-- `mustHaveSubTx :: GYSubTx -> GYTxSkeleton v`, for V4 skeletons. The balancing of the outer transaction then covers what the inner ones give and want.
-- `mustHaveTopLevelGuard` for inner transactions and `mustHaveStartingAccountBalance` for outer ones, both for V4 skeletons.
-- `obtainTxBodyContentBuildTx` keeps finished inner transactions as they are.
-
-### Also needed, whoever builds the transaction
-
-The mempool functions only look at the outer transaction. They have to count the inputs of inner transactions as spent and list their outputs. Otherwise the builder can pick a UTxO that a waiting transaction already spends.
-
-### Steps
-
-1. Read: the mempool functions, and functions that list the inner transactions of a `GYTxBody`.
-2. Carry: `mustHaveSubTx` with a finished inner transaction, including balance, fee, collateral, rebuilding, and leaving out scripts that another part of the bundle carries.
-3. Build: `buildSubTxBody` with coin selection, script budgets and signing.
-4. Top-level guards and starting balances.
-
-Each step gets unit tests and a test on the private Dijkstra network.
+- `mustHaveSubTx :: GYSubTx -> GYTxSkeleton v`, for every version, see the rules.
+- `buildSubTxBody given wanted skeleton`: `given` is what the inner transaction leaves over for the others, and `wanted` is what it lacks. Coin selection and change work as usual, as if there were one more output with `given` and one more input with `wanted`. We calculate the script budgets, because they are part of what is signed.
+- `mustHaveTopLevelGuard` for inner transactions, and `mustHaveStartingAccountBalance` for outer ones.
+- `obtainTxBodyContentBuildTx` keeps inner transactions as they are.
+- The mempool functions count the inputs of inner transactions as spent and list their outputs.
