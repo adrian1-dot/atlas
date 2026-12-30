@@ -9,11 +9,11 @@ license: Apache-2.0
 license-file: LICENSE
 copyright: (c) 2023 GYELD GMBH
 author: Lars Bruenjes
-maintainer: support@geniusyield.co
+maintainer: https://github.com/adrian1-dot/atlas/issues
 build-type: Simple
 category: Blockchain, Cardano, Framework
-homepage: https://github.com/geniusyield/atlas#readme
-bug-reports: https://github.com/geniusyield/atlas/issues
+homepage: https://github.com/adrian1-dot/atlas#readme
+bug-reports: https://github.com/adrian1-dot/atlas/issues
 data-dir: data
 data-files:
   compiled-scripts/*.bp
@@ -27,7 +27,7 @@ tested-with:
 
 source-repository head
   type: git
-  location: https://github.com/geniusyield/atlas
+  location: https://github.com/adrian1-dot/atlas
 
 common common
   default-language: GHC2021

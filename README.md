@@ -7,29 +7,22 @@
     <a href="https://atlas-app.io">
       <img src="https://img.shields.io/badge/-Documentation-blue?style=flat-square&logo=semantic-scholar&logoColor=white" />
     </a>
-    <a href="https://haddock.atlas-app.io/">
-      <img src="https://img.shields.io/badge/-Haddock-5E5184?style=flat-square&logo=haskell&logoColor=white" />
+    <a href="https://github.com/adrian1-dot/atlas/commits/main">
+      <img src="https://img.shields.io/github/commit-activity/m/adrian1-dot/atlas?style=flat-square&label=Commit%20Activity" />
     </a>
-    <a href="https://github.com/geniusyield/atlas/commits/main">
-      <img src="https://img.shields.io/github/commit-activity/m/geniusyield/atlas?style=flat-square&label=Commit%20Activity" />
+    <a href="https://github.com/adrian1-dot/atlas/blob/main/LICENSE">
+      <img src="https://img.shields.io/github/license/adrian1-dot/atlas?style=flat-square&label=Licence" />
     </a>
-    <a href="https://github.com/geniusyield/atlas/blob/main/LICENSE">
-      <img src="https://img.shields.io/github/license/geniusyield/atlas?style=flat-square&label=Licence" />
-    </a>
-    <a href="https://github.com/geniusyield/atlas/actions/workflows/build.yml?query=branch%3Amain">
-      <img src="https://img.shields.io/github/actions/workflow/status/geniusyield/atlas/build.yml?style=flat-square&branch=main&label=Build" />
+    <a href="https://github.com/adrian1-dot/atlas/actions/workflows/build.yml?query=branch%3Amain">
+      <img src="https://img.shields.io/github/actions/workflow/status/adrian1-dot/atlas/build.yml?style=flat-square&branch=main&label=Build" />
     </a>
     <a href="./CONTRIBUTING.md">
       <img src="https://img.shields.io/badge/PRs-welcome-brightgreen.svg?style=flat-square" />
     </a>
-    <a href="https://twitter.com/GeniusyieldO">
-      <img src="https://img.shields.io/badge/-%40GeniusYieldO-F3F1EF?style=flat-square&logo=twitter&logoColor=1D9BF0" />
-    </a>
-    <a href="https://discord.gg/TNHf4fs626">
-      <img src="https://img.shields.io/badge/-Discord-414EEC?style=flat-square&logo=discord&logoColor=white" />
-    </a>
   </p>
 </p>
+
+This is a maintained fork of [geniusyield/atlas](https://github.com/geniusyield/atlas). It supports cardano-node 12, the Dijkstra era and UTxO-RPC. Please report bugs and ask questions in the [issues of this repository](https://github.com/adrian1-dot/atlas/issues). [CHANGELOG.md](./CHANGELOG.md) lists what is different.
 
 ## Table of contents
 
@@ -41,13 +34,11 @@
 
 ## Documentation
 
-You can find the complete documentation [here](https://atlas-app.io/).
+You can find the documentation of the original project [here](https://atlas-app.io/). It does not cover the changes in this fork.
 
 ⚡ Learn how to leverage Atlas by building a complete end-to-end dApp: [Getting Started](https://atlas-app.io/getting-started).
 
-We welcome the community to help us improve the documentation by opening pull requests in [Atlas Docs](https://github.com/geniusyield/atlas-docs) repository.
-To dive deeper into the Atlas implementation, see its [Haddock](https://haddock.atlas-app.io/).
-
+To dive deeper into the Atlas implementation, build its Haddock with `cabal haddock`.
 
 ## Features
 

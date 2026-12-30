@@ -70,6 +70,7 @@ jobs:
         echo "ATLAS_VERSION=${ATLAS_VERSION}" >> $GITHUB_OUTPUT
     - name: Generate documentation (cabal haddock)
       run: cabal haddock --disable-documentation
+    # A release attaches this. The documentation is not published as a website.
     - name: Upload haddock documentation
       uses: actions/upload-pages-artifact@v3
       with:
