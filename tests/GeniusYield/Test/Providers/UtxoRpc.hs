@@ -7,6 +7,7 @@ import Control.Concurrent.Async (forConcurrently, race_, withAsync)
 import Control.Exception (SomeException, bracket, finally, throwIO, try)
 import Control.Lens ((?~))
 import Control.Monad (forM_, forever, unless, void)
+import Data.Bifunctor (first)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Base16 qualified as BS16
@@ -16,6 +17,7 @@ import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.Maybe (fromJust)
 import Data.Ratio (denominator, numerator, (%))
 import Data.Text (Text)
+import Data.Word (Word32, Word64)
 import Network.Socket qualified as Socket
 import Network.Socket.ByteString qualified as Socket (recv, sendAll)
 import Test.Tasty (TestTree, testGroup)
@@ -27,6 +29,7 @@ import Cardano.Api.Experimental.Tx qualified as Exp (TxOut (..))
 import Cardano.Api.Ledger qualified as Ledger
 import Cardano.Ledger.Api qualified as Ledger (DijkstraEra)
 import Cardano.Ledger.Core qualified as Ledger (eraProtVerLow)
+import Cardano.Slotting.Time (getRelativeTime)
 
 import Network.GRPC.Client (Timeout (..), TimeoutUnit (..), TimeoutValue (..))
 import Network.GRPC.Common
@@ -45,7 +48,7 @@ import Proto.Utxorpc.V1alpha.Submit.Submit_Fields qualified as PSF
 import Proto.Utxorpc.V1alpha.Sync.Sync qualified as PY
 import Proto.Utxorpc.V1alpha.Sync.Sync_Fields qualified as PYF
 
-import GeniusYield.Providers.Common (GYProviderException (..))
+import GeniusYield.Providers.Common (GYProviderException (..), previewEraHist)
 import GeniusYield.Providers.UtxoRpc
 import GeniusYield.Transaction.BodyContent (txOutToExp)
 import GeniusYield.Types
@@ -64,10 +67,85 @@ utxoRpcProviderTests =
     , txOutputTests
     , votingThresholdsTests
     , protocolVersionTests
+    , eraHistoryTests
     , pagingTests
     , awaitTests
     , reconnectTests
     ]
+
+--------------------------------------------------------------------------------
+-- Era history
+--------------------------------------------------------------------------------
+
+eraHistoryTests :: TestTree
+eraHistoryTests =
+  testGroup
+    "Era history"
+    [ testCase "A network that starts in Conway" $
+        [era "conway" (0, 0, 0) Nothing] `gives` [(0, 0, 0), (599, 599, 0), (6_000, 6_000, 10)]
+    , testCase "A network after a hard fork to Dijkstra, with one entry per protocol version" $
+        [ era "conway" (0, 0, 0) $ Just (600, 600, 1)
+        , era "conway" (600, 600, 1) $ Just (1_800, 1_800, 3)
+        , era "dijkstra" (1_800, 1_800, 3) Nothing
+        ]
+          `gives` [(700, 700, 1), (1_800, 1_800, 3), (2_400, 2_400, 4)]
+    , testCase "Slots of an earlier era have another length" $
+        [era "byron" (0, 0, 0) $ Just (2_000, 100, 2), era "conway" (2_000, 100, 2) Nothing] `gives` [(50, 1_000, 1), (100, 2_000, 2), (700, 2_600, 3)]
+    , testCase "The length of a slot is in seconds or in milliseconds" $ do
+        (`progress` 100) <$> convertEraHistory (genesis 1) [era "conway" (0, 0, 0) Nothing] @?= Right (Right (100, 0))
+        (`progress` 100) <$> convertEraHistory (genesis 200) [era "conway" (0, 0, 0) Nothing] @?= Right (Right (20, 0))
+    , testCase "Preview, whose first eras are empty" $
+        case convertEraHistory
+          (genesis 1_000 & PCF.epochLength .~ 86_400)
+          [ era "alonzo" (0, 0, 0) $ Just (259_200, 259_200, 3)
+          , era "babbage" (259_200, 259_200, 3) $ Just (55_814_400, 55_814_400, 646)
+          , era "conway" (55_814_400, 55_814_400, 646) Nothing
+          ] of
+          Left e -> assertFailure e
+          Right history -> forM_ [0, 259_199, 259_200, 55_814_400, 132_000_000] $ \slot ->
+            progress history slot @?= progress (Api.EraHistory previewEraHist) slot
+    , testCase "What we can not use" $ do
+        rejected [] "there are no eras"
+        rejected [era "babbage" (0, 0, 0) Nothing] "the last era is Babbage"
+        rejected [era "shelley" (1_728_000, 86_400, 4) $ Just (1_728_600, 87_000, 5), era "conway" (1_728_600, 87_000, 5) Nothing] "the first era does not start at slot 0"
+        rejected [era "alonzo" (0, 0, 0) $ Just (600, 600, 1), era "conway" (1_200, 1_200, 2) Nothing] "Alonzo does not end where the next era starts"
+        rejected [era "unheard-of" (0, 0, 0) Nothing] "unknown era \"unheard-of\""
+    ]
+ where
+  systemStart = 1_798_668_283
+
+  genesis :: Word32 -> PC.Genesis
+  genesis slotLength =
+    defMessage
+      & PCF.startTime
+      .~ systemStart
+      & PCF.epochLength
+      .~ 600
+      & PCF.slotLength
+      .~ slotLength
+      & PCF.securityParam
+      .~ 100
+      & PCF.activeSlotsCoeff
+      .~ (defMessage & PCF.numerator .~ 1 & PCF.denominator .~ 1)
+
+  -- Bounds are the seconds since the start, the slot and the epoch.
+  era :: Text -> (Word64, Word64, Word64) -> Maybe (Word64, Word64, Word64) -> PC.EraSummary
+  era name start end = defMessage & PCF.name .~ name & PCF.start .~ bound start & PCF.maybe'end .~ (bound <$> end)
+
+  bound (seconds, slot, epoch) = defMessage & PCF.time .~ 1000 * (systemStart + seconds) & PCF.slot .~ slot & PCF.epoch .~ epoch
+
+  -- Of a slot: the seconds since the start and the epoch
+  progress :: Api.EraHistory -> Word64 -> Either String (Rational, Word64)
+  progress history slot = first show $ do
+    (time, _) <- Api.getProgress (Api.SlotNo slot) history
+    (Api.EpochNo epoch, _, _) <- Api.slotToEpoch (Api.SlotNo slot) history
+    pure (toRational $ getRelativeTime time, epoch)
+
+  gives eras expected = case convertEraHistory (genesis 1_000) eras of
+    Left e -> assertFailure e
+    Right history -> forM_ expected $ \(slot, seconds, epoch) -> progress history slot @?= Right (seconds, epoch)
+
+  rejected eras message = either id (const "accepted") (convertEraHistory (genesis 1_000) eras) @?= message
 
 --------------------------------------------------------------------------------
 -- Paging

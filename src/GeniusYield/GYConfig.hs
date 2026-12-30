@@ -64,70 +64,34 @@ import GeniusYield.Types
 slotCachingTime :: NominalDiffTime
 slotCachingTime = 5
 
-{- | Era history for the 'GYUtxoRpc' provider, keyed by network.
+{- | The era history of the public networks, for the 'GYUtxoRpc' provider. 'Nothing' for the others: the server has to return it.
 
-UTxO-RPC's @ReadEraSummary@ (as served by Dolos) only reflects whatever
-era-boundary records the backing node has itself locally processed since it
-started tracking chain state -- it does not reconstruct the full historical
-era table the way a full node or Blockfrost's @/network/eras@ does (Dolos's
-own miniBF @/network/eras@ route performs this reconstruction; its
-gRPC/UTxO-RPC and Ogmios interfaces do not). Atlas' era interpreter is a
-fixed 7-slot (Byron..Conway) structure with no partial form, so a live
-response with fewer summaries can never be parsed into one. We supply the
-network's own permanent historical boundaries instead of asking the backing
-node for them; see 'GeniusYield.Providers.Common.preprodEraHist' et al.
+We do not ask the server on a public network. The past does not change there, and Dolos before 2.0 leaves out eras.
 
-__NOTE:__ must be updated on the next hardfork, same as the fixtures it
-draws on. 'GYPrivnet' has no fixed history to hardcode and is unsupported by
-this provider for that reason.
+__NOTE:__ must be updated if a hard fork changes the length of slots or epochs.
 -}
-utxoRpcNetworkEraHistory :: GYNetworkId -> IO Api.EraHistory
-utxoRpcNetworkEraHistory GYMainnet = pure $ Api.EraHistory mainnetEraHist
-utxoRpcNetworkEraHistory GYTestnetPreprod = pure $ Api.EraHistory preprodEraHist
-utxoRpcNetworkEraHistory GYTestnetPreview = pure $ Api.EraHistory previewEraHist
-utxoRpcNetworkEraHistory GYTestnetLegacy =
-  throwIO $
-    userError
-      "UTxO-RPC: no hardcoded era history available for GYTestnetLegacy; \
-      \the UtxoRpc provider only supports GYMainnet / GYTestnetPreprod / GYTestnetPreview"
-utxoRpcNetworkEraHistory (GYPrivnet _) =
-  throwIO $
-    userError
-      "UTxO-RPC: no hardcoded era history available for a private network (GYPrivnet); \
-      \the UtxoRpc provider only supports GYMainnet / GYTestnetPreprod / GYTestnetPreview"
+utxoRpcNetworkEraHistory :: GYNetworkId -> Maybe Api.EraHistory
+utxoRpcNetworkEraHistory = \case
+  GYMainnet -> Just $ Api.EraHistory mainnetEraHist
+  GYTestnetPreprod -> Just $ Api.EraHistory preprodEraHist
+  GYTestnetPreview -> Just $ Api.EraHistory previewEraHist
+  GYTestnetLegacy -> Nothing
+  GYPrivnet _ -> Nothing
 
-{- | PlutusV3 cost models for the 'GYUtxoRpc' provider, keyed by network.
+{- | The cost model for Plutus V3 of a network, for the 'GYUtxoRpc' provider. 'Nothing' if we have none: the server has to return it.
 
-Dolos derives "effective" cost models for the current epoch from the wrong
-protocol state, on both its minibf REST and gRPC/UTxO-RPC interfaces (same
-underlying bug either way) -- see
-'GeniusYield.Providers.Common.preprodPlutusV3CostModel' and upstream
-<https://github.com/txpipe/dolos/issues/1274 dolos#1274>. We supply the
-network's current PlutusV3 cost model instead of asking the backing node
-for it, same rationale as 'utxoRpcNetworkEraHistory' above.
+Dolos took it from the wrong protocol state, see 'GeniusYield.Providers.Common.preprodPlutusV3CostModel' and
+<https://github.com/txpipe/dolos/issues/1274 dolos#1274>.
 
-__NOTE:__ must be updated on the next hard fork that changes the PlutusV3
-cost model. 'GYPrivnet'/'GYTestnetLegacy' have no fixed model to hardcode
-and are unsupported by this provider, same as era history.
+__NOTE:__ must be updated on the next hard fork that changes the PlutusV3 cost model.
 -}
-utxoRpcNetworkPlutusV3CostModel :: GYNetworkId -> IO [Integer]
-utxoRpcNetworkPlutusV3CostModel GYMainnet = pure mainnetPlutusV3CostModel
-utxoRpcNetworkPlutusV3CostModel GYTestnetPreprod = pure preprodPlutusV3CostModel
-utxoRpcNetworkPlutusV3CostModel GYTestnetPreview =
-  throwIO $
-    userError
-      "UTxO-RPC: no hardcoded PlutusV3 cost model available for GYTestnetPreview yet; \
-      \the UtxoRpc provider only supports GYMainnet / GYTestnetPreprod for cost models"
-utxoRpcNetworkPlutusV3CostModel GYTestnetLegacy =
-  throwIO $
-    userError
-      "UTxO-RPC: no hardcoded PlutusV3 cost model available for GYTestnetLegacy; \
-      \the UtxoRpc provider only supports GYMainnet / GYTestnetPreprod for cost models"
-utxoRpcNetworkPlutusV3CostModel (GYPrivnet _) =
-  throwIO $
-    userError
-      "UTxO-RPC: no hardcoded PlutusV3 cost model available for a private network (GYPrivnet); \
-      \the UtxoRpc provider only supports GYMainnet / GYTestnetPreprod for cost models"
+utxoRpcNetworkPlutusV3CostModel :: GYNetworkId -> Maybe [Integer]
+utxoRpcNetworkPlutusV3CostModel = \case
+  GYMainnet -> Just mainnetPlutusV3CostModel
+  GYTestnetPreprod -> Just preprodPlutusV3CostModel
+  GYTestnetPreview -> Nothing
+  GYTestnetLegacy -> Nothing
+  GYPrivnet _ -> Nothing
 
 -- | Newtype with a custom show instance that prevents showing the contained data.
 newtype Confidential a = Confidential a
@@ -563,8 +527,6 @@ withLayer1Providers
                   , UtxoRpcApi.utxoRpcKeepAlive = keepAliveSettings urrcKeepAlivePingIntervalSec urrcIdleTimeoutSec
                   }
         provider <- UtxoRpcApi.mkUtxoRpc urconf
-        eraHistory <- utxoRpcNetworkEraHistory cfgNetworkId
-        plutusV3CostModel <- utxoRpcNetworkPlutusV3CostModel cfgNetworkId
 
         UtxoRpcApi.withUtxoRpcConnection urconf $ \conn -> do
           gySlotActions <-
@@ -575,8 +537,8 @@ withLayer1Providers
           gyGetParameters <-
             UtxoRpcApi.utxoRpcGetParameters
               provider
-              eraHistory
-              plutusV3CostModel
+              (utxoRpcNetworkEraHistory cfgNetworkId)
+              (utxoRpcNetworkPlutusV3CostModel cfgNetworkId)
 
           runProviders $ \gyLog' ->
             GYProviders
