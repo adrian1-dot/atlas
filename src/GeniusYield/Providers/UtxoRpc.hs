@@ -35,6 +35,7 @@ module GeniusYield.Providers.UtxoRpc (
   convertScriptNOfK,
   convertPParams,
   convertEraHistory,
+  systemStartFromGenesis,
   convertCostModels,
   convertPoolVotingThresholds,
   convertProtocolVersion,
@@ -45,10 +46,11 @@ import Cardano.Api qualified as Api
 import Cardano.Slotting.Slot qualified as CSlot
 import Cardano.Slotting.Time (SystemStart)
 import Control.Lens ((?~))
+import Data.Aeson qualified as Aeson
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Short qualified as SBS
-import Data.Time (NominalDiffTime)
+import Data.Time (NominalDiffTime, UTCTime)
 
 import GHC.Clock (getMonotonicTime)
 import GeniusYield.Providers.Common (GYProviderException (..), parseEraHist)
@@ -65,7 +67,7 @@ import Control.Monad (unless, when)
 import Data.Bifunctor (first)
 import Data.Functor ((<&>))
 import Data.Map.Strict qualified as Map
-import Data.Maybe (catMaybes, isJust)
+import Data.Maybe (catMaybes, isJust, listToMaybe)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as Text
@@ -138,7 +140,7 @@ import Proto.Utxorpc.V1alpha.Cardano.Cardano qualified as ProtoCardano
 
 import Cardano.Ledger.Plutus qualified as LedgerPlutus
 import Cardano.Slotting.Time qualified as CTime
-import Data.Time.Clock.POSIX (posixSecondsToUTCTime)
+import Data.Time.Clock.POSIX (posixSecondsToUTCTime, utcTimeToPOSIXSeconds)
 
 import Proto.Utxorpc.V1alpha.Query.Query_Fields qualified as Query_Fields
 
@@ -507,10 +509,15 @@ utxoRpcSystemStart :: UtxoRpc -> IO SystemStart
 utxoRpcSystemStart provider =
   withUtxoRpcConnection (utxoRpcConfig provider) $ \conn -> do
     genesis <- utxoRpcReadGenesis (utxoRpcDefaultTimeout $ utxoRpcConfig provider) conn
-    pure $
-      CTime.SystemStart $
-        posixSecondsToUTCTime $
-          fromIntegral (genesis ^. startTime)
+    either throwInvalid (pure . CTime.SystemStart) $ systemStartFromGenesis genesis
+
+-- | The start in the Shelley genesis. The one in the Byron genesis has no fractions of a second, which the start of a private network can have.
+systemStartFromGenesis :: Genesis -> Either String UTCTime
+systemStartFromGenesis genesis = case genesis ^. Cardano_Fields.systemStart of
+  "" -> Right $ posixSecondsToUTCTime $ fromIntegral $ genesis ^. startTime
+  time -> case Aeson.fromJSON $ Aeson.String time of
+    Aeson.Success start -> Right start
+    Aeson.Error _ -> Left $ "genesis has the system_start " <> show time
 
 --------------------------------------------------------------------------------
 -- EraHistory
@@ -542,8 +549,14 @@ convertEraHistory genesis summaries = do
   unless (activeSlots > 0) $ Left "active_slots_coeff in genesis is not above 0"
   unless (genesis ^. Cardano_Fields.epochLength > 0) $ Left "genesis has no epoch_length"
   slotLength <- slotLengthInGenesis
-  starts <- traverse (maybe (Left "an era has no start") (Right . bound) . (^. Cardano_Fields.maybe'start)) summaries
-  unless (take 1 starts == [Bound {boundTime = CTime.RelativeTime 0, boundSlot = 0, boundEpoch = 0, boundNextPerasRound = 0}]) $
+  systemStart <- toRational . utcTimeToPOSIXSeconds <$> systemStartFromGenesis genesis
+  listed <- traverse (maybe (Left "an era has no start") Right . (^. Cardano_Fields.maybe'start)) summaries
+  firstStart <- maybe (Left "there are no eras") Right $ listToMaybe listed
+  -- Servers round the start of the network, Dolos to seconds. So all times count from the start of the first era.
+  let firstTime = toInteger $ firstStart ^. Cardano_Fields.time
+      bound = boundFrom firstTime
+      starts = bound <$> listed
+  unless (firstStart ^. Cardano_Fields.slot == 0 && firstStart ^. Cardano_Fields.epoch == 0 && abs (firstTime % 1000 - systemStart) < 1) $
     Left "the first era does not start at slot 0 and the start time of genesis"
   let ends = fmap bound . (^. Cardano_Fields.maybe'end) <$> summaries
   unless (and $ zipWith (==) ends $ Just <$> drop 1 starts) $ Left "an era does not end where the next one starts"
@@ -582,9 +595,9 @@ convertEraHistory genesis summaries = do
   maybe (Left "the lengths of slots or epochs changed too often") Right $ parseEraHist id $ replicate (7 - length eras) empty' <> eras
  where
   -- The time is an absolute one, in milliseconds.
-  bound b =
+  boundFrom firstTime b =
     Bound
-      { boundTime = CTime.RelativeTime $ fromRational $ (toInteger (b ^. Cardano_Fields.time) - 1000 * toInteger (genesis ^. startTime)) % 1000
+      { boundTime = CTime.RelativeTime $ fromRational $ (toInteger (b ^. Cardano_Fields.time) - firstTime) % 1000
       , boundSlot = CSlot.SlotNo $ b ^. Cardano_Fields.slot
       , boundEpoch = CSlot.EpochNo $ b ^. Cardano_Fields.epoch
       , boundNextPerasRound = 0

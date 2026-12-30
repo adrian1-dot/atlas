@@ -18,6 +18,7 @@ import Data.Map.Strict qualified as Map
 import Data.Maybe (fromJust)
 import Data.Ratio (denominator, numerator, (%))
 import Data.Text (Text)
+import Data.Time.Clock.POSIX (posixSecondsToUTCTime)
 import Data.Word (Word32, Word64)
 import Network.Socket qualified as Socket
 import Network.Socket.ByteString qualified as Socket (recv, sendAll)
@@ -100,6 +101,14 @@ eraHistoryTests =
     , testCase "The length of a slot is in seconds or in milliseconds" $
         forM_ [(1, Right (100, 0)), (20, Right (2_000, 0)), (100, Right (10, 0)), (200, Right (20, 0))] $ \(slotLength, expected) ->
           (`progress` 100) <$> convertEraHistory (genesis slotLength) [era "conway" (0, 0, 0) Nothing] @?= Right expected
+    , testCase "The start of the network has a fraction of a second, which the server may round" $ do
+        let start = "2026-12-30T22:04:43.6Z" -- of which start_time has the seconds
+            history milliseconds = convertEraHistory (genesis 1_000 & PCF.systemStart .~ start) [conway & PCF.start . PCF.time .~ 1000 * systemStart + milliseconds]
+        systemStartFromGenesis (genesis 1_000 & PCF.systemStart .~ start) @?= Right (posixSecondsToUTCTime $ fromIntegral systemStart + 0.6)
+        systemStartFromGenesis (genesis 1_000) @?= Right (posixSecondsToUTCTime $ fromIntegral systemStart)
+        either id (const "accepted") (systemStartFromGenesis $ genesis 1_000 & PCF.systemStart .~ "soon") @?= "genesis has the system_start \"soon\""
+        forM_ [0, 600, 1_000] $ \milliseconds -> (`progress` 700) <$> history milliseconds @?= Right (Right (700, 1))
+        either id (const "accepted") (history 1_600) @?= noStart
     , testCase "Preview, whose first eras are empty" $
         case convertEraHistory
           (genesis 1_000 & PCF.epochLength .~ 86_400)
@@ -111,9 +120,10 @@ eraHistoryTests =
           Right history -> forM_ [0, 259_199, 259_200, 55_814_400, 132_000_000] $ \slot ->
             progress history slot @?= progress (Api.EraHistory previewEraHist) slot
     , testCase "What we can not use" $ do
-        rejected (genesis 1_000) [] noStart
+        rejected (genesis 1_000) [] "there are no eras"
         rejected (genesis 1_000) [era "shelley" (1_728_000, 86_400, 4) $ Just (1_728_600, 87_000, 5), era "conway" (1_728_600, 87_000, 5) Nothing] noStart
         rejected (genesis 1_000) [era "conway" (1, 0, 0) Nothing] noStart
+        rejected (genesis 1_000) [era "conway" (0, 0, 1) Nothing] noStart
         rejected (genesis 1_000) [defMessage] "an era has no start"
         rejected (genesis 1_000) [era "alonzo" (0, 0, 0) $ Just (600, 600, 1), era "conway" (1_200, 1_200, 2) Nothing] "an era does not end where the next one starts"
         rejected (genesis 1_000) [era "babbage" (0, 0, 0) $ Just (600, 600, 0), era "conway" (600, 600, 0) Nothing] "the bounds of an era do not fit together"
