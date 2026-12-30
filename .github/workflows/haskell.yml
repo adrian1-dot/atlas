@@ -85,6 +85,9 @@ jobs:
           ${{ runner.os }}-build-cabal-store-
 
     - name: Install LIBSODIUM
+      env:
+        # Keeps the config.guess and config.sub of autotools. The script would download others, and breaks when that server is down.
+        DO_NOT_UPDATE_CONFIG_SCRIPTS: 1
       run: |
         git clone https://github.com/input-output-hk/libsodium
         cd libsodium
