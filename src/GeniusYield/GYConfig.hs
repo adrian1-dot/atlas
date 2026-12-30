@@ -170,12 +170,8 @@ ride along on 'GYCoreProviderInfo's auto-derived 'FromJSON' -- a
 The resulting policy grows the delay exponentially from
 (urrcDelayLoSec, urrcDelayHiSec) by urrcExponent each attempt, capped at
 urrcDelayCapSec, and retries indefinitely at the capped rate rather than
-giving up after a fixed attempt count. Matches the established pattern in
-this org for Dolos/UTxO-RPC consumers with no reliable orchestrator
-restart backstop -- see andamioscan's watcher.go (issue #78: capped, not
-attempt-limited, "giving up would silently stop indexing") and
-andamio-sponsorship-sidecar's background-consolidation backoff (60s cap,
-never exits on exhaustion). See
+giving up after a fixed attempt count: a long-running service that stops
+trying would silently stay without a provider. See
 'GeniusYield.Providers.UtxoRpc.exponentialBackoff' if you specifically
 want the bounded-attempts version instead (build 'UtxoRpcConfig' directly).
 -}

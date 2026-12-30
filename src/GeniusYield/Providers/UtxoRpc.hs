@@ -1902,7 +1902,7 @@ utxoRpcAwaitTxConfirmed _provider uc params@GYAwaitTxParameters {..} txId = do
   -- call has no 'callTimeout' (see the note at its call site), so it can
   -- never observe 'GrpcDeadlineExceeded' to rebuild on. Parked pending a
   -- decision on a separate, longer timeout for this specifically
-  -- long-running wait; see andamio-atlas-api-v2#81.
+  -- long-running wait.
   conn <- readMVar (ucConnVar uc)
   serverStreaming
     conn
