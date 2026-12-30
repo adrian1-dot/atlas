@@ -419,6 +419,7 @@ test-suite atlas-privnet-tests
     GeniusYield.Test.Privnet.Blueprint
     GeniusYield.Test.Privnet.Committee
     GeniusYield.Test.Privnet.DRep
+    GeniusYield.Test.Privnet.Dijkstra
     GeniusYield.Test.Privnet.FeeTracking
     GeniusYield.Test.Privnet.Gov
     GeniusYield.Test.Privnet.RefInput
@@ -439,6 +440,7 @@ test-suite atlas-privnet-tests
     base16-bytestring,
     bytestring,
     containers,
+    data-default,
     file-embed,
     lens,
     plutus-tx,

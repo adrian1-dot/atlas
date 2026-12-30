@@ -108,7 +108,7 @@ silenceHeadersMaestroClientError other = other
 -- | Submits a 'GYTx'.
 maestroSubmitTx :: Bool -> Maestro.MaestroEnv 'Maestro.V1 -> GYSubmitTx
 maestroSubmitTx useTurboSubmit env tx = do
-  txId <- handleMaestroSubmitError <=< try $ let txCbor = Api.serialiseToCBOR $ txToApi tx in if useTurboSubmit then Maestro.turboSubmitAndMonitorTx env txCbor else Maestro.submitAndMonitorTx env txCbor
+  txId <- handleMaestroSubmitError <=< try $ let txCbor = txToCBOR tx in if useTurboSubmit then Maestro.turboSubmitAndMonitorTx env txCbor else Maestro.submitAndMonitorTx env txCbor
   either
     (throwIO . MspvDeserializeFailure "SubmitTx" . DeserializeErrorHex . Text.pack)
     pure
@@ -493,7 +493,7 @@ maestroQueryUtxo env =
 maestroProtocolParams :: Maestro.MaestroEnv 'Maestro.V1 -> IO ApiProtocolParameters
 maestroProtocolParams env = do
   Maestro.ProtocolParameters {..} <- handleMaestroError "ProtocolParams" <=< try $ Maestro.getTimestampedData <$> Maestro.getProtocolParameters env
-  evaluate . force $
+  fmap ConwayProtocolParameters . evaluate . force $
     Ledger.PParams $
       ConwayPParams
         { cppTxFeePerByte = THKD $ Api.L.CoinPerByte $ coin "cppTxFeePerByte" $ toInteger protocolParametersMinFeeCoefficient

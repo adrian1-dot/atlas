@@ -815,7 +815,7 @@ ogmiosProtocolParameters env = do
     handleOgmiosError fn
       <=< runOgmiosClient env
       $ protocolParams (OgmiosRequest OgmiosPP)
-  evaluate $ force $ Ledger.PParams $ pparamsFromOgmios ogmiosPParams
+  fmap ConwayProtocolParameters $ evaluate $ force $ Ledger.PParams $ pparamsFromOgmios ogmiosPParams
  where
   fn = "ogmiosProtocolParameters"
 

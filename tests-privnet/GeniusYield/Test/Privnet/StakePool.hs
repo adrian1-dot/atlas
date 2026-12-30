@@ -32,7 +32,7 @@ exerciseStakePool ctx info = do
       stakePoolOwnerVKH = verificationKeyHash $ getVerificationKey stakeOwnerSKey
       stakeRAVKH = verificationKeyHash $ getVerificationKey stakeRA
   info $ "Generated stakePool key: " <> show stakePoolSKey <> ", with verification key hash: " <> show stakePoolVKH
-  pp <- ctxRunQuery ctx protocolParams
+  pp <- conwayProtocolParameters <$> ctxRunQuery ctx protocolParams
   info $ "Pool deposit: " <> show (pp ^. ppPoolDepositL)
   let fundUser = ctxUserF ctx
       poolParams =

@@ -21,18 +21,20 @@ module GeniusYield.Transaction.Common (
 
 import Cardano.Api qualified as Api
 import Cardano.Api.Experimental qualified as Exp
-import Cardano.Api.Experimental.Era (LedgerEra)
 import Cardano.Api.Experimental.Tx qualified as Exp
+import Cardano.Ledger.Api qualified as Ledger
 import Cardano.Ledger.Coin qualified as Ledger
+import Control.Applicative ((<|>))
 import Data.Default (Default (..))
 import GeniusYield.Imports
+import GeniusYield.Transaction.BodyContent
 import GeniusYield.Transaction.CBOR
 import GeniusYield.Types.Address
 import GeniusYield.Types.BuildScript
 import GeniusYield.Types.BuildWitness
 import GeniusYield.Types.Era
 import GeniusYield.Types.Governance (GYProposalProcedurePB, GYTxVotingProcedures)
-import GeniusYield.Types.ProtocolParameters (ApiProtocolParameters)
+import GeniusYield.Types.ProtocolParameters
 import GeniusYield.Types.PubKeyHash
 import GeniusYield.Types.Redeemer
 import GeniusYield.Types.Script
@@ -86,7 +88,9 @@ utxoToTxInDetailed utxo witns = GYTxInDetailed (GYTxIn (utxoRef utxo) witns) (ut
 
 -- | Extra configuration for transaction building.
 data GYTxExtraConfiguration v = GYTxExtraConfiguration
-  { gytxecUtxoInputMapper :: GYUTxO -> GYTxInDetailed v
+  { gytxecEra :: GYEra
+  -- ^ The era whose format the transaction has, 'GYConway' by default. A network accepts the Dijkstra format from its Dijkstra hard fork on, and still accepts the Conway format then. Plutus V4 scripts need the Dijkstra format.
+  , gytxecUtxoInputMapper :: GYUTxO -> GYTxInDetailed v
   -- ^ When coin selection selects additional UTxOs, this function is used to map them to 'GYTxInDetailed'. This in particular is useful, when inputs are selected from a contract based wallet.
   , gytxecPreBodyContentMapper :: forall era. Exp.Era era -> Exp.TxBodyContent (LedgerEra era) -> Exp.TxBodyContent (LedgerEra era)
   -- ^ This function is called on the 'Exp.TxBodyContent' before submitting it to 'makeTransactionBodyAutoBalanceWrapper'.
@@ -99,7 +103,8 @@ data GYTxExtraConfiguration v = GYTxExtraConfiguration
 instance Default (GYTxExtraConfiguration v) where
   def =
     GYTxExtraConfiguration
-      { gytxecUtxoInputMapper = \GYUTxO {utxoRef, utxoAddress, utxoValue, utxoOutDatum, utxoRefScript} ->
+      { gytxecEra = GYConway
+      , gytxecUtxoInputMapper = \GYUTxO {utxoRef, utxoAddress, utxoValue, utxoOutDatum, utxoRefScript} ->
           GYTxInDetailed
             { -- It is assumed the 'GYUTxOs' arg designates key wallet utxos.
               gyTxInDet = GYTxIn utxoRef GYTxInWitnessKey
@@ -165,8 +170,10 @@ data GYBuildTxError
       !Natural
   | -- | Couldn't find a UTxO to use as collateral.
     GYBuildTxNoSuitableCollateral
-  | -- | The transaction runs a Plutus V4 script, or one of its inputs, reference inputs or outputs has one as reference script. The Conway format cannot represent that.
+  | -- | The transaction runs a Plutus V4 script, or one of its inputs, reference inputs or outputs has one as reference script. The Conway format cannot represent that, see 'gytxecEra'.
     GYBuildTxPlutusV4NotSupported
+  | -- | A transaction in the Dijkstra format needs the protocol parameters of that era. The provider returned those of the Conway era, because the network has not forked yet or because the provider does not support them.
+    GYBuildTxDijkstraParametersMissing
   | GYBuildTxCborSimplificationError !CborSimplificationError
 
 deriving stock instance Show GYBuildTxError
@@ -179,10 +186,18 @@ minimumApiUTxO :: ApiProtocolParameters -> Api.TxOut Api.CtxTx ApiEra -> Natural
 minimumApiUTxO pp txOut =
   fromInteger $
     coerce $
-      Api.calculateMinimumUTxO Api.ShelleyBasedEraConway pp txOut
+      Api.calculateMinimumUTxO Api.ShelleyBasedEraConway (conwayProtocolParameters pp) txOut
 
 minimumUTxO :: ApiProtocolParameters -> GYTxOut v -> Natural
-minimumUTxO pp = minimumApiUTxO pp . txOutToApi
+minimumUTxO pp txOut = case pp of
+  ConwayProtocolParameters pp' -> go Exp.ConwayEra pp'
+  DijkstraProtocolParameters pp' -> go Exp.DijkstraEra pp'
+ where
+  go :: forall era. Exp.IsEra era => Exp.Era era -> Ledger.PParams (LedgerEra era) -> Natural
+  go era pp' = Exp.obtainCommonConstraints era $ case txOutToExp @era txOut <|> txOutToExp @era txOut {gyTxOutRefS = Nothing} of
+    Just (Exp.TxOut out, _) -> fromInteger $ Ledger.unCoin $ Ledger.getMinCoinTxOut pp' out
+    -- Only a script that the era does not support makes the conversion fail.
+    Nothing -> error "absurd: an output without a script can be converted"
 
 adjustTxOut :: (GYTxOut v -> Natural) -> GYTxOut v -> GYTxOut v
 adjustTxOut minimumUTxOF = helper

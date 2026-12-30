@@ -814,100 +814,101 @@ convertPParams plutusV3CostModel pparams = do
       (pparams ^. Cardano_Fields.maybe'drepVotingThresholds)
 
   pure $
-    Ledger.PParams $
-      ConwayPParams
-        { cppTxFeePerByte =
-            THKD $ Api.L.CoinPerByte minFeeA
-        , cppTxFeeFixed =
-            THKD minFeeB
-        , cppMaxBBSize =
-            THKD $
-              fromIntegral $
-                pparams ^. Cardano_Fields.maxBlockBodySize
-        , cppMaxTxSize =
-            THKD $
-              fromIntegral $
-                pparams ^. Cardano_Fields.maxTxSize
-        , cppMaxBHSize =
-            THKD $
-              fromIntegral $
-                pparams ^. Cardano_Fields.maxBlockHeaderSize
-        , cppKeyDeposit =
-            THKD keyDeposit
-        , cppPoolDeposit =
-            THKD poolDeposit
-        , cppEMax =
-            THKD $
-              Ledger.EpochInterval $
+    ConwayProtocolParameters $
+      Ledger.PParams $
+        ConwayPParams
+          { cppTxFeePerByte =
+              THKD $ Api.L.CoinPerByte minFeeA
+          , cppTxFeeFixed =
+              THKD minFeeB
+          , cppMaxBBSize =
+              THKD $
                 fromIntegral $
-                  pparams ^. Cardano_Fields.poolRetirementEpochBound
-        , cppNOpt =
-            THKD $
-              fromIntegral $
-                pparams ^. Cardano_Fields.desiredNumberOfPools
-        , cppA0 =
-            THKD poolInfluence
-        , cppRho =
-            THKD monetaryExpansion
-        , cppTau =
-            THKD treasuryExpansion
-        , cppProtocolVersion =
-            protocolVersion
-        , cppMinPoolCost =
-            THKD minPoolCost
-        , cppCoinsPerUTxOByte =
-            THKD $
-              Api.L.CoinPerByte coinsPerUtxoByte
-        , cppCostModels =
-            THKD costModels
-        , cppPrices =
-            THKD prices
-        , cppMaxTxExUnits =
-            THKD maxTxExUnits
-        , cppMaxBlockExUnits =
-            THKD maxBlockExUnits
-        , cppMaxValSize =
-            THKD $
-              fromIntegral $
-                pparams ^. Cardano_Fields.maxValueSize
-        , cppCollateralPercentage =
-            THKD $
-              fromIntegral $
-                pparams ^. Cardano_Fields.collateralPercentage
-        , cppMaxCollateralInputs =
-            THKD $
-              fromIntegral $
-                pparams ^. Cardano_Fields.maxCollateralInputs
-        , cppPoolVotingThresholds =
-            THKD poolVotingThresholds
-        , cppDRepVotingThresholds =
-            THKD drepVotingThresholds
-        , cppCommitteeMinSize =
-            THKD $
-              fromIntegral $
-                pparams ^. Cardano_Fields.minCommitteeSize
-        , cppCommitteeMaxTermLength =
-            THKD $
-              Ledger.EpochInterval $
+                  pparams ^. Cardano_Fields.maxBlockBodySize
+          , cppMaxTxSize =
+              THKD $
                 fromIntegral $
-                  pparams ^. Cardano_Fields.committeeTermLimit
-        , cppGovActionLifetime =
-            THKD $
-              Ledger.EpochInterval $
+                  pparams ^. Cardano_Fields.maxTxSize
+          , cppMaxBHSize =
+              THKD $
                 fromIntegral $
-                  pparams ^. Cardano_Fields.governanceActionValidityPeriod
-        , cppGovActionDeposit =
-            THKD govActionDeposit
-        , cppDRepDeposit =
-            THKD drepDeposit
-        , cppDRepActivity =
-            THKD $
-              Ledger.EpochInterval $
+                  pparams ^. Cardano_Fields.maxBlockHeaderSize
+          , cppKeyDeposit =
+              THKD keyDeposit
+          , cppPoolDeposit =
+              THKD poolDeposit
+          , cppEMax =
+              THKD $
+                Ledger.EpochInterval $
+                  fromIntegral $
+                    pparams ^. Cardano_Fields.poolRetirementEpochBound
+          , cppNOpt =
+              THKD $
                 fromIntegral $
-                  pparams ^. Cardano_Fields.drepInactivityPeriod
-        , cppMinFeeRefScriptCostPerByte =
-            THKD minFeeRefScriptCostPerByte
-        }
+                  pparams ^. Cardano_Fields.desiredNumberOfPools
+          , cppA0 =
+              THKD poolInfluence
+          , cppRho =
+              THKD monetaryExpansion
+          , cppTau =
+              THKD treasuryExpansion
+          , cppProtocolVersion =
+              protocolVersion
+          , cppMinPoolCost =
+              THKD minPoolCost
+          , cppCoinsPerUTxOByte =
+              THKD $
+                Api.L.CoinPerByte coinsPerUtxoByte
+          , cppCostModels =
+              THKD costModels
+          , cppPrices =
+              THKD prices
+          , cppMaxTxExUnits =
+              THKD maxTxExUnits
+          , cppMaxBlockExUnits =
+              THKD maxBlockExUnits
+          , cppMaxValSize =
+              THKD $
+                fromIntegral $
+                  pparams ^. Cardano_Fields.maxValueSize
+          , cppCollateralPercentage =
+              THKD $
+                fromIntegral $
+                  pparams ^. Cardano_Fields.collateralPercentage
+          , cppMaxCollateralInputs =
+              THKD $
+                fromIntegral $
+                  pparams ^. Cardano_Fields.maxCollateralInputs
+          , cppPoolVotingThresholds =
+              THKD poolVotingThresholds
+          , cppDRepVotingThresholds =
+              THKD drepVotingThresholds
+          , cppCommitteeMinSize =
+              THKD $
+                fromIntegral $
+                  pparams ^. Cardano_Fields.minCommitteeSize
+          , cppCommitteeMaxTermLength =
+              THKD $
+                Ledger.EpochInterval $
+                  fromIntegral $
+                    pparams ^. Cardano_Fields.committeeTermLimit
+          , cppGovActionLifetime =
+              THKD $
+                Ledger.EpochInterval $
+                  fromIntegral $
+                    pparams ^. Cardano_Fields.governanceActionValidityPeriod
+          , cppGovActionDeposit =
+              THKD govActionDeposit
+          , cppDRepDeposit =
+              THKD drepDeposit
+          , cppDRepActivity =
+              THKD $
+                Ledger.EpochInterval $
+                  fromIntegral $
+                    pparams ^. Cardano_Fields.drepInactivityPeriod
+          , cppMinFeeRefScriptCostPerByte =
+              THKD minFeeRefScriptCostPerByte
+          }
 
 convertCoin ::
   String ->
@@ -1883,7 +1884,7 @@ utxoRpcSubmitTx provider uc tx = do
       & Submit_Fields.tx
       .~ ( defMessage
             & Submit_Fields.raw
-            .~ Api.serialiseToCBOR (txToApi tx)
+            .~ txToCBOR tx
          )
 
 --------------------------------------------------------------------------------

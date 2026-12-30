@@ -115,8 +115,8 @@ blockfrostSubmitTx proj tx = do
         . Blockfrost.submitTx
         . Blockfrost.CBORString
         . LBS.fromStrict
-        . Api.serialiseToCBOR
-      $ txToApi tx
+        . txToCBOR
+      $ tx
   either
     (throwIO . BlpvDeserializeFailure locationIdent . DeserializeErrorHex . Text.pack)
     pure
@@ -417,7 +417,7 @@ blockfrostProtocolParams proj = do
   Blockfrost.ProtocolParams {..} <-
     Blockfrost.runBlockfrost proj Blockfrost.getLatestEpochProtocolParams
       >>= handleBlockfrostError "ProtocolParams"
-  evaluate . force $
+  fmap ConwayProtocolParameters . evaluate . force $
     Ledger.PParams $
       ConwayPParams
         { cppTxFeePerByte = THKD $ Api.L.CoinPerByte $ coin "cppTxFeePerByte" _protocolParamsMinFeeA

@@ -28,7 +28,6 @@ module GeniusYield.Providers.Node (
 import Cardano.Api qualified as Api
 import Cardano.Api.Ledger qualified as Ledger
 import Cardano.Ledger.Api.State.Query qualified as Ledger
-import Cardano.Ledger.Core qualified as Ledger (downgradePParams)
 import Cardano.Slotting.Time (SystemStart)
 import Control.Exception (throwIO)
 import Data.Map.Strict qualified as Map
@@ -37,7 +36,7 @@ import Data.Sequence qualified as Seq
 import Data.Set qualified as Set
 import Data.Text qualified as Txt
 import GeniusYield.CardanoApi.Query
-import GeniusYield.Providers.Common (GYProviderException (..), SubmitTxException (SubmitTxException), makeLastEraEndUnbounded)
+import GeniusYield.Providers.Common (SubmitTxException (SubmitTxException), makeLastEraEndUnbounded)
 import GeniusYield.Types
 
 -------------------------------------------------------------------------------
@@ -45,11 +44,11 @@ import GeniusYield.Types
 -------------------------------------------------------------------------------
 
 nodeSubmitTx :: Api.LocalNodeConnectInfo -> GYSubmitTx
-nodeSubmitTx info tx = do
+nodeSubmitTx info tx@(GYTx era apiTx) = do
   -- The node also accepts transactions of the era before its own.
-  res <- Api.submitTxToNodeLocal info $ Api.TxInMode Api.ShelleyBasedEraConway (txToApi tx)
+  res <- Api.submitTxToNodeLocal info $ Api.TxInMode (Api.convert era) apiTx
   case res of
-    Api.TxSubmitSuccess -> return $ txIdFromApi $ Api.getTxId $ Api.getTxBody $ txToApi tx
+    Api.TxSubmitSuccess -> return $ txBodyTxId $ getTxBody tx
     Api.TxSubmitFail err -> throwIO $ SubmitTxException $ Txt.pack $ show err
     Api.TxSubmitError err -> throwIO err
 
@@ -79,15 +78,11 @@ nodeSlotActions info =
 nodeGetParameters :: Api.LocalNodeConnectInfo -> IO GYGetParameters
 nodeGetParameters info = makeGetParameters (nodeGetProtocolParameters info) (systemStart info) (eraHistory info) (nodeGetSlotOfCurrentBlock info)
 
--- | In the Dijkstra era, the parameters that the Conway era does not have are left out.
 nodeGetProtocolParameters :: Api.LocalNodeConnectInfo -> IO ApiProtocolParameters
-nodeGetProtocolParameters info = either id (Ledger.downgradePParams ()) <$> queryInEra info Api.QueryProtocolParameters Api.QueryProtocolParameters
+nodeGetProtocolParameters info = either ConwayProtocolParameters DijkstraProtocolParameters <$> queryInEra info Api.QueryProtocolParameters Api.QueryProtocolParameters
 
 nodeGetGovState :: Api.LocalNodeConnectInfo -> IO (Maybe GYGovState)
-nodeGetGovState info =
-  queryInEra info Api.QueryGovState Api.QueryGovState >>= \case
-    Left govState' -> pure $ Just $ govStateFromLedger govState'
-    Right _ -> throwIO $ GYProviderUnsupportedOperation "Node" "gyGetGovState in the Dijkstra era"
+nodeGetGovState info = Just . either govStateFromLedger govStateFromDijkstraLedger <$> queryInEra info Api.QueryGovState Api.QueryGovState
 
 nodeGetDRepState :: Api.LocalNodeConnectInfo -> GYCredential 'GYKeyRoleDRep -> IO (Maybe GYDRepState)
 nodeGetDRepState info drep = do
@@ -149,6 +144,7 @@ nodeMempoolTxs info = do
     finaliseAcc = reverse
   getGYTx :: Api.TxInMode -> Maybe GYTx
   getGYTx (Api.TxInMode Api.ShelleyBasedEraConway tx) = Just $ txFromApi tx
+  getGYTx (Api.TxInMode Api.ShelleyBasedEraDijkstra tx) = Just $ txFromApi tx
   getGYTx _anyOther = Nothing
 
 -------------------------------------------------------------------------------

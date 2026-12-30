@@ -103,6 +103,7 @@ module GeniusYield.TxBuilder.Class (
   skeletonToRefScriptsORefs,
   wrapReqWithTimeLog,
   wt,
+  GYTxBodyContent (..),
   obtainTxBodyContentBuildTx,
   obtainTxBodyContentBuildTx',
 ) where
@@ -1058,19 +1059,22 @@ updateOwnUtxosChaining ownAddrs txBody utxos = utxosRemoveTxOutRefs (Set.fromLis
   txOuts = txBodyUTxOs txBody
   txOutsOwn = filterUTxOs (\GYUTxO {utxoAddress} -> utxoAddress `Set.member` ownAddrs) txOuts
 
+-- | The content of a transaction body, in the format of the Conway or the Dijkstra era.
+data GYTxBodyContent = forall era. Exp.IsEra era => GYTxBodyContent !(Exp.Era era) !(Exp.TxBodyContent (LedgerEra era))
+
 -- | See 'obtainTxBodyContentBuildTx'' for details.
-obtainTxBodyContentBuildTx :: forall m. GYTxSpecialQueryMonad m => GYTxBody -> m (Exp.TxBodyContent (LedgerEra ApiEra))
+obtainTxBodyContentBuildTx :: forall m. GYTxSpecialQueryMonad m => GYTxBody -> m GYTxBodyContent
 obtainTxBodyContentBuildTx txBody = fst <$> obtainTxBodyContentBuildTx' txBody
 
-{- | Obtain the 'Exp.TxBodyContent' that builds the given 'GYTxBody'. Also returns the set of UTxOs used as input in this transaction (reference and spending inputs).
+{- | Obtain the content that builds the given 'GYTxBody'. Also returns the set of UTxOs used as input in this transaction (reference and spending inputs).
 
 __CAUTION__: This does not account for voting procedures and proposal procedures present inside the original transaction.
 -}
-obtainTxBodyContentBuildTx' :: forall m. GYTxSpecialQueryMonad m => GYTxBody -> m (Exp.TxBodyContent (LedgerEra ApiEra), GYUTxOs)
-obtainTxBodyContentBuildTx' body = do
-  let CApi.ShelleyTx _ ltx = txToApi $ unsignedTx body
-  pp <- protocolParams
-  rebuildTxBodyContent (Exp.useEra @ApiEra) pp (Exp.UnsignedTx ltx)
+obtainTxBodyContentBuildTx' :: forall m. GYTxSpecialQueryMonad m => GYTxBody -> m (GYTxBodyContent, GYUTxOs)
+obtainTxBodyContentBuildTx' body = case unsignedTx body of
+  GYTx era (CApi.ShelleyTx _ ltx) -> do
+    pp <- maybe (throwError $ GYBuildTxException GYBuildTxDijkstraParametersMissing) pure . protocolParametersInEra era =<< protocolParams
+    first (GYTxBodyContent era) <$> rebuildTxBodyContent era pp (Exp.obtainCommonConstraints era $ Exp.UnsignedTx ltx)
 
 rebuildTxBodyContent ::
   forall era m.

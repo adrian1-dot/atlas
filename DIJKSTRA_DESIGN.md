@@ -1,6 +1,6 @@
 # Design: transactions in the Conway or the Dijkstra format
 
-Status: decided, option B with the library's existing patterns. Not built yet.
+Status: option B with the library's existing patterns, built.
 
 ## Why
 

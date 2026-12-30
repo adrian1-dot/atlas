@@ -43,7 +43,7 @@ import GeniusYield.Types.Epoch (GYEpochNo, epochNoFromLedger, epochNoToLedger)
 import GeniusYield.Types.KeyHash
 import GeniusYield.Types.KeyRole
 import GeniusYield.Types.Pool (GYPoolParams (..), poolParamsFromLedger, poolParamsToLedger)
-import GeniusYield.Types.ProtocolParameters (ApiProtocolParameters)
+import GeniusYield.Types.ProtocolParameters (ApiProtocolParameters, conwayProtocolParameters)
 
 -- | Certificate state before building the transaction.
 data GYCertificatePreBuild
@@ -77,7 +77,7 @@ data GYCertificate
 
 -- FIXME: Stake address unregistration should make use of deposit that was actually used when registering earlier.
 finaliseCert :: ApiProtocolParameters -> GYCertificatePreBuild -> GYCertificate
-finaliseCert pp = \case
+finaliseCert (conwayProtocolParameters -> pp) = \case
   GYStakeAddressRegistrationCertificatePB sc -> GYStakeAddressRegistrationCertificate ppDep' sc
   GYStakeAddressDeregistrationCertificatePB sc -> GYStakeAddressDeregistrationCertificate ppDep' sc
   GYStakeAddressDelegationCertificatePB sc del -> GYStakeAddressDelegationCertificate sc del

@@ -42,7 +42,7 @@ txBuilderTests =
     , testCase "A transaction is rebuilt with its own order of inputs" $ do
         body <- spendWallet
         let providers = mockProviders reverse $ utxosFromList wallet
-        content <- runGYTxQueryMonadIO GYTestnetPreprod providers $ obtainTxBodyContentBuildTx body
+        GYTxBodyContent _ content <- runGYTxQueryMonadIO GYTestnetPreprod providers $ obtainTxBodyContentBuildTx body
         map (txOutRefFromApi . fst) (Exp.txIns content) @?= txBodyTxIns body
     , testCase "A transaction is not rebuilt when one of its inputs is missing" $ do
         body <- spendWallet
@@ -52,7 +52,7 @@ txBuilderTests =
         case res of
           Left (GYQueryUTxOException (GYNoUtxoAtRef ref)) -> ref @?= missing
           Left e -> assertFailure $ "Unexpected error: " <> show e
-          Right content -> assertFailure $ "Expected an error, but got " <> show (Exp.txIns content)
+          Right (GYTxBodyContent _ content) -> assertFailure $ "Expected an error, but got " <> show (Exp.txIns content)
     , testCase "A rebuilt transaction has the same bytes" $ do
         let providers = mockProviders reverse $ utxosFromList wallet
             datum = datumFromPlutusData (42 :: Integer)
@@ -64,10 +64,10 @@ txBuilderTests =
                 <> mustHaveOutput (mkGYTxOut lockedAddress (valueFromLovelace 5_000_000) datum)
                 <> mustHaveOutput (mkGYTxOut lockedAddress (valueFromLovelace 5_000_000) datum) {gyTxOutDatum = Just (datum, GYTxOutUseInlineDatum)}
                 <> isInvalidAfter (slotFromApi 1_000)
-        content <- runGYTxQueryMonadIO GYTestnetPreprod providers $ obtainTxBodyContentBuildTx body
-        case Exp.makeUnsignedTx Exp.ConwayEra content of
+        GYTxBodyContent era content <- runGYTxQueryMonadIO GYTestnetPreprod providers $ obtainTxBodyContentBuildTx body
+        case Exp.makeUnsignedTx era content of
           Left e -> assertFailure $ show e
-          Right (Exp.UnsignedTx tx) -> first show (txToHex <$> simplifyTxCbor (txFromApi $ Api.ShelleyTx Api.ShelleyBasedEraConway tx)) @?= Right (txToHex $ unsignedTx body)
+          Right (Exp.UnsignedTx tx) -> first show (txToHex <$> simplifyTxCbor (GYTx era $ Exp.obtainCommonConstraints era $ Api.ShelleyTx (Api.convert era) tx)) @?= Right (txToHex $ unsignedTx body)
     ]
  where
   wallet = utxosToList $ buildOwnUtxos $ replicate 3 $ valueFromLovelace 100_000_000

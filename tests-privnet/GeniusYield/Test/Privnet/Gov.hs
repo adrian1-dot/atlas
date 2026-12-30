@@ -26,7 +26,7 @@ govTests setup =
 exerciseGov :: Ctx -> (String -> IO ()) -> IO ()
 exerciseGov ctx info = do
   newUser <- newTempUserCtx ctx (ctxUserF ctx) (valueFromLovelace 100_000_000) (CreateUserConfig {cucGenerateStakeKey = True, cucGenerateCollateral = True})
-  pp <- ctxRunQuery ctx protocolParams
+  pp <- conwayProtocolParameters <$> ctxRunQuery ctx protocolParams
   info $ "Gov action deposit: " <> show (pp ^. ppGovActionDepositL)
   info $ "Generated new user: " <> show newUser
   info "Registering stake credential of this user"

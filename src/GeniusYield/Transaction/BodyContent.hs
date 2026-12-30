@@ -19,6 +19,7 @@ module GeniusYield.Transaction.BodyContent (
   certificateWitnessToExp,
   votingWitnessToExp,
   proposalWitnessToExp,
+  proposalToExp,
 ) where
 
 import Cardano.Api qualified as Api
@@ -39,7 +40,19 @@ import Control.Lens ((.~))
 import Data.Map.Strict qualified as Map
 import Data.Typeable (Typeable)
 import GeniusYield.Imports
-import GeniusYield.Types
+import GeniusYield.Types.Address
+import GeniusYield.Types.BuildScript
+import GeniusYield.Types.BuildWitness
+import GeniusYield.Types.Datum
+import GeniusYield.Types.Governance
+import GeniusYield.Types.PlutusVersion
+import GeniusYield.Types.Redeemer
+import GeniusYield.Types.Script
+import GeniusYield.Types.TxIn
+import GeniusYield.Types.TxOut
+import GeniusYield.Types.TxOutRef
+import GeniusYield.Types.UTxO
+import GeniusYield.Types.Value
 
 -------------------------------------------------------------------------------
 -- Scripts
@@ -123,6 +136,11 @@ withdrawalWitnessToExp = buildWitnessToExp @era Exp.AnyPlutusWithdrawingScriptWi
 certificateWitnessToExp = buildWitnessToExp @era Exp.AnyPlutusCertifyingScriptWitness
 votingWitnessToExp = buildWitnessToExp @era Exp.AnyPlutusVotingScriptWitness
 proposalWitnessToExp = buildWitnessToExp @era Exp.AnyPlutusProposingScriptWitness
+
+proposalToExp :: forall era. Exp.IsEra era => GYProposalProcedure -> Ledger.ProposalProcedure (LedgerEra era)
+proposalToExp = case Exp.useEra @era of
+  Exp.ConwayEra -> propProcToLedger
+  Exp.DijkstraEra -> propProcToDijkstraLedger
 
 -------------------------------------------------------------------------------
 -- Inputs and outputs

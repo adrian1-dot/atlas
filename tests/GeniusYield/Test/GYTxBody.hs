@@ -12,7 +12,9 @@ module GeniusYield.Test.GYTxBody (
 import Cardano.Api qualified as Api
 import Cardano.Api.Ledger qualified as Ledger
 import Cardano.Ledger.Api qualified as Ledger
+import Cardano.Ledger.BaseTypes qualified as Ledger (knownNonZeroBounded)
 import Cardano.Ledger.Coin (compactCoinOrError)
+import Cardano.Ledger.Core qualified as Ledger (translateEra')
 import Cardano.Ledger.Plutus qualified as Ledger (mkCostModel, mkCostModels)
 import Control.Lens ((&), (.~))
 import Data.ByteString qualified as BS
@@ -66,11 +68,27 @@ gyTxBodyTests =
     , testGroup "BalanceTxStep" balanceTxStepTests
     , testGroup "Transaction format" transactionFormatTests
     , testGroup "Plutus V4" plutusV4Tests
+    , testGroup "Transactions in the Dijkstra format" dijkstraFormatTests
     , testGroup "Signature fees" signatureFeeTests
     , goldenVsString "Conway transactions" ("fixtures" </> "conway-transactions.txt") conwayTransactions
     , testCase "Maximum required collateral" $
         -- 150% of the highest fee: 44 * 16384 + 155381 for the size, 807800 for the memory and 721000 for the steps.
         maximumRequiredCollateralLovelace feeProtocolParams 0 @?= 3_607_616
+    , testCase "Maximum required collateral follows the price steps for reference scripts" $ do
+        let size = 60_000
+            perByte = fromJust $ Ledger.boundRational 15
+            conway = ConwayProtocolParameters $ feeConwayParams & Ledger.ppMinFeeRefScriptCostPerByteL .~ perByte
+            dijkstra multiplier =
+              DijkstraProtocolParameters $
+                feeDijkstraParams
+                  & Ledger.ppMinFeeRefScriptCostPerByteL .~ perByte
+                  & Ledger.ppRefScriptCostMultiplierL .~ fromJust (Ledger.boundRational multiplier)
+                  & Ledger.ppRefScriptCostStrideL .~ Ledger.knownNonZeroBounded @25_600
+            -- 150% of the price: two full steps at 15 and 18 per byte, and the remaining 8800 bytes at 21.6.
+            conwayExpected = 3_607_616 + 1_552_320
+        maximumRequiredCollateralLovelace conway size @?= conwayExpected
+        maximumRequiredCollateralLovelace (dijkstra 1.2) size @?= conwayExpected
+        assertBool "A higher multiplier costs more" $ maximumRequiredCollateralLovelace (dijkstra 2) size > conwayExpected
     ]
 
 adjustTxTests :: [TestTree]
@@ -245,8 +263,9 @@ transactionFormatTests =
   buildsConwayTx version = do
     let env = mockBuildTxEnv @'PlutusV2 [valueFromLovelace 100_000_000]
         params =
-          feeProtocolParams
-            & Ledger.ppProtocolVersionL .~ Ledger.ProtVer version 0
+          ConwayProtocolParameters $
+            feeConwayParams
+              & Ledger.ppProtocolVersionL .~ Ledger.ProtVer version 0
     res <-
       buildUnsignedTxBody
         env {gyBTxEnvProtocolParams = params}
@@ -271,39 +290,98 @@ transactionFormatTests =
 
 plutusV4Tests :: [TestTree]
 plutusV4Tests =
-  [ testCase "Hash and size" $ do
-      let bytes = SBS.toShort $ BS.pack [0x46, 0x01, 0x01, 0x00, 0x22, 0x00, 0x11]
-          v4 = scriptFromSerialisedScript @'PlutusV4 bytes
-          v3 = scriptFromSerialisedScript @'PlutusV3 bytes
-      -- Blake2b-224 of the language tag 4 and the bytes.
-      scriptHash v4 @?= "ad0a6b486c3b83b4ab845ff24b272b4fe8eb5df66b2a334d1a9dc816"
-      scriptSize (GYPlutusScript v4) @?= scriptSize (GYPlutusScript v3)
-  , refused "to mint" emptyParts {partsMint = Just (valueSingleton (GYToken (mintingPolicyId alwaysSucceedsV4) "A") 1, [(GYBuildPlutusScript v4Script, unitRedeemer)])}
-  , refused "to spend an input" emptyParts {partsIns = [utxoToTxInDetailed collateralUtxo $ GYTxInWitnessScript v4Script Nothing unitRedeemer]}
-  , refused "to withdraw" emptyParts {partsWdrls = [GYTxWdrl stakeAddress 0 v4Witness]}
-  , refused "in a certificate" emptyParts {partsCerts = [mkStakeAddressDeregistrationCertificate stakeCredential v4Witness]}
-  , refused "to vote" emptyParts {partsVotes = Map.singleton (DRepVoter $ GYCredentialByScript mockScriptHash) (v4Witness, mempty)}
-  , refused "to propose" emptyParts {partsProposals = [(GYProposalProcedurePB stakeAddress InfoAction mockAnchor, v4Witness)]}
-  , refused "as the reference script of an input" emptyParts {partsIns = [utxoToTxInDetailed v4Utxo GYTxInWitnessKey]}
-  , refused "as the reference script of a reference input" emptyParts {partsRefIns = utxosFromList [v4Utxo]}
-  , refused "as the reference script of the fee UTxO" emptyParts {partsConfig = def {gytxecFeeUtxo = Just v4Utxo}}
-  , refused "as the reference script of an output" emptyParts {partsOuts = [(mockTxOutFromLovelace 5_000_000) {gyTxOutRefS = Just $ GYPlutusScript alwaysSucceedsV4}]}
-  ]
+  testCase
+    "Hash and size"
+    ( do
+        let bytes = SBS.toShort $ BS.pack [0x46, 0x01, 0x01, 0x00, 0x22, 0x00, 0x11]
+            v4 = scriptFromSerialisedScript @'PlutusV4 bytes
+            v3 = scriptFromSerialisedScript @'PlutusV3 bytes
+        -- Blake2b-224 of the language tag 4 and the bytes.
+        scriptHash v4 @?= "ad0a6b486c3b83b4ab845ff24b272b4fe8eb5df66b2a334d1a9dc816"
+        scriptSize (GYPlutusScript v4) @?= scriptSize (GYPlutusScript v3)
+    )
+    -- The ledger runs no script for this kind of proposal, so there is no transaction to accept.
+    : refused "to propose" emptyParts {partsProposals = [(GYProposalProcedurePB v4StakeAddress InfoAction mockAnchor, v4Witness)]}
+    : concat [[refused name parts, accepted name parts] | (name, parts) <- plutusV4Examples]
  where
   refused name parts =
-    testCase ("Refused " <> name) $
+    testCase ("Refused in the Conway format " <> name) $
       buildParts parts >>= \case
         Left GYBuildTxPlutusV4NotSupported -> pure ()
         other -> assertFailure $ "Expected GYBuildTxPlutusV4NotSupported, but got " <> show other
 
-  alwaysSucceedsV4 :: GYScript 'PlutusV4
-  alwaysSucceedsV4 = fromJust $ scriptFromCBOR "4e4d01000033222220051200120011"
+  accepted name parts = testCase ("Accepted in the Dijkstra format " <> name) $ buildsDijkstraTx parts
 
-  v4Script = GYBuildPlutusScriptInlined alwaysSucceedsV4
-  v4Witness = GYTxBuildWitnessPlutusScript v4Script unitRedeemer
-  v4Utxo = collateralUtxo {utxoValue = valueFromLovelace 10_000_000, utxoRefScript = Just $ GYPlutusScript alwaysSucceedsV4}
-  stakeCredential = GYStakeCredentialByScript mockScriptHash
-  stakeAddress = stakeAddressFromCredential GYTestnetPreprod stakeCredential
+dijkstraFormatTests :: [TestTree]
+dijkstraFormatTests =
+  testCase
+    "Refused without the parameters of the Dijkstra era"
+    ( buildParts emptyParts {partsConfig = def {gytxecEra = GYDijkstra}} >>= \case
+        Left GYBuildTxDijkstraParametersMissing -> pure ()
+        other -> assertFailure $ "Expected GYBuildTxDijkstraParametersMissing, but got " <> show other
+    )
+    : testCase
+      "Read from an array of indefinite length"
+      ( do
+          tx <- unsignedTx <$> buildDijkstra emptyParts
+          let cbor = txToCBOR tx
+          (txToHex <$> txFromCBOR (BS.cons 0x9f (BS.tail cbor) <> BS.singleton 0xff)) @?= Right (txToHex tx)
+      )
+    : testCase
+      "Required signers"
+      ( do
+          body <- buildDijkstra emptyParts {partsSigners = Set.singleton signer}
+          txBodyReqSignatories body @?= Set.singleton signer
+      )
+    : [testCase name $ buildsDijkstraTx parts | (name, parts) <- transactionExamples]
+ where
+  signer = fromJust $ addressToPubKeyHash mockOutAddress
+
+-- | The transaction is in the Dijkstra format: an array of three elements, because the validity flag is gone.
+buildsDijkstraTx :: TxParts -> Assertion
+buildsDijkstraTx parts = do
+  body <- buildDijkstra parts
+  let tx = unsignedTx body
+      cbor = txToCBOR tx
+  BS.head cbor @?= 0x83
+  txEra tx @?= GYDijkstra
+  (txToHex <$> txFromCBOR cbor) @?= Right (txToHex tx)
+
+buildDijkstra :: TxParts -> IO GYTxBody
+buildDijkstra parts =
+  either (assertFailure . show) pure
+    =<< buildPartsWith (DijkstraProtocolParameters feeDijkstraParams) parts {partsConfig = (partsConfig parts) {gytxecEra = GYDijkstra}}
+
+plutusV4Examples :: [(String, TxParts)]
+plutusV4Examples =
+  [ ("to mint", emptyParts {partsMint = Just (valueSingleton (GYToken (mintingPolicyId alwaysSucceedsV4) "A") 1, [(GYBuildPlutusScript v4Script, unitRedeemer)])})
+  , ("to spend an input", emptyParts {partsIns = [utxoToTxInDetailed v4ScriptUtxo $ GYTxInWitnessScript v4Script Nothing unitRedeemer]})
+  , ("to withdraw", emptyParts {partsWdrls = [GYTxWdrl v4StakeAddress 0 v4Witness]})
+  , ("in a certificate", emptyParts {partsCerts = [mkStakeAddressDeregistrationCertificate v4StakeCredential v4Witness]})
+  , ("to vote", emptyParts {partsVotes = Map.singleton (DRepVoter $ GYCredentialByScript $ scriptHash alwaysSucceedsV4) (v4Witness, Map.singleton (GYGovActionId mockTxId 0) $ GYVotingProcedure Yes Nothing)})
+  , ("as the reference script of an input", emptyParts {partsIns = [utxoToTxInDetailed v4Utxo GYTxInWitnessKey]})
+  , ("as the reference script of a reference input", emptyParts {partsRefIns = utxosFromList [v4Utxo]})
+  , ("as the reference script of the fee UTxO", emptyParts {partsConfig = def {gytxecFeeUtxo = Just v4Utxo}})
+  , ("as the reference script of an output", emptyParts {partsOuts = [(mockTxOutFromLovelace 5_000_000) {gyTxOutRefS = Just $ GYPlutusScript alwaysSucceedsV4}]})
+  ]
+ where
+  v4Utxo = collateralUtxo {utxoRef = txOutRefFromTuple (mockTxId, 7), utxoValue = valueFromLovelace 10_000_000, utxoRefScript = Just $ GYPlutusScript alwaysSucceedsV4}
+  v4ScriptUtxo = v4Utxo {utxoAddress = addressFromValidatorHash GYTestnetPreprod $ scriptHash alwaysSucceedsV4, utxoRefScript = Nothing}
+
+alwaysSucceedsV4 :: GYScript 'PlutusV4
+alwaysSucceedsV4 = fromJust $ scriptFromCBOR "46450101002499"
+
+v4Script :: GYBuildPlutusScript 'PlutusV2
+v4Script = GYBuildPlutusScriptInlined alwaysSucceedsV4
+
+v4Witness :: GYTxBuildWitness 'PlutusV2
+v4Witness = GYTxBuildWitnessPlutusScript v4Script unitRedeemer
+
+v4StakeCredential :: GYStakeCredential
+v4StakeCredential = GYStakeCredentialByScript $ scriptHash alwaysSucceedsV4
+
+v4StakeAddress :: GYStakeAddress
+v4StakeAddress = stakeAddressFromCredential GYTestnetPreprod v4StakeCredential
 
 -- | The keys of simple scripts, which the ledger's own fee calculation does not count.
 signatureFeeTests :: [TestTree]
@@ -332,28 +410,29 @@ signatureFeeTests =
 They show when a change to the builder or an upgrade of @cardano-api@ changes the transactions or their fees.
 -}
 conwayTransactions :: IO LBS8.ByteString
-conwayTransactions = LBS8.unlines <$> traverse build examples
+conwayTransactions = LBS8.unlines <$> traverse build transactionExamples
  where
   build (name, parts) = do
     body <- either (assertFailure . ((name <> ": ") <>) . show) pure =<< buildParts parts
     pure $ LBS8.pack $ name <> " " <> show (txBodyFee body) <> " " <> txToHex (unsignedTx body)
 
-  examples =
-    [ ("payment", emptyParts {partsOuts = [mockTxOutFromLovelace 5_000_000]})
-    , ("inline-datum", emptyParts {partsOuts = [(mockTxOutFromLovelace 5_000_000) {gyTxOutDatum = Just (datumFromPlutusData (42 :: Integer), GYTxOutUseInlineDatum)}]})
-    , ("datum-in-witnesses", emptyParts {partsOuts = [(mockTxOutFromLovelace 5_000_000) {gyTxOutDatum = Just (datumFromPlutusData (42 :: Integer), GYTxOutDontUseInlineDatum)}]})
-    , ("reference-script-output", emptyParts {partsOuts = [(mockTxOutFromLovelace 5_000_000) {gyTxOutRefS = Just $ GYPlutusScript alwaysSucceeds}]})
-    , ("reference-input", emptyParts {partsRefIns = utxosFromList [collateralUtxo {utxoRefScript = Just $ GYPlutusScript alwaysSucceeds}]})
-    , ("simple-mint", emptyParts {partsMint = Just (valueSingleton (GYToken (simpleScriptToPolicyId simpleScript) "A") 1, [(GYBuildSimpleScript $ GYBuildSimpleScriptInlined simpleScript, unitRedeemer)])})
-    , ("plutus-mint", emptyParts {partsMint = Just (valueSingleton (GYToken (mintingPolicyId alwaysSucceedsV3) "A") 1, [(GYBuildPlutusScript v3Script, unitRedeemer)])})
-    , ("plutus-spend", emptyParts {partsIns = [utxoToTxInDetailed scriptUtxo $ GYTxInWitnessScript v3Script Nothing unitRedeemer]})
-    , ("plutus-withdraw", emptyParts {partsWdrls = [GYTxWdrl v3StakeAddress 1_000_000 v3Witness]})
-    , ("certificates", emptyParts {partsCerts = [mkStakeAddressRegistrationCertificate v3StakeCredential v3Witness, mkStakeAddressDeregistrationCertificate v3StakeCredential v3Witness]})
-    , ("vote", emptyParts {partsVotes = Map.singleton (DRepVoter $ GYCredentialByScript $ scriptHash alwaysSucceedsV3) (v3Witness, Map.singleton (GYGovActionId mockTxId 0) $ GYVotingProcedure Yes $ Just mockAnchor)})
-    , ("proposal", emptyParts {partsProposals = [(GYProposalProcedurePB v3StakeAddress InfoAction mockAnchor, GYTxBuildWitnessKey)]})
-    , ("fee-utxo", emptyParts {partsConfig = def {gytxecFeeUtxo = Just collateralUtxo {utxoValue = valueFromLovelace 10_000_000}}, partsOuts = [mockTxOutFromLovelace 5_000_000]})
-    ]
-
+transactionExamples :: [(String, TxParts)]
+transactionExamples =
+  [ ("payment", emptyParts {partsOuts = [mockTxOutFromLovelace 5_000_000]})
+  , ("inline-datum", emptyParts {partsOuts = [(mockTxOutFromLovelace 5_000_000) {gyTxOutDatum = Just (datumFromPlutusData (42 :: Integer), GYTxOutUseInlineDatum)}]})
+  , ("datum-in-witnesses", emptyParts {partsOuts = [(mockTxOutFromLovelace 5_000_000) {gyTxOutDatum = Just (datumFromPlutusData (42 :: Integer), GYTxOutDontUseInlineDatum)}]})
+  , ("reference-script-output", emptyParts {partsOuts = [(mockTxOutFromLovelace 5_000_000) {gyTxOutRefS = Just $ GYPlutusScript alwaysSucceeds}]})
+  , ("reference-input", emptyParts {partsRefIns = utxosFromList [collateralUtxo {utxoRefScript = Just $ GYPlutusScript alwaysSucceeds}]})
+  , ("simple-mint", emptyParts {partsMint = Just (valueSingleton (GYToken (simpleScriptToPolicyId simpleScript) "A") 1, [(GYBuildSimpleScript $ GYBuildSimpleScriptInlined simpleScript, unitRedeemer)])})
+  , ("plutus-mint", emptyParts {partsMint = Just (valueSingleton (GYToken (mintingPolicyId alwaysSucceedsV3) "A") 1, [(GYBuildPlutusScript v3Script, unitRedeemer)])})
+  , ("plutus-spend", emptyParts {partsIns = [utxoToTxInDetailed scriptUtxo $ GYTxInWitnessScript v3Script Nothing unitRedeemer]})
+  , ("plutus-withdraw", emptyParts {partsWdrls = [GYTxWdrl v3StakeAddress 1_000_000 v3Witness]})
+  , ("certificates", emptyParts {partsCerts = [mkStakeAddressRegistrationCertificate v3StakeCredential v3Witness, mkStakeAddressDeregistrationCertificate v3StakeCredential v3Witness]})
+  , ("vote", emptyParts {partsVotes = Map.singleton (DRepVoter $ GYCredentialByScript $ scriptHash alwaysSucceedsV3) (v3Witness, Map.singleton (GYGovActionId mockTxId 0) $ GYVotingProcedure Yes $ Just mockAnchor)})
+  , ("proposal", emptyParts {partsProposals = [(GYProposalProcedurePB v3StakeAddress InfoAction mockAnchor, GYTxBuildWitnessKey)]})
+  , ("fee-utxo", emptyParts {partsConfig = def {gytxecFeeUtxo = Just collateralUtxo {utxoValue = valueFromLovelace 10_000_000}}, partsOuts = [mockTxOutFromLovelace 5_000_000]})
+  ]
+ where
   simpleScript = RequireSignature $ fromPubKeyHash $ fromJust $ addressToPubKeyHash mockOutAddress
   v3Script = GYBuildPlutusScriptInlined alwaysSucceedsV3
   v3Witness = GYTxBuildWitnessPlutusScript v3Script unitRedeemer
@@ -378,17 +457,21 @@ data TxParts = TxParts
   , partsCerts :: ![GYTxCert 'PlutusV2]
   , partsVotes :: !(GYTxVotingProcedures 'PlutusV2)
   , partsProposals :: ![(GYProposalProcedurePB, GYTxBuildWitness 'PlutusV2)]
+  , partsSigners :: !(Set.Set GYPubKeyHash)
   , partsConfig :: !(GYTxExtraConfiguration 'PlutusV2)
   }
 
 emptyParts :: TxParts
-emptyParts = TxParts mempty mempty mempty Nothing mempty mempty mempty mempty def
+emptyParts = TxParts mempty mempty mempty Nothing mempty mempty mempty mempty mempty def
 
 -- | Builds the transaction for a wallet with 100 ada.
 buildParts :: TxParts -> IO (Either GYBuildTxError GYTxBody)
-buildParts TxParts {..} =
+buildParts = buildPartsWith feeProtocolParams
+
+buildPartsWith :: ApiProtocolParameters -> TxParts -> IO (Either GYBuildTxError GYTxBody)
+buildPartsWith params TxParts {..} =
   buildUnsignedTxBody
-    (mockBuildTxEnv [valueFromLovelace 100_000_000]) {gyBTxEnvProtocolParams = feeProtocolParams, gyBTxEnvExtraConfiguration = partsConfig, gyBTxEnvCollateral = collateralUtxo {utxoValue = valueFromLovelace 5_000_000}}
+    (mockBuildTxEnv [valueFromLovelace 100_000_000]) {gyBTxEnvProtocolParams = params, gyBTxEnvExtraConfiguration = partsConfig, gyBTxEnvCollateral = collateralUtxo {utxoValue = valueFromLovelace 5_000_000}}
     GYLargestFirstMultiAsset
     partsIns
     partsOuts
@@ -398,7 +481,7 @@ buildParts TxParts {..} =
     partsCerts
     Nothing
     Nothing
-    mempty
+    partsSigners
     Nothing
     partsVotes
     partsProposals
@@ -443,15 +526,21 @@ alwaysSucceeds :: GYScript 'PlutusV2
 alwaysSucceeds = fromJust $ scriptFromCBOR "4e4d01000033222220051200120011"
 
 mockProtocolParams :: ApiProtocolParameters
-mockProtocolParams =
+mockProtocolParams = ConwayProtocolParameters mockConwayParams
+
+mockConwayParams :: Ledger.PParams Ledger.ConwayEra
+mockConwayParams =
   Ledger.emptyPParams
     & Ledger.ppCoinsPerUTxOByteL .~ Ledger.CoinPerByte (compactCoinOrError (Ledger.Coin 4_310))
     & Ledger.ppMaxValSizeL .~ 5_000
 
 -- | 'mockProtocolParams' with fees and limits like those of mainnet.
 feeProtocolParams :: ApiProtocolParameters
-feeProtocolParams =
-  mockProtocolParams
+feeProtocolParams = ConwayProtocolParameters feeConwayParams
+
+feeConwayParams :: Ledger.PParams Ledger.ConwayEra
+feeConwayParams =
+  mockConwayParams
     & Ledger.ppMaxTxSizeL .~ 16_384
     & Ledger.ppTxFeePerByteL .~ Ledger.CoinPerByte (compactCoinOrError (Ledger.Coin 44))
     & Ledger.ppTxFeeFixedL .~ Ledger.Coin 155_381
@@ -461,6 +550,11 @@ feeProtocolParams =
     & Ledger.ppCostModelsL .~ Ledger.mkCostModels (Map.singleton Ledger.PlutusV3 v3CostModel)
  where
   v3CostModel = either (error . show) id $ Ledger.mkCostModel Ledger.PlutusV3 $ fromInteger <$> mainnetPlutusV3CostModel
+
+feeDijkstraParams :: Ledger.PParams Ledger.DijkstraEra
+feeDijkstraParams =
+  Ledger.translateEra' Api.dijkstraGenesisDefaults feeConwayParams
+    & Ledger.ppProtocolVersionL .~ Ledger.ProtVer (Ledger.eraProtVerLow @Ledger.DijkstraEra) 0
 
 collateralUtxo :: GYUTxO
 collateralUtxo =

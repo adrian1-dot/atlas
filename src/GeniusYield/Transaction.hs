@@ -272,7 +272,7 @@ balanceTxStep ::
   m (Either GYBalancingError ([GYTxInDetailed v], GYUTxOs, [GYTxOut v]))
 balanceTxStep
   GYBuildTxEnv
-    { gyBTxEnvProtocolParams = pp
+    { gyBTxEnvProtocolParams = envParams
     , gyBTxEnvOwnUtxos = ownUtxos
     , gyBTxEnvChangeAddr = changeAddr
     , gyBTxEnvCollateral = collateral
@@ -288,7 +288,8 @@ balanceTxStep
   ins
   outs
   cstrat =
-    let adjustedOuts = map (adjustTxOut (minimumUTxO pp)) outs
+    let pp = conwayProtocolParameters envParams
+        adjustedOuts = map (adjustTxOut (minimumUTxO envParams)) outs
         valueMint = maybe mempty fst mmint
         -- Simple (native) scripts don't require collateral.
         needsCollateral allIns = or [True | GYBuildPlutusScript _ <- witnessScripts allIns mmint wdrls certs vps pps]
@@ -353,7 +354,7 @@ balanceTxStep
                     fromInteger
                       . flip valueAssetClass GYLovelace
                       . gyTxOutValue
-                      . adjustTxOut (minimumUTxO pp)
+                      . adjustTxOut (minimumUTxO envParams)
                 , maxValueSize = fromIntegral $ pp ^. Ledger.ppMaxValSizeL
                 , adaSource = adaSource
                 , adaSink = adaSink
@@ -411,11 +412,17 @@ isAdaShortfall = \case
   _otherError -> False
 
 finalizeGYBalancedTx :: GYBuildTxEnv v -> GYBalancedTx v -> Int -> Either GYBuildTxError GYTxBody
-finalizeGYBalancedTx
+finalizeGYBalancedTx env = case gytxecEra $ gyBTxEnvExtraConfiguration env of
+  GYConway -> finalizeInEra Exp.ConwayEra env
+  GYDijkstra -> finalizeInEra Exp.DijkstraEra env
+
+finalizeInEra :: forall era v. Exp.IsEra era => Exp.Era era -> GYBuildTxEnv v -> GYBalancedTx v -> Int -> Either GYBuildTxError GYTxBody
+finalizeInEra
+  era
   GYBuildTxEnv
     { gyBTxEnvSystemStart = ss
     , gyBTxEnvEraHistory = eh
-    , gyBTxEnvProtocolParams = pp
+    , gyBTxEnvProtocolParams = envParams
     , gyBTxEnvPools = ps
     , gyBTxEnvChangeAddr = changeAddr
     , gyBTxEnvExtraConfiguration = ec
@@ -437,8 +444,9 @@ finalizeGYBalancedTx
     , gybtxDonation = donation
     }
   numSkeletonOuts = do
-    body <- maybe (Left GYBuildTxPlutusV4NotSupported) Right mbody
-    utxosApi <- maybe (Left GYBuildTxPlutusV4NotSupported) Right $ utxosToExp @ApiEra utxos
+    pp <- maybe (Left GYBuildTxDijkstraParametersMissing) Right $ protocolParametersInEra era envParams
+    body <- maybe (Left GYBuildTxPlutusV4NotSupported) Right $ mbody pp
+    utxosApi <- maybe (Left GYBuildTxPlutusV4NotSupported) Right $ utxosToExp @era utxos
     bc <-
       gytxecPostBodyContentMapper ec era
         <$> makeTransactionBodyAutoBalanceWrapper
@@ -455,10 +463,8 @@ finalizeGYBalancedTx
           numSkeletonOuts
           (isJust $ gytxecFeeUtxo ec)
     Exp.UnsignedTx ltx <- first (GYBuildTxBodyErrorAutoBalance . Exp.TxBodyErrorMakeUnsignedTx) $ Exp.makeUnsignedTx era bc
-    first GYBuildTxCborSimplificationError $ simplifyGYTxBodyCbor $ txBodyFromApi $ Api.getTxBody $ Api.ShelleyTx (Api.convert era) ltx
+    first GYBuildTxCborSimplificationError $ simplifyGYTxBodyCbor $ getTxBody $ GYTx era $ Exp.obtainCommonConstraints era $ Api.ShelleyTx (Api.convert era) ltx
    where
-    era = Exp.useEra @ApiEra
-
     scripts = witnessScripts ins mmint wdrls certs vps pps
 
     -- Over-estimate the number of key witnesses required for the transaction.
@@ -513,7 +519,7 @@ finalizeGYBalancedTx
     utxos :: GYUTxOs
     utxos = utxosIn <> utxosRefInputs <> utxosFromList [utxo {utxoRefScript = Nothing} | utxo <- utxosToList collaterals]
 
-    mint :: Maybe (Exp.TxMintValue (LedgerEra ApiEra))
+    mint :: Maybe (Exp.TxMintValue (LedgerEra era))
     mint = case mmint of
       Nothing -> Just $ Exp.TxMintValue mempty
       Just (v, xs) ->
@@ -523,19 +529,19 @@ finalizeGYBalancedTx
               GYToken pid tn -> case Map.lookup pid policyIdWit of
                 Nothing -> error $ "absurd: policy id " <> show pid <> " not found in wit map " <> show policyIdWit
                 Just (p, r) -> do
-                  wit <- mintingWitnessToExp @ApiEra p r
+                  wit <- mintingWitnessToExp @era p r
                   Just (mintingPolicyIdToApi pid, (Api.PolicyAssets $ Map.singleton (tokenNameToApi tn) (Api.Quantity amt), wit))
          in Exp.TxMintValue . Map.fromListWith (\(pa1, wit) (pa2, _) -> (pa1 <> pa2, wit)) <$> traverse mintOf (valueToList v)
 
     -- Without these two, `makeTransactionBodyAutoBalance` returns the collateral above the need only once the fee is known. We put in the largest values here, so that the first fee is not too low.
-    (dummyTotCol :: Maybe Exp.TxTotalCollateral, dummyRetCol :: Maybe (Exp.TxReturnCollateral (LedgerEra ApiEra))) =
+    (dummyTotCol :: Maybe Exp.TxTotalCollateral, dummyRetCol :: Maybe (Exp.TxReturnCollateral (LedgerEra era))) =
       if mempty == collaterals
         then (Nothing, Nothing)
         else
           ( -- Total collateral must be <= lovelaces available in collateral inputs.
             Just $ Exp.TxTotalCollateral $ Ledger.Coin $ fst $ valueSplitAda collateralTotalValue
           , -- Return collateral must be <= what is in collateral inputs.
-            Just $ returnCollateral @ApiEra changeAddr collateralTotalValue
+            Just $ returnCollateral @era changeAddr collateralTotalValue
           )
      where
       collateralTotalValue :: GYValue
@@ -545,24 +551,25 @@ finalizeGYBalancedTx
 
     votes =
       forM (Map.toList vps) $ \(voter, (wit, procedures)) ->
-        (votingProceduresToLedger $ Map.singleton voter procedures,) <$> votingWitnessToExp @ApiEra wit
+        (votingProceduresToLedger $ Map.singleton voter procedures,) <$> votingWitnessToExp @era wit
 
-    proposals =
-      forM pps $ \(propProc, wit) ->
-        (propProcToLedger $ completeProposalProcedure propProc (pp ^. Ledger.ppGovActionDepositL & fromIntegral),) <$> proposalWitnessToExp @ApiEra wit
+    proposals pp =
+      let govActionDeposit = fromIntegral $ Ledger.unCoin $ Exp.obtainCommonConstraints era $ pp ^. Ledger.ppGovActionDepositL
+       in forM pps $ \(propProc, wit) ->
+            (proposalToExp @era $ completeProposalProcedure propProc govActionDeposit,) <$> proposalWitnessToExp @era wit
 
     -- 'Nothing' if the era doesn't support one of the scripts.
-    mbody :: Maybe (Exp.TxBodyContent (LedgerEra ApiEra))
-    mbody = do
-      txIns <- traverse (\i -> txInToExp @ApiEra (isInlineDatum $ gyTxInDetDatum i) (gyTxInDet i)) ins
-      (txOuts, supplementalDatums) <- unzip <$> traverse (txOutToExp @ApiEra) outs
+    mbody :: Ledger.PParams (LedgerEra era) -> Maybe (Exp.TxBodyContent (LedgerEra era))
+    mbody pp = do
+      txIns <- traverse (\i -> txInToExp @era (isInlineDatum $ gyTxInDetDatum i) (gyTxInDet i)) ins
+      (txOuts, supplementalDatums) <- unzip <$> traverse (txOutToExp @era) outs
       mintValue <- mint
       withdrawals <- forM wdrls $ \GYTxWdrl {..} ->
-        (stakeAddressToApi gyTxWdrlStakeAddress,Ledger.Coin $ toInteger gyTxWdrlAmount,) <$> withdrawalWitnessToExp @ApiEra gyTxWdrlWitness
+        (stakeAddressToApi gyTxWdrlStakeAddress,Ledger.Coin $ toInteger gyTxWdrlAmount,) <$> withdrawalWitnessToExp @era gyTxWdrlWitness
       certificates <- forM certs $ \(GYTxCert' cert wit) ->
-        (certificateToApi @ApiEra cert,) <$> maybe (Just Exp.AnyKeyWitnessPlaceholder) (certificateWitnessToExp @ApiEra) wit
+        (certificateToApi @era cert,) <$> maybe (Just Exp.AnyKeyWitnessPlaceholder) (certificateWitnessToExp @era) wit
       votes' <- votes
-      proposals' <- proposals
+      proposals' <- proposals pp
       Just $
         Exp.defaultTxBodyContent
           & Exp.setTxIns txIns
@@ -580,7 +587,7 @@ finalizeGYBalancedTx
           & Exp.setTxWithdrawals (Exp.TxWithdrawals withdrawals)
           & Exp.setTxCertificates (Exp.mkTxCertificates era certificates)
           & Exp.setTxMintValue mintValue
-          & (if null proposals' then id else Exp.setTxProposalProcedures $ Exp.mkTxProposalProcedures @ApiEra proposals')
+          & (if null proposals' then id else Exp.setTxProposalProcedures $ Exp.mkTxProposalProcedures @era proposals')
           -- There is one entry for each voter, so there is nothing to merge that could fail.
           & (if null votes' then id else either (error . ("absurd: " <>) . show) Exp.setTxVotingProcedures $ Exp.mkTxVotingProcedures votes')
           & (if donation == 0 then id else Exp.setTxTreasuryDonation $ fromIntegral donation)

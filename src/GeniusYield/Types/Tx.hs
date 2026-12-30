@@ -10,13 +10,15 @@ module GeniusYield.Types.Tx (
   -- $setup
 
   -- * Transactions
-  GYTx,
+  GYTx (..),
+  txEra,
   txFromApi,
   txToApi,
   txFromLedger,
   txFromHex,
   txFromHexBS,
   txFromCBOR,
+  txFromCBORInEra,
   txToHex,
   txToHexBS,
   txToCBOR,
@@ -41,12 +43,16 @@ module GeniusYield.Types.Tx (
 
 import Cardano.Api qualified as Api
 import Cardano.Api qualified as Api.S
+import Cardano.Api.Experimental qualified as Exp
 import Cardano.Ledger.Alonzo.TxWits (
   AlonzoTxWits,
   addrAlonzoTxWitsL,
  )
 import Cardano.Ledger.Binary qualified as CBOR
 import Cardano.Ledger.Conway qualified as Conway (ConwayEra)
+import Codec.CBOR.Decoding (TokenType (TypeBool), decodeListLenOrIndef, peekTokenType)
+import Codec.CBOR.Read (deserialiseFromBytes)
+import Codec.CBOR.Term (decodeTerm)
 import Control.Lens (view, (?~))
 import Data.Aeson.Types qualified as Aeson
 import Data.ByteString qualified as BS
@@ -70,7 +76,7 @@ import Web.HttpApiData qualified as Web
 import Cardano.Api.Ledger qualified as Ledger
 import Cardano.Ledger.Core (eraProtVerHigh)
 import GeniusYield.Imports
-import GeniusYield.Types.Era (ApiEra)
+import GeniusYield.Types.Era
 import GeniusYield.Types.PlutusVersion (
   PlutusVersion (..),
   VersionIsGreater,
@@ -93,8 +99,17 @@ import GeniusYield.Types.PlutusVersion (
 >>> let tx = fromMaybe (error "Not able to convert hex string to GYTx") (txFromHex $ Text.unpack $ TE.decodeUtf8 txHexBS)
 -}
 
-newtype GYTx = GYTx (Api.Tx ApiEra)
-  deriving newtype Eq
+-- | A transaction, in the format of the Conway or the Dijkstra era.
+data GYTx = forall era. Exp.IsEra era => GYTx !(Exp.Era era) !(Api.Tx era)
+
+instance Eq GYTx where
+  GYTx Exp.ConwayEra tx1 == GYTx Exp.ConwayEra tx2 = tx1 == tx2
+  GYTx Exp.DijkstraEra tx1 == GYTx Exp.DijkstraEra tx2 = tx1 == tx2
+  _ == _ = False
+
+-- | The era whose format the transaction has.
+txEra :: GYTx -> GYEra
+txEra (GYTx era _) = eraFromExp era
 
 instance IsString GYTx where
   fromString = either error id . txFromHexE
@@ -130,11 +145,11 @@ instance Swagger.ToSchema GYTx where
             & Swagger.description
           ?~ "Transaction cbor hex string"
 
-txFromApi :: Api.Tx ApiEra -> GYTx
-txFromApi = coerce
+txFromApi :: Exp.IsEra era => Api.Tx era -> GYTx
+txFromApi = GYTx Exp.useEra
 
-txToApi :: GYTx -> Api.Tx ApiEra
-txToApi = coerce
+txToApi :: GYTx -> Api.InAnyShelleyBasedEra Api.Tx
+txToApi (GYTx era tx) = Exp.obtainCommonConstraints era $ Api.InAnyShelleyBasedEra (Api.convert era) tx
 
 txFromLedger :: Ledger.Tx Ledger.TopTx (Api.ShelleyLedgerEra ApiEra) -> GYTx
 txFromLedger = txFromApi . Api.ShelleyTx Api.ShelleyBasedEraConway
@@ -143,7 +158,7 @@ instance Web.FromHttpApiData GYTx where
   parseUrlPiece t = first (T.pack . ("Not a tx, error: " ++)) $ txFromHexBS $ TE.encodeUtf8 t
 
 instance Printf.PrintfArg GYTx where
-  formatArg (GYTx tx) = Printf.formatArg (show tx)
+  formatArg (GYTx _ tx) = Printf.formatArg (show tx)
 
 {- |
 
@@ -164,8 +179,32 @@ Right True
 txFromHexBS :: BS.ByteString -> Either String GYTx
 txFromHexBS bs = BS16.decode bs >>= txFromCBOR
 
+{- | Read a transaction in the Conway or in the Dijkstra format.
+
+A Conway transaction carries a validity flag as its third element, a Dijkstra transaction has none. The Conway decoder also accepts a
+transaction without the flag, and would write it back with one, so without the flag the Dijkstra format is tried first. Use
+'txFromCBORInEra' if the format is known.
+-}
 txFromCBOR :: BS.ByteString -> Either String GYTx
-txFromCBOR = fmap txFromApi . first show . Api.deserialiseFromCBOR (Api.AsTx Api.AsConwayEra)
+txFromCBOR bs
+  | hasValidityFlag bs = conway `orElse` dijkstra
+  | otherwise = dijkstra `orElse` conway
+ where
+  conway = ("Conway", txFromCBORInEra Exp.ConwayEra bs)
+  dijkstra = ("Dijkstra", txFromCBORInEra Exp.DijkstraEra bs)
+
+  orElse (_, Right tx) _ = Right tx
+  orElse _ (_, Right tx) = Right tx
+  orElse (era1, Left err1) (era2, Left err2) = Left $ "Not a transaction in the " <> era1 <> " format: " <> err1 <> ", nor in the " <> era2 <> " format: " <> err2
+
+hasValidityFlag :: BS.ByteString -> Bool
+hasValidityFlag = either (const False) snd . deserialiseFromBytes thirdIsBool . LBS.fromStrict
+ where
+  thirdIsBool = decodeListLenOrIndef *> decodeTerm *> decodeTerm *> ((== TypeBool) <$> peekTokenType)
+
+-- | Like 'txFromCBOR', but only accepts the format of the given era.
+txFromCBORInEra :: forall era. Exp.Era era -> BS.ByteString -> Either String GYTx
+txFromCBORInEra era = Exp.obtainCommonConstraints era $ fmap (GYTx era) . first show . Api.deserialiseFromCBOR (Api.proxyToAsType $ Proxy @(Api.Tx era))
 
 {- |
 
@@ -177,7 +216,7 @@ txToHexBS = BS16.encode . txToCBOR
 
 -- | Get CBOR serialisation of the transaction.
 txToCBOR :: GYTx -> BS.ByteString
-txToCBOR = Api.serialiseToCBOR . txToApi
+txToCBOR (GYTx era tx) = Exp.obtainCommonConstraints era $ Api.serialiseToCBOR tx
 
 {- |
 
@@ -190,8 +229,8 @@ txToHex :: GYTx -> String
 txToHex = BS8.unpack . txToHexBS
 
 writeTx :: FilePath -> GYTx -> IO ()
-writeTx file tx = do
-  e <- Api.writeFileTextEnvelope (Api.File file) Nothing (txToApi tx)
+writeTx file (GYTx era tx) = Exp.obtainCommonConstraints era $ do
+  e <- Api.writeFileTextEnvelope (Api.File file) Nothing tx
   case e of
     Left err -> ioError $ userError $ show err
     Right () -> pure ()
@@ -341,5 +380,5 @@ txWitToLedger = coerce
 -- Just [ShelleyKeyWitness ShelleyBasedEraConway (WitVKeyInternal {wvkKey = VKey (VerKeyEd25519DSIGN "6400a17ee58ce12a54c6edb7b964f0eb217e00dac75f2a47eccb6eedd02809a4"), wvkSig = SignedDSIGN (SigEd25519DSIGN "48bfa2dbf21514cafd1425b0072c67dd09cce82f5688169cff4761ca47e6557371ecc1ccbadde231dee179cf17d9dac29a61ac64ff9ef2dbd94968ec26301801"), wvkKeyHash = KeyHash {unKeyHash = "f24712bd05f058c6dca5df794f6afbffa8392076e7cb9fda9f508d7a"}, wvkBytes = "\130X d\NUL\161~\229\140\225*T\198\237\183\185d\240\235!~\NUL\218\199_*G\236\203n\237\208(\t\164X@H\191\162\219\242\NAK\DC4\202\253\DC4%\176\a,g\221\t\204\232/V\136\SYN\156\255Ga\202G\230Usq\236\193\204\186\221\226\&1\222\225y\207\ETB\217\218\194\154a\172d\255\158\242\219\217Ih\236&0\CAN\SOH"})]
 
 -- | Obtain `vkeywitness` as cddl calls it to make our unsigned transaction, signed (see `makeSignedTransaction` method).
-txWitToKeyWitnessApi :: GYTxWitness -> [Api.S.KeyWitness ApiEra]
-txWitToKeyWitnessApi = fmap (Api.S.ShelleyKeyWitness Api.ShelleyBasedEraConway) . Set.toList . view addrAlonzoTxWitsL . txWitToLedger
+txWitToKeyWitnessApi :: Api.IsShelleyBasedEra era => GYTxWitness -> [Api.S.KeyWitness era]
+txWitToKeyWitnessApi = fmap (Api.S.ShelleyKeyWitness Api.shelleyBasedEra) . Set.toList . view addrAlonzoTxWitsL . txWitToLedger

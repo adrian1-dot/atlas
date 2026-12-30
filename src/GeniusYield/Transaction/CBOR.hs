@@ -51,14 +51,14 @@ The modifications done is as follows:-
 * Wherever map occurs, it's keys are sorted as required by [CIP 21](https://cips.cardano.org/cips/cip21/).
 -}
 simplifyTxCbor :: GYTx -> Either CborSimplificationError GYTx
-simplifyTxCbor tx = do
+simplifyTxCbor tx@(GYTx era _) = do
   let txCBOR = txToCBOR tx
   (leftOver, term) <- first TransactionDeserialisationError $ deserialiseFromBytes decodeTerm $ LBS.fromStrict txCBOR
   when (leftOver /= mempty) $ Left $ TransactionHasLeftOver $ TE.decodeUtf8 $ BS16.encode $ LBS.toStrict leftOver
   case term of
     TList (txBody : otherFields) -> do
       let txBody' = simplifyTxBodyCbor txBody
-      first (ModifiedTransactionDoesntDeserialise . T.pack) $ txFromCBOR $ toStrictByteString $ encodeTerm $ TList (txBody' : otherFields)
+      first (ModifiedTransactionDoesntDeserialise . T.pack) $ txFromCBORInEra era $ toStrictByteString $ encodeTerm $ TList (txBody' : otherFields)
     _other -> Left $ TransactionIsAbsurd "Transaction is defined as list but received otherwise"
 
 {- | Function to modify our CBOR tree according to the given function. If the given function returns `Nothing` it means, it is not applicable to the given `term` and thus we recurse down. Note that the given function (say @f@) must satisfy the following property:-

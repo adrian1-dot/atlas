@@ -25,6 +25,7 @@ module GeniusYield.TxBuilder.Common (
 import Cardano.Api qualified as Api
 import Cardano.Api.Ledger qualified as Ledger
 import Cardano.Ledger.Alonzo.Core qualified as Ledger
+import Cardano.Ledger.BaseTypes qualified as Ledger (unNonZero)
 import Cardano.Ledger.Conway.PParams qualified as Ledger
 import Cardano.Ledger.Conway.Tx qualified as Ledger
 import Control.Applicative ((<|>))
@@ -426,21 +427,31 @@ collateralValue = valueFromLovelace collateralLovelace
 The percentage is a 'Word16', which the fee does not fit in, so it has to be converted before calculating with it.
 -}
 maximumRequiredCollateralLovelace :: ApiProtocolParameters -> Int -> Integer
-maximumRequiredCollateralLovelace pp refScriptSize = ceiling $ (maximumFee pp refScriptSize * toInteger (pp ^. Ledger.ppCollateralPercentageL)) % 100
+maximumRequiredCollateralLovelace pp refScriptSize = ceiling $ (maximumFee pp refScriptSize * toInteger (conwayProtocolParameters pp ^. Ledger.ppCollateralPercentageL)) % 100
 
 {-# INLINEABLE maximumFee #-}
 
 -- | Compute the maximum fee possible for any transaction.
 maximumFee :: ApiProtocolParameters -> Int -> Integer
-maximumFee pp refScriptSize =
-  let txFee :: Integer
+maximumFee params refScriptSize =
+  let pp = conwayProtocolParameters params
+      txFee :: Integer
       txFee = fromIntegral $ pp ^. Ledger.ppMinFeeBL + (pp ^. Ledger.ppMinFeeAL) * fromIntegral (pp ^. Ledger.ppMaxTxSizeL)
       executionFee :: Rational
       executionFee =
         case (pp ^. Ledger.ppPricesL, pp ^. Ledger.ppMaxTxExUnitsL) of
           (Ledger.Prices {..}, Ledger.ExUnits {..}) ->
             Ledger.unboundRational prSteps * fromIntegral exUnitsSteps + Ledger.unboundRational prMem * fromIntegral exUnitsMem
-      refScriptFee = Ledger.tierRefScriptFee 1.2 25_600 (unboundRational $ pp ^. Ledger.ppMinFeeRefScriptCostPerByteL) refScriptSize
+      refScriptFee = case params of
+        ConwayProtocolParameters pp' -> tierFee pp'
+        DijkstraProtocolParameters pp' -> tierFee pp'
+      tierFee :: Ledger.ConwayEraPParams era => Ledger.PParams era -> Ledger.Coin
+      tierFee pp' =
+        Ledger.tierRefScriptFee
+          (Ledger.unboundRational $ pp' ^. Ledger.ppRefScriptCostMultiplierG)
+          (fromIntegral $ Ledger.unNonZero $ pp' ^. Ledger.ppRefScriptCostStrideG)
+          (Ledger.unboundRational $ pp' ^. Ledger.ppMinFeeRefScriptCostPerByteL)
+          refScriptSize
    in txFee + ceiling executionFee + Ledger.unCoin refScriptFee
 
 {-# INLINEABLE maximumRequiredCollateralValue #-}

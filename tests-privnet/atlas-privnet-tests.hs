@@ -14,6 +14,7 @@ import GeniusYield.Test.Privnet.Blueprint qualified
 import GeniusYield.Test.Privnet.Committee qualified
 import GeniusYield.Test.Privnet.Ctx
 import GeniusYield.Test.Privnet.DRep qualified
+import GeniusYield.Test.Privnet.Dijkstra qualified
 import GeniusYield.Test.Privnet.Examples qualified
 import GeniusYield.Test.Privnet.FeeTracking qualified
 import GeniusYield.Test.Privnet.Gov qualified
@@ -88,4 +89,5 @@ main = do
         , GeniusYield.Test.Privnet.RefInput.refInputTests setup
         , GeniusYield.Test.Privnet.Committee.committeeTests setup
         , GeniusYield.Test.Privnet.Gov.govTests setup
+        , GeniusYield.Test.Privnet.Dijkstra.dijkstraTests setup
         ]

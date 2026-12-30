@@ -32,6 +32,7 @@ module GeniusYield.Types.Governance (
   GYProposalProcedure (..),
   completeProposalProcedure,
   propProcToLedger,
+  propProcToDijkstraLedger,
   propProcFromLedger,
   GYConstitution (..),
   constitutionToLedger,
@@ -45,6 +46,7 @@ module GeniusYield.Types.Governance (
   govActionStateFromDijkstraLedger,
   GYGovState (..),
   govStateFromLedger,
+  govStateFromDijkstraLedger,
   GYProposals (..),
   proposalsFromLedger,
 ) where
@@ -54,8 +56,8 @@ import Cardano.Api.Ledger (maybeToStrictMaybe, strictMaybeToMaybe)
 import Cardano.Api.Ledger qualified as Ledger
 import Cardano.Ledger.Conway qualified as Conway
 import Cardano.Ledger.Conway.Governance qualified as Conway
-import Cardano.Ledger.Core qualified as Ledger (downgradePParamsUpdate)
-import Cardano.Ledger.State qualified as Ledger (FuturePParams)
+import Cardano.Ledger.Core qualified as Ledger (downgradePParams, downgradePParamsUpdate, upgradePParamsUpdate)
+import Cardano.Ledger.State qualified as Ledger (FuturePParams (..))
 import Control.Lens ((^.))
 import Data.Aeson (FromJSON (..), ToJSON (..), object, withObject, withText, (.:), (.=))
 import Data.Bits (toIntegralSized)
@@ -164,7 +166,7 @@ data GYVotingProcedure = GYVotingProcedure
   }
   deriving stock (Show, Eq, Ord)
 
-votingProcedureToLedger :: GYVotingProcedure -> Ledger.VotingProcedure Conway.ConwayEra
+votingProcedureToLedger :: GYVotingProcedure -> Ledger.VotingProcedure era
 votingProcedureToLedger (GYVotingProcedure v a) = Ledger.VotingProcedure (voteToLedger v) (maybeToStrictMaybe (anchorToLedger <$> a))
 
 votingProcedureFromLedger :: Ledger.VotingProcedure Conway.ConwayEra -> GYVotingProcedure
@@ -172,7 +174,7 @@ votingProcedureFromLedger (Ledger.VotingProcedure v a) = GYVotingProcedure (vote
 
 type GYVotingProcedures = Map GYVoter (Map GYGovActionId GYVotingProcedure)
 
-votingProceduresToLedger :: GYVotingProcedures -> Ledger.VotingProcedures Conway.ConwayEra
+votingProceduresToLedger :: GYVotingProcedures -> Ledger.VotingProcedures era
 votingProceduresToLedger vp = Ledger.VotingProcedures $ Map.mapKeys voterToLedger $ Map.map (Map.mapKeys govActionIdToLedger . Map.map votingProcedureToLedger) vp
 
 votingProceduresFromLedger :: Ledger.VotingProcedures Conway.ConwayEra -> GYVotingProcedures
@@ -213,11 +215,17 @@ completeProposalProcedure GYProposalProcedurePB {..} dep =
     }
 
 propProcToLedger :: GYProposalProcedure -> Ledger.ProposalProcedure Conway.ConwayEra
-propProcToLedger GYProposalProcedure {..} =
+propProcToLedger = propProcToLedgerWith id
+
+propProcToDijkstraLedger :: GYProposalProcedure -> Ledger.ProposalProcedure (Api.ShelleyLedgerEra Api.DijkstraEra)
+propProcToDijkstraLedger = propProcToLedgerWith $ Ledger.upgradePParamsUpdate $ Ledger.emptyUpgradePParamsUpdate @(Api.ShelleyLedgerEra Api.DijkstraEra)
+
+propProcToLedgerWith :: Ledger.Era era => (Ledger.PParamsUpdate Conway.ConwayEra -> Ledger.PParamsUpdate era) -> GYProposalProcedure -> Ledger.ProposalProcedure era
+propProcToLedgerWith fromConway GYProposalProcedure {..} =
   Ledger.ProposalProcedure
     { Ledger.pProcDeposit = fromIntegral propProcDeposit
     , Ledger.pProcReturnAddr = stakeAddressToLedger propProcReturnAddr
-    , Ledger.pProcGovAction = govActionToLedger propProcGovAction
+    , Ledger.pProcGovAction = govActionToLedgerWith fromConway propProcGovAction
     , Ledger.pProcAnchor = anchorToLedger propProcAnchor
     }
 
@@ -239,7 +247,7 @@ data GYConstitution = GYConstitution
   }
   deriving stock (Eq, Ord, Show)
 
-constitutionToLedger :: GYConstitution -> Ledger.Constitution Conway.ConwayEra
+constitutionToLedger :: Ledger.Era era => GYConstitution -> Ledger.Constitution era
 constitutionToLedger GYConstitution {..} = Ledger.Constitution (anchorToLedger constitutionAnchor) (maybeToStrictMaybe $ scriptHashToLedger <$> constitutionScript)
 
 constitutionFromLedger :: Ledger.Constitution era -> GYConstitution
@@ -283,8 +291,11 @@ data GYGovAction
   deriving stock (Eq, Show, Ord)
 
 govActionToLedger :: GYGovAction -> Ledger.GovAction Conway.ConwayEra
-govActionToLedger ga = case ga of
-  ParameterChange mgaid ppup msh -> Ledger.ParameterChange (castPurposeM mgaid) ppup (castScriptHashM msh)
+govActionToLedger = govActionToLedgerWith id
+
+govActionToLedgerWith :: Ledger.Era era => (Ledger.PParamsUpdate Conway.ConwayEra -> Ledger.PParamsUpdate era) -> GYGovAction -> Ledger.GovAction era
+govActionToLedgerWith fromConway ga = case ga of
+  ParameterChange mgaid ppup msh -> Ledger.ParameterChange (castPurposeM mgaid) (fromConway ppup) (castScriptHashM msh)
   HardForkInitiation mgaid pv -> Ledger.HardForkInitiation (castPurposeM mgaid) pv
   TreasuryWithdrawals tw msh -> Ledger.TreasuryWithdrawals (Map.mapKeys stakeAddressToLedger $ Map.map fromIntegral tw) (castScriptHashM msh)
   NoConfidence mgaid -> Ledger.NoConfidence (castPurposeM mgaid)
@@ -378,6 +389,39 @@ govStateFromLedger Conway.ConwayGovState {..} =
     , ..
     }
 
+-- | Parameters that the Conway era does not have are left out. The state of the DRep votes is always complete here, because an unfinished one can not be converted.
+govStateFromDijkstraLedger :: Conway.ConwayGovState (Api.ShelleyLedgerEra Api.DijkstraEra) -> GYGovState
+govStateFromDijkstraLedger Conway.ConwayGovState {..} =
+  GYGovState
+    { cgsProposals = proposalsFromLedgerWith govActionStateFromDijkstraLedger cgsProposals
+    , cgsCommittee = committee <$> strictMaybeToMaybe cgsCommittee
+    , cgsConstitution = constitution cgsConstitution
+    , cgsCurPParams = pparams cgsCurPParams
+    , cgsPrevPParams = pparams cgsPrevPParams
+    , cgsFuturePParams = case cgsFuturePParams of
+        Ledger.NoPParamsUpdate -> Ledger.NoPParamsUpdate
+        Ledger.DefinitePParamsUpdate pp -> Ledger.DefinitePParamsUpdate $ pparams pp
+        Ledger.PotentialPParamsUpdate pp -> Ledger.PotentialPParamsUpdate $ pparams <$> pp
+    , cgsDRepPulsingState =
+        let (Conway.PulsingSnapshot {..}, Conway.RatifyState {..}) = Conway.finishDRepPulser cgsDRepPulsingState
+         in Conway.DRComplete
+              Conway.PulsingSnapshot {psProposals = govActionState <$> psProposals, ..}
+              Conway.RatifyState {rsEnactState = enactState rsEnactState, rsEnacted = govActionState <$> rsEnacted, ..}
+    }
+ where
+  pparams = Ledger.downgradePParams ()
+  committee Ledger.Committee {..} = Ledger.Committee {..}
+  constitution Ledger.Constitution {..} = Ledger.Constitution {..}
+  govActionState = govActionStateToLedger . govActionStateFromDijkstraLedger
+  enactState Conway.EnactState {..} =
+    Conway.EnactState
+      { ensCommittee = committee <$> ensCommittee
+      , ensConstitution = constitution ensConstitution
+      , ensCurPParams = pparams ensCurPParams
+      , ensPrevPParams = pparams ensPrevPParams
+      , ..
+      }
+
 -- | The active proposals. Those with the same purpose build on one another, which the roots and the graph describe.
 data GYProposals = GYProposals
   { pProps :: !(Map GYGovActionId GYGovActionState)
@@ -387,9 +431,12 @@ data GYProposals = GYProposals
   deriving stock (Eq, Show)
 
 proposalsFromLedger :: Conway.Proposals Conway.ConwayEra -> GYProposals
-proposalsFromLedger proposals =
+proposalsFromLedger = proposalsFromLedgerWith govActionStateFromLedger
+
+proposalsFromLedgerWith :: (Ledger.GovActionState era -> GYGovActionState) -> Conway.Proposals era -> GYProposals
+proposalsFromLedgerWith fromLedger proposals =
   GYProposals
-    { pProps = Map.mapKeys govActionIdFromLedger $ Map.map govActionStateFromLedger $ Conway.proposalsActionsMap proposals
+    { pProps = Map.mapKeys govActionIdFromLedger $ Map.map fromLedger $ Conway.proposalsActionsMap proposals
     , pRoots = proposals ^. Conway.pRootsL
     , pGraph = proposals ^. Conway.pGraphL
     }
