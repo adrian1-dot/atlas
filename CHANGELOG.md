@@ -30,7 +30,7 @@
     * `BlockfrostProviderException`, `KupoProviderException` and `MaestroProviderException` are exported.
     * Maestro: looking up the UTxOs of an empty list of addresses or payment credentials returns none, instead of failing.
 * `obtainTxBodyContentBuildTx` throws the new `GYUnsupportedTxBodyContent` for a transaction with Plutus scripts in its auxiliary data, or with sub-transactions, required top-level guards or conditions on account balances before the sub-transactions, because it would lose them.
-* A script is left out of the witnesses if an input or a reference input of the transaction carries it too. Before, the network rejected such a transaction, for example one that mints with the script itself and spends with it by reference.
+* A script is left out of the witnesses if an input or a reference input of the transaction carries it too. Before, the network rejected such a transaction, for example one that mints with the script itself and spends with it by reference. The fee still counts it.
 * `makeGetParameters` keeps new protocol parameters only from the first block of an epoch on. Before, it could keep those of the last epoch for a whole epoch.
 * `gyGetMempoolTxs` of the local node provider returns. Before, it read the first transaction of the mempool again and again, for as long as the mempool had one.
 * `LCIClient` also reads blocks from before the Conway era. Without a resume point, it starts at the first block and keeps the datums of every era in memory.
@@ -57,6 +57,7 @@
     * `txBodyReqSignatories` returns the key guards of a Dijkstra transaction, which replace the required signers.
     * The collateral that is reserved for a script transaction follows the Dijkstra parameters for the price of reference scripts.
     * A transaction without a validity flag is read as a Dijkstra transaction, if it is a valid one. Before, it was read as a Conway transaction. `txFromCBORInEra` reads one format only.
+* UTxO-RPC: looking up the UTxOs of an address, payment credential or asset gets every page of the result. Before, it returned the first page only when the server split the result.
 * UTxO-RPC: one UTxO with a Plutus V4 reference script no longer fails the lookup for its whole address.
 * Kupo: a reference script that can not be read is now an error. Before, its UTxO was returned without a script, and spending it cost too low a fee.
 * Ogmios: proposals that change the cost models of some Plutus versions only can be read.

@@ -57,3 +57,42 @@ The version `v` of a skeleton can not choose the format: it is only a minimum, s
 3. V4 witnesses, cost models and redeemers, in Dijkstra transactions only.
 4. The private-testnet suite runs on a Conway and on a Dijkstra network. The existing tests use the Conway format on both, and `Test.Privnet.Dijkstra` the Dijkstra format.
 5. Guards, direct deposits and balance checks are one value, `GYTxDijkstraFeatures`, in the skeleton and in the builder. The Conway format refuses them with `GYBuildTxDijkstraFormatNeeded`, and also every simple script with a guard, even one that is only a reference script.
+
+## Nested transactions (proposal, not built)
+
+A transaction can carry other, already signed transactions. The network accepts all of them or none. Two uses stand out:
+
+- **Offers:** Alice signs "I give 100 tokens and want 50 ada". Anyone can put that into their own transaction and pay the 50 ada.
+- **Paid fees:** a user without ada signs a transaction, and somebody else puts it into theirs and pays the fee.
+
+### What the ledger does
+
+- Only the sum has to balance, not each transaction. If the outer transaction runs a Plutus V1 to V3 script, it has to balance without the others too (`ValueNotConservedInLegacyMode`).
+- Inner transactions have no fee, no collateral and no transactions of their own. The outer one pays the fee and the collateral for all.
+- Every input must exist before the whole bundle, so one part can not spend an output of another part. Two parts can not spend the same output.
+- Inner transactions run Plutus V4 and simple scripts only. The outer one may run V1 to V3.
+- An inner transaction can name guards that the outer one must have (`requiredTopLevelGuards`), with a datum for them.
+- The outer transaction can have conditions on account balances before the bundle (`startingAccountBalanceIntervals`).
+
+`cardano-api` balances the outer transaction with finished inner ones inside. It neither balances an inner transaction nor calculates its script budgets. That part would be ours, and it has to happen before the inner transaction is signed.
+
+### Proposed interface
+
+- `GYSubTxBody` and `GYSubTx` (signed), with CBOR and hex functions. They are not a `GYTx`, because they can not be submitted alone.
+- `buildSubTxBody given wanted skeleton`: `given` is what the inner transaction leaves over for the others, and `wanted` is what it lacks. Coin selection and change work as usual, as if there were one more output with `given` and one more input with `wanted`. With both empty, it balances on its own, and the outer transaction only pays the fee.
+- `mustHaveSubTx :: GYSubTx -> GYTxSkeleton v`. It has its own field in the skeleton, outside `GYTxDijkstraFeatures`, because a skeleton for V1 to V3 may use it. The balancing of the outer transaction then covers what the inner ones give and want.
+- `mustHaveTopLevelGuard` for inner transactions and `mustHaveStartingAccountBalance` for outer ones, both for V4 skeletons.
+- `obtainTxBodyContentBuildTx` keeps finished inner transactions as they are.
+
+### Also needed, whoever builds the transaction
+
+The mempool functions only look at the outer transaction. They have to count the inputs of inner transactions as spent and list their outputs. Otherwise the builder can pick a UTxO that a waiting transaction already spends.
+
+### Steps
+
+1. Read: the mempool functions, and functions that list the inner transactions of a `GYTxBody`.
+2. Carry: `mustHaveSubTx` with a finished inner transaction, including balance, fee, collateral and rebuilding.
+3. Build: `buildSubTxBody` with coin selection, script budgets and signing.
+4. Top-level guards and starting balances.
+
+Each step gets unit tests and a test on the private Dijkstra network.

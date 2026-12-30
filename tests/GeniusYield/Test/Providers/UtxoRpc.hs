@@ -2,12 +2,14 @@ module GeniusYield.Test.Providers.UtxoRpc (
   utxoRpcProviderTests,
 ) where
 
+import Control.Exception (try)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Base16 qualified as BS16
 import Data.ByteString.Short qualified as SBS
 import Data.Maybe (fromJust)
 import Data.Ratio (denominator, numerator, (%))
+import Data.Text (Text)
 import Test.Tasty
 import Test.Tasty.HUnit
 
@@ -19,6 +21,7 @@ import Network.GRPC.Common.Protobuf
 import Proto.Utxorpc.V1alpha.Cardano.Cardano qualified as PC
 import Proto.Utxorpc.V1alpha.Cardano.Cardano_Fields qualified as PCF
 
+import GeniusYield.Providers.Common (GYProviderException (..))
 import GeniusYield.Providers.UtxoRpc
 import GeniusYield.Types
 
@@ -36,7 +39,30 @@ utxoRpcProviderTests =
     , txOutputTests
     , votingThresholdsTests
     , protocolVersionTests
+    , pagingTests
     ]
+
+--------------------------------------------------------------------------------
+-- Paging
+--------------------------------------------------------------------------------
+
+pagingTests :: TestTree
+pagingTests =
+  testGroup
+    "Paging"
+    [ testCase "A single page" $
+        allPages (pages [("", ([1], ""))]) >>= (@?= [1])
+    , testCase "Every page in order, also after an empty one" $
+        allPages (pages [("", ([1, 2], "a")), ("a", ([], "b")), ("b", ([3], ""))]) >>= (@?= [1, 2, 3])
+    , testCase "Pages that go in circles are an error" $
+        try (allPages $ pages [("", ([1], "a")), ("a", ([2], "b")), ("b", ([3], "a"))]) >>= \case
+          Left (GYProviderInvalidResponse _ _) -> pure ()
+          Left e -> assertFailure $ "Unexpected error: " <> show e
+          Right items -> assertFailure $ "Expected an error, but got " <> show items
+    ]
+ where
+  pages :: [(Text, ([Int], Text))] -> Text -> IO ([Int], Text)
+  pages answers token = maybe (assertFailure $ "Unexpected token " <> show token) pure $ lookup token answers
 
 --------------------------------------------------------------------------------
 -- BigInt

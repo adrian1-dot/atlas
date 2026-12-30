@@ -27,6 +27,7 @@ module GeniusYield.Providers.UtxoRpc (
   convertTxoRef,
   convertTxOutput,
   convertDatum,
+  allPages,
   convertScript,
   convertNativeScript,
   convertNativeScriptList,
@@ -52,9 +53,12 @@ import Control.Concurrent.Async (race)
 import Control.Concurrent.STM (TVar, atomically, newTVarIO, readTVarIO)
 import Control.Concurrent.STM qualified as STM
 import Control.Exception (catch, finally, throwIO)
+import Control.Monad (when)
 import Data.Bifunctor (first)
 import Data.Functor ((<&>))
 import Data.Map.Strict qualified as Map
+import Data.Set qualified as Set
+import Data.Text (Text)
 import Data.Text qualified as Text
 import Network.GRPC.Client
 import Network.GRPC.Client.StreamType.IO
@@ -1647,21 +1651,35 @@ convertScriptNOfK scriptNOfK =
 -- SearchUtxos
 --------------------------------------------------------------------------------
 
+{- | Gets every page of a search. Takes a function that gets the page for a token and returns the token of the next page.
+The first page has an empty token, and so has what comes after the last one.
+-}
+allPages :: (Text -> IO ([a], Text)) -> IO [a]
+allPages getPage = go mempty mempty
+ where
+  go seen token = do
+    (page, next) <- getPage token
+    let seen' = Set.insert token seen
+    if Text.null next
+      then pure page
+      else do
+        when (next `Set.member` seen') $ throwInvalid $ "searchUtxos returned the page token " <> show next <> " twice"
+        (page <>) <$> go seen' next
+
 utxoRpcSearchUtxos ::
   UtxoRpc ->
   UtxoRpcConn ->
   ProtoCardano.TxOutputPattern ->
   IO GYUTxOs
 utxoRpcSearchUtxos provider uc pattern' = do
-  response <-
-    utxoRpcCallWithReconnect uc $ \conn ->
-      nonStreaming
-        conn
-        (rpcWith @(Protobuf QueryService "searchUtxos") def {callTimeout = utxoRpcDefaultTimeout (utxoRpcConfig provider)})
-        (Proto request)
-
-  let responseItems =
-        getProto response ^. Query_Fields.items
+  responseItems <- allPages $ \token -> do
+    response <-
+      utxoRpcCallWithReconnect uc $ \conn ->
+        nonStreaming
+          conn
+          (rpcWith @(Protobuf QueryService "searchUtxos") def {callTimeout = utxoRpcDefaultTimeout (utxoRpcConfig provider)})
+          (Proto $ request & Query_Fields.startToken .~ token)
+    pure (getProto response ^. Query_Fields.items, getProto response ^. Query_Fields.nextToken)
 
   case traverse convertItem responseItems of
     Left err ->

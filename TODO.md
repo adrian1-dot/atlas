@@ -28,7 +28,7 @@
 - Sentry, the database types and the examples stay: this is a general-purpose package
 
 ### 2b. UTxO-RPC
-- [ ] Follow the standard's paging in `searchUtxos` (`next_token` / `start_token`)
+- [x] Follow the standard's paging in `searchUtxos` (`next_token` / `start_token`)
 - Not in this plan: v1beta and v1 support. That comes after the upstream Haskell `utxorpc` package offers them
 
 ### 3. Remove the hardcoded chain values (needs Dolos v2)
@@ -45,11 +45,11 @@
 - [x] Test on a private testnet; submitting through Dolos waits until it accepts Dijkstra-format transactions
 
 ### 5. The other Dijkstra features
-- [ ] Guards: key and script guards in the transaction builder, with their redeemers. Also simple scripts with a guard: a UTxO with one as reference script makes the build crash with an `error` today (`simpleScriptFromApi`)
-- [ ] Direct deposits and account balance checks, including balancing
-- [ ] Nested transactions: write a short design in the repo first, then build, balance, sign and calculate fees across the batch
-- [ ] V1-V3 scripts can't be combined with script guards, required top-level guards, direct deposits and balance checks: `VersionIsGreaterOrEqual v 'PlutusV4`, like votes and proposals do for V3. The ledger allows them next to key guards, and next to nested transactions as long as they run in the top-level transaction (`guardDijkstraFeaturesForPlutusV1toV3`, `transFailUnsupportedScriptInSubTx`)
-- [ ] Private-testnet test for each feature
+- [x] Guards: key and script guards in the transaction builder, with their redeemers. Also simple scripts with a guard
+- [x] Direct deposits and account balance checks, including balancing
+- [ ] Nested transactions: the design is in `DIJKSTRA_DESIGN.md` and waits for a decision. Then build, balance, sign and calculate fees across the batch
+- [x] V1-V3 scripts can't be combined with script guards, required top-level guards, direct deposits and balance checks: `VersionIsGreaterOrEqual v 'PlutusV4`, like votes and proposals do for V3. The ledger allows them next to key guards, and next to nested transactions as long as they run in the top-level transaction (`guardDijkstraFeaturesForPlutusV1toV3`, `transFailUnsupportedScriptInSubTx`)
+- [ ] Private-testnet test for each feature (done for all but nested transactions)
 
 Open items tracking upstream Dolos/UTxO-RPC behavior this provider works around. Referenced from `src/GeniusYield/Providers/UtxoRpc.hs`.
 
