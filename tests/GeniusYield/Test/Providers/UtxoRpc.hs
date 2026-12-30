@@ -2,6 +2,7 @@ module GeniusYield.Test.Providers.UtxoRpc (
   utxoRpcProviderTests,
 ) where
 
+import Control.Concurrent (threadDelay)
 import Control.Exception (try)
 import Control.Lens ((?~))
 import Control.Monad (forM_)
@@ -10,10 +11,11 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Base16 qualified as BS16
 import Data.ByteString.Short qualified as SBS
 import Data.Either (isLeft)
+import Data.IORef (atomicModifyIORef', newIORef)
 import Data.Maybe (fromJust)
 import Data.Ratio (denominator, numerator, (%))
 import Data.Text (Text)
-import Test.Tasty
+import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit
 
 import Cardano.Api qualified as Api
@@ -23,12 +25,20 @@ import Cardano.Api.Ledger qualified as Ledger
 import Cardano.Ledger.Api qualified as Ledger (DijkstraEra)
 import Cardano.Ledger.Core qualified as Ledger (eraProtVerLow)
 
+import Network.GRPC.Client (Timeout (..), TimeoutUnit (..), TimeoutValue (..))
+import Network.GRPC.Common
 import Network.GRPC.Common.Protobuf
+import Network.GRPC.Server (mkGrpcServer)
+import Network.GRPC.Server.Protobuf (ProtobufMethodsOf)
+import Network.GRPC.Server.Run
+import Network.GRPC.Server.StreamType
 
 import Proto.Utxorpc.V1alpha.Cardano.Cardano qualified as PC
 import Proto.Utxorpc.V1alpha.Cardano.Cardano_Fields qualified as PCF
 import Proto.Utxorpc.V1alpha.Query.Query qualified as PQ
 import Proto.Utxorpc.V1alpha.Query.Query_Fields qualified as PQF
+import Proto.Utxorpc.V1alpha.Submit.Submit qualified as PS
+import Proto.Utxorpc.V1alpha.Submit.Submit_Fields qualified as PSF
 
 import GeniusYield.Providers.Common (GYProviderException (..))
 import GeniusYield.Providers.UtxoRpc
@@ -50,6 +60,7 @@ utxoRpcProviderTests =
     , votingThresholdsTests
     , protocolVersionTests
     , pagingTests
+    , awaitTests
     ]
 
 --------------------------------------------------------------------------------
@@ -73,6 +84,52 @@ pagingTests =
  where
   pages :: [(Text, ([Int], Text))] -> Text -> IO ([Int], Text)
   pages answers token = maybe (assertFailure $ "Unexpected token " <> show token) pure $ lookup token answers
+
+--------------------------------------------------------------------------------
+-- Waiting for a transaction
+--------------------------------------------------------------------------------
+
+awaitTests :: TestTree
+awaitTests =
+  testGroup
+    "Waiting for a transaction"
+    [ testCase "Confirmed, although the server keeps the stream open" $
+        awaitOn [[stage PS.STAGE_MEMPOOL, stage PS.STAGE_CONFIRMED, pause 5]] >>= (@?= True)
+    , testCase "Confirmed after the first stream ended early" $
+        awaitOn [[stage PS.STAGE_MEMPOOL], [stage PS.STAGE_CONFIRMED]] >>= (@?= True)
+    , testCase "Confirmed after more time than other calls may take" $
+        awaitOn [[pause 1.5, stage PS.STAGE_CONFIRMED]] >>= (@?= True)
+    , testCase "Not confirmed in time" $
+        awaitOn [[stage PS.STAGE_MEMPOOL, pause 5]] >>= (@?= False)
+    ]
+ where
+  stage :: PS.Stage -> (NextElem (Proto PS.WaitForTxResponse) -> IO ()) -> IO ()
+  stage x send = send $ NextElem $ Proto $ defMessage & PSF.stage .~ x
+
+  pause :: Double -> (NextElem (Proto PS.WaitForTxResponse) -> IO ()) -> IO ()
+  pause seconds _ = threadDelay $ round $ seconds * 1_000_000
+
+  -- Whether the transaction is confirmed within two seconds. There is one list for each time that we ask; other calls may take one second.
+  awaitOn answers = do
+    left <- newIORef answers
+    let waitForTx _ send = do
+          answer <- atomicModifyIORef' left $ \case
+            [] -> ([], [])
+            x : xs -> (xs, x)
+          mapM_ ($ send) answer
+          send NoNextElem
+        methods :: Methods IO (ProtobufMethodsOf PS.SubmitService)
+        methods = UnsupportedMethod $ UnsupportedMethod $ UnsupportedMethod $ Method (mkServerStreaming waitForTx) $ UnsupportedMethod NoMoreMethods
+        config = ServerConfig {serverInsecure = Just $ InsecureConfig (Just "127.0.0.1") 0, serverSecure = Nothing}
+    server <- mkGrpcServer def $ fromMethods methods
+    forkServer def config server $ \running -> do
+      port <- getServerPort running
+      let utxoRpcConfig = (defaultUtxoRpcConfig "127.0.0.1" (fromIntegral port) False 0) {utxoRpcDefaultTimeout = Just $ Timeout Second $ TimeoutValue 1}
+      provider <- mkUtxoRpc utxoRpcConfig
+      withUtxoRpcConnection utxoRpcConfig $ \conn ->
+        try (utxoRpcAwaitTxConfirmed provider conn GYAwaitTxParameters {maxAttempts = 20, checkInterval = 100_000, confirmations = 1} $ fst $ txOutRefToTuple mockTxOutRef) >>= \case
+          Right () -> pure True
+          Left (GYAwaitTxException _) -> pure False
 
 --------------------------------------------------------------------------------
 -- BigInt

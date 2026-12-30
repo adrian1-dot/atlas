@@ -267,7 +267,7 @@ library
     plutus-ledger-api,
     plutus-tx,
     utxorpc >= 0.0.19 && < 0.0.20,
-    grapesy
+    grapesy >=1.2.3
     
   -- needed for examples
   -- Version of @plutus-core@ is pinned in @cabal.project@ file.

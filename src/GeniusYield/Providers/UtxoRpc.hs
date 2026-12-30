@@ -47,6 +47,7 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Short qualified as SBS
 import Data.Time (NominalDiffTime)
 
+import GHC.Clock (getMonotonicTime)
 import GeniusYield.Providers.Common (GYProviderException (..))
 import GeniusYield.Types
 
@@ -54,8 +55,8 @@ import Control.Concurrent (MVar, newMVar, putMVar, readMVar, takeMVar, threadDel
 import Control.Concurrent.Async (race)
 import Control.Concurrent.STM (TVar, atomically, newTVarIO, readTVarIO)
 import Control.Concurrent.STM qualified as STM
-import Control.Exception (catch, finally, throwIO)
-import Control.Monad (when)
+import Control.Exception (SomeAsyncException, SomeException, catch, finally, fromException, handle, throwIO)
+import Control.Monad (unless, when)
 import Data.Bifunctor (first)
 import Data.Functor ((<&>))
 import Data.Map.Strict qualified as Map
@@ -1890,6 +1891,9 @@ utxoRpcSubmitTx provider uc tx = do
 
 {- | Await confirmation of a submitted 'GYTxId' via UTxO-RPC's WaitForTx.
 
+The server reports each stage of the transaction on a stream, so there is nothing to poll: this waits for 'maxAttempts' times
+'checkInterval' in total. If the stream breaks or ends before the transaction is confirmed, it is opened again after 'checkInterval'.
+
 __NOTE:__ UTxO-RPC's 'WaitForTxResponse' only reports a coarse-grained
 'Stage' (acknowledged\/mempool\/network\/confirmed), not a block-depth
 confirmation count. This provider treats 'STAGE_CONFIRMED' as satisfying
@@ -1898,17 +1902,14 @@ confirmation" from "N confirmations" over UTxO-RPC as it stands.
 -}
 utxoRpcAwaitTxConfirmed :: UtxoRpc -> UtxoRpcConn -> GYAwaitTx
 utxoRpcAwaitTxConfirmed _provider uc params@GYAwaitTxParameters {..} txId = do
-  -- NOTE: deliberately not routed through 'utxoRpcCallWithReconnect' -- this
-  -- call has no 'callTimeout' (see the note at its call site), so it can
-  -- never observe 'GrpcDeadlineExceeded' to rebuild on. Parked pending a
-  -- decision on a separate, longer timeout for this specifically
-  -- long-running wait.
-  conn <- readMVar (ucConnVar uc)
-  serverStreaming
-    conn
-    (rpcWith @(Protobuf ProtoSubmit.SubmitService "waitForTx") def)
-    (Proto request)
-    (go 0)
+  start <- getMonotonicTime
+  let end = start + fromIntegral maxAttempts * fromIntegral checkInterval / 1_000_000
+      go = do
+        now <- getMonotonicTime
+        when (now >= end) $ throwIO $ GYAwaitTxException params
+        confirmed <- utxoRpcCallWithReconnect uc (waitFor $ end - now) `catch` \e -> if isInterruption e then pure False else throwIO e
+        unless confirmed $ threadDelay checkInterval >> go
+  go
  where
   request :: ProtoSubmit.WaitForTxRequest
   request =
@@ -1916,20 +1917,34 @@ utxoRpcAwaitTxConfirmed _provider uc params@GYAwaitTxParameters {..} txId = do
       & Submit_Fields.ref
       .~ [Api.serialiseToRawBytes (txIdToApi txId)]
 
-  go :: Int -> IO (NextElem (Proto ProtoSubmit.WaitForTxResponse)) -> IO ()
-  go attempt recv
-    | maxAttempts <= attempt =
-        throwIO $ GYAwaitTxException params
-    | otherwise = do
-        next <- recv
-        case next of
-          NoNextElem ->
-            threadDelay checkInterval >> go (attempt + 1) recv
-          NextElem response
-            | getProto response ^. Submit_Fields.stage == ProtoSubmit.STAGE_CONFIRMED ->
-                pure ()
-            | otherwise ->
-                threadDelay checkInterval >> go (attempt + 1) recv
+  -- Whether the server says that the transaction is confirmed, before the stream ends and within these seconds.
+  waitFor :: Double -> Connection -> IO Bool
+  waitFor seconds conn =
+    -- Without a timeout here, the server would get the one for all other calls. When this one is over, the connection is still good.
+    handle (\e -> if grpcError e == GrpcDeadlineExceeded then pure False else throwIO e)
+      $ withRPC
+        conn
+        def {callTimeout = Just $ Timeout Millisecond $ TimeoutValue $ min 99_999_999 $ ceiling $ seconds * 1_000}
+        (Proxy @(Protobuf ProtoSubmit.SubmitService "waitForTx"))
+      $ \call -> do
+        -- We leave once the transaction is confirmed, although the server may have more to say.
+        expectCancellation call
+        sendFinalInput call $ Proto request
+        let untilConfirmed =
+              recvOutput call >>= \case
+                StreamElem response | isConfirmed response -> pure True
+                StreamElem _ -> untilConfirmed
+                FinalElem response _ -> pure $ isConfirmed response
+                NoMoreElems _ -> pure False
+            isConfirmed response = getProto response ^. Submit_Fields.stage == ProtoSubmit.STAGE_CONFIRMED
+        untilConfirmed
+
+  -- The connection broke. Other answers of the server, such as that it does not know the method, stay the same if we ask again.
+  isInterruption :: SomeException -> Bool
+  isInterruption e
+    | Just (_ :: SomeAsyncException) <- fromException e = False
+    | Just e' <- fromException e = grpcError e' == GrpcUnavailable
+    | otherwise = True
 
 --------------------------------------------------------------------------------
 -- Mempool
