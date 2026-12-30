@@ -64,9 +64,9 @@ import GeniusYield.Types
 slotCachingTime :: NominalDiffTime
 slotCachingTime = 5
 
-{- | The era history of the public networks, for the 'GYUtxoRpc' provider. 'Nothing' for the others: the server has to return it.
+{- | The era history of mainnet, preprod and Preview, for the 'GYUtxoRpc' provider. 'Nothing' for the others: the server has to return it.
 
-We do not ask the server on a public network. The past does not change there, and Dolos before 2.0 leaves out eras.
+We do not ask the server for these. The past does not change there, and Dolos before 2.0 leaves out eras.
 
 __NOTE:__ must be updated if a hard fork changes the length of slots or epochs.
 -}

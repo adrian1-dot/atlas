@@ -14,6 +14,7 @@ import Data.ByteString.Base16 qualified as BS16
 import Data.ByteString.Short qualified as SBS
 import Data.Either (isLeft)
 import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
+import Data.Map.Strict qualified as Map
 import Data.Maybe (fromJust)
 import Data.Ratio (denominator, numerator, (%))
 import Data.Text (Text)
@@ -29,6 +30,7 @@ import Cardano.Api.Experimental.Tx qualified as Exp (TxOut (..))
 import Cardano.Api.Ledger qualified as Ledger
 import Cardano.Ledger.Api qualified as Ledger (DijkstraEra)
 import Cardano.Ledger.Core qualified as Ledger (eraProtVerLow)
+import Cardano.Ledger.Plutus qualified as Ledger (Language (..))
 import Cardano.Slotting.Time (getRelativeTime)
 
 import Network.GRPC.Client (Timeout (..), TimeoutUnit (..), TimeoutValue (..))
@@ -68,6 +70,7 @@ utxoRpcProviderTests =
     , votingThresholdsTests
     , protocolVersionTests
     , eraHistoryTests
+    , costModelTests
     , pagingTests
     , awaitTests
     , reconnectTests
@@ -83,17 +86,20 @@ eraHistoryTests =
     "Era history"
     [ testCase "A network that starts in Conway" $
         [era "conway" (0, 0, 0) Nothing] `gives` [(0, 0, 0), (599, 599, 0), (6_000, 6_000, 10)]
-    , testCase "A network after a hard fork to Dijkstra, with one entry per protocol version" $
+    , testCase "After a hard fork, with one entry per protocol version, some without a name" $
         [ era "conway" (0, 0, 0) $ Just (600, 600, 1)
-        , era "conway" (600, 600, 1) $ Just (1_800, 1_800, 3)
-        , era "dijkstra" (1_800, 1_800, 3) Nothing
+        , era "unknown" (600, 600, 1) $ Just (1_800, 1_800, 3)
+        , era "unknown" (1_800, 1_800, 3) Nothing
         ]
           `gives` [(700, 700, 1), (1_800, 1_800, 3), (2_400, 2_400, 4)]
     , testCase "Slots of an earlier era have another length" $
-        [era "byron" (0, 0, 0) $ Just (2_000, 100, 2), era "conway" (2_000, 100, 2) Nothing] `gives` [(50, 1_000, 1), (100, 2_000, 2), (700, 2_600, 3)]
-    , testCase "The length of a slot is in seconds or in milliseconds" $ do
-        (`progress` 100) <$> convertEraHistory (genesis 1) [era "conway" (0, 0, 0) Nothing] @?= Right (Right (100, 0))
-        (`progress` 100) <$> convertEraHistory (genesis 200) [era "conway" (0, 0, 0) Nothing] @?= Right (Right (20, 0))
+        [era "byron" (0, 0, 0) $ Just (2_000, 100, 2), era "shelley" (2_000, 100, 2) $ Just (2_000, 100, 2), era "conway" (2_000, 100, 2) Nothing] `gives` [(50, 1_000, 1), (100, 2_000, 2), (700, 2_600, 3)]
+    , testCase "More entries than there are eras" $
+        ([era "conway" (n * 600, n * 600, n) $ Just (n * 600 + 600, n * 600 + 600, n + 1) | n <- [0 .. 19]] <> [era "conway" (12_000, 12_000, 20) Nothing])
+          `gives` [(0, 0, 0), (6_100, 6_100, 10), (12_600, 12_600, 21)]
+    , testCase "The length of a slot is in seconds or in milliseconds" $
+        forM_ [(1, Right (100, 0)), (20, Right (2_000, 0)), (100, Right (10, 0)), (200, Right (20, 0))] $ \(slotLength, expected) ->
+          (`progress` 100) <$> convertEraHistory (genesis slotLength) [era "conway" (0, 0, 0) Nothing] @?= Right expected
     , testCase "Preview, whose first eras are empty" $
         case convertEraHistory
           (genesis 1_000 & PCF.epochLength .~ 86_400)
@@ -105,14 +111,21 @@ eraHistoryTests =
           Right history -> forM_ [0, 259_199, 259_200, 55_814_400, 132_000_000] $ \slot ->
             progress history slot @?= progress (Api.EraHistory previewEraHist) slot
     , testCase "What we can not use" $ do
-        rejected [] "there are no eras"
-        rejected [era "babbage" (0, 0, 0) Nothing] "the last era is Babbage"
-        rejected [era "shelley" (1_728_000, 86_400, 4) $ Just (1_728_600, 87_000, 5), era "conway" (1_728_600, 87_000, 5) Nothing] "the first era does not start at slot 0"
-        rejected [era "alonzo" (0, 0, 0) $ Just (600, 600, 1), era "conway" (1_200, 1_200, 2) Nothing] "Alonzo does not end where the next era starts"
-        rejected [era "unheard-of" (0, 0, 0) Nothing] "unknown era \"unheard-of\""
+        rejected (genesis 1_000) [] noStart
+        rejected (genesis 1_000) [era "shelley" (1_728_000, 86_400, 4) $ Just (1_728_600, 87_000, 5), era "conway" (1_728_600, 87_000, 5) Nothing] noStart
+        rejected (genesis 1_000) [era "conway" (1, 0, 0) Nothing] noStart
+        rejected (genesis 1_000) [defMessage] "an era has no start"
+        rejected (genesis 1_000) [era "alonzo" (0, 0, 0) $ Just (600, 600, 1), era "conway" (1_200, 1_200, 2) Nothing] "an era does not end where the next one starts"
+        rejected (genesis 1_000) [era "babbage" (0, 0, 0) $ Just (600, 600, 0), era "conway" (600, 600, 0) Nothing] "the bounds of an era do not fit together"
+        rejected (genesis 0) [conway] "genesis has no slot_length"
+        rejected (genesis 50) [conway] "slot_length 50 in genesis could be seconds or milliseconds"
+        rejected (genesis 1_000 & PCF.epochLength .~ 0) [conway] "genesis has no epoch_length"
+        rejected (genesis 1_000 & PCF.maybe'activeSlotsCoeff .~ Nothing) [conway] "genesis has no active_slots_coeff"
     ]
  where
   systemStart = 1_798_668_283
+  noStart = "the first era does not start at slot 0 and the start time of genesis"
+  conway = era "conway" (0, 0, 0) Nothing
 
   genesis :: Word32 -> PC.Genesis
   genesis slotLength =
@@ -145,7 +158,25 @@ eraHistoryTests =
     Left e -> assertFailure e
     Right history -> forM_ expected $ \(slot, seconds, epoch) -> progress history slot @?= Right (seconds, epoch)
 
-  rejected eras message = either id (const "accepted") (convertEraHistory (genesis 1_000) eras) @?= message
+  rejected genesis' eras message = either id (const "accepted") (convertEraHistory genesis' eras) @?= message
+
+--------------------------------------------------------------------------------
+-- Cost models
+--------------------------------------------------------------------------------
+
+costModelTests :: TestTree
+costModelTests =
+  testGroup
+    "Cost models"
+    [ testCase "Plutus V3 comes from the server if we do not know it" $ v3 <$> convertCostModels Nothing (Just served) @?= Right (Just $ replicate 350 3)
+    , testCase "Plutus V3 is the one that we know" $ v3 <$> convertCostModels (Just $ replicate 350 4) (Just served) @?= Right (Just $ replicate 350 4)
+    , testCase "The server has none for Plutus V3" $
+        either id (const "accepted") (convertCostModels Nothing $ Just $ served & PCF.maybe'plutusV3 .~ Nothing) @?= "UTxO-RPC protocol parameter plutus_v3 is missing"
+    ]
+ where
+  v3 = fmap Ledger.getCostModelParams . Map.lookup Ledger.PlutusV3 . Ledger.costModelsValid
+  served = defMessage & PCF.plutusV1 .~ model 332 1 & PCF.plutusV2 .~ model 332 2 & PCF.plutusV3 .~ model 350 3
+  model n x = defMessage & PCF.values .~ replicate n x
 
 --------------------------------------------------------------------------------
 -- Paging

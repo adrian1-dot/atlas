@@ -419,14 +419,13 @@ version 11 currently defines it (350 values).
 
 Dolos derives the "effective" cost models for the current epoch from the
 wrong protocol state on both its minibf REST and gRPC/UTxO-RPC interfaces --
-same underlying bug on both, see 'GeniusYield.Providers.UtxoRpc' module note
-and 'TODO.md'. Measured 2026-09-11: Dolos gRPC (\"ReadParams\") returned the
+same underlying bug on both, see @TODO.md@. Measured 2026-09-11: Dolos gRPC (\"ReadParams\") returned the
 genesis-baked 251-parameter, protocol-version-10 model; Dolos minibf
 returned a third, still-wrong 297-parameter answer; only the real network
 (cross-checked via Maestro and Koios) returns the correct 350-parameter,
 protocol-version-11 model below. See upstream
-<https://github.com/txpipe/dolos/issues/1274 dolos#1274> (open, no linked
-fix as of 2026-09-11).
+<https://github.com/txpipe/dolos/issues/1274 dolos#1274> (closed on
+2026-10-19, checked upstream with 2.0.0-alpha0).
 
 PlutusV1/V2 are left sourced live from Dolos for now -- not confirmed
 affected by the same bug, unlike V3.

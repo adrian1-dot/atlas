@@ -35,6 +35,7 @@ module GeniusYield.Providers.UtxoRpc (
   convertScriptNOfK,
   convertPParams,
   convertEraHistory,
+  convertCostModels,
   convertPoolVotingThresholds,
   convertProtocolVersion,
   convertDRepVotingThresholds,
@@ -64,7 +65,7 @@ import Control.Monad (unless, when)
 import Data.Bifunctor (first)
 import Data.Functor ((<&>))
 import Data.Map.Strict qualified as Map
-import Data.Maybe (isJust)
+import Data.Maybe (catMaybes, isJust)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as Text
@@ -531,84 +532,72 @@ utxoRpcEraHistory provider =
       Just (ReadEraSummaryResponse'Cardano eras) ->
         either (throwInvalid . ("era history: " <>)) pure $ convertEraHistory genesis $ eras ^. Cardano_Fields.summaries
 
-{- | Servers list the eras that the chain has blocks or epochs of. A private network often starts in a late era, so the eras before it are
-missing. They are empty, and get no length here. An era can be listed more than once, for each protocol version in it.
+{- | Which eras a server lists, and what it calls them, differs. A private network often starts in a late era, and the ones before it are
+missing. But the names do not matter for the conversion between slots, times and epochs, only the bounds and lengths do. So eras that
+follow each other and have the same lengths become one here, and empty ones fill up the start.
 -}
 convertEraHistory :: Genesis -> [ProtoCardano.EraSummary] -> Either String Api.EraHistory
 convertEraHistory genesis summaries = do
   activeSlots <- maybe (Left "genesis has no active_slots_coeff") (convertRational "active_slots_coeff") $ genesis ^. Cardano_Fields.maybe'activeSlotsCoeff
   unless (activeSlots > 0) $ Left "active_slots_coeff in genesis is not above 0"
   unless (genesis ^. Cardano_Fields.epochLength > 0) $ Left "genesis has no epoch_length"
-  unless (genesis ^. Cardano_Fields.slotLength > 0) $ Left "genesis has no slot_length"
-  listed <- traverse bounds summaries
-  let byEra = Map.fromListWith (\(_, end) (start, _) -> (start, end)) listed
-  (lastEra, _) <- maybe (Left "there are no eras") pure $ Map.lookupMax byEra
-  unless ((boundSlot . fst . snd <$> Map.lookupMin byEra) == Just 0) $ Left "the first era does not start at slot 0"
-  eras <- contiguous [(era, Map.lookup era byEra) | era <- [minBound .. lastEra]]
-  maybe (Left $ "the last era is " <> show lastEra) pure $ parseEraHist (summary $ ceiling $ 3 * toRational (genesis ^. Cardano_Fields.securityParam) / activeSlots) eras
- where
-  bounds s = do
-    era <- maybe (Left $ "unknown era " <> show (s ^. name)) pure $ lookup (s ^. name) [(Text.toLower $ Text.pack $ show era, era) | era <- [minBound .. maxBound]]
-    start <- maybe (Left $ show era <> " has no start") bound $ s ^. Cardano_Fields.maybe'start
-    end <- traverse bound $ s ^. Cardano_Fields.maybe'end
-    pure (era, (start, end))
-
-  -- The time is an absolute one, in milliseconds.
-  bound b = do
-    let sinceStart = toInteger (b ^. Cardano_Fields.time) - 1000 * toInteger (genesis ^. startTime)
-    when (sinceStart < 0) $ Left "an era starts before the network"
-    pure
-      Bound
-        { boundTime = CTime.RelativeTime $ fromRational $ sinceStart % 1000
-        , boundSlot = CSlot.SlotNo $ b ^. Cardano_Fields.slot
-        , boundEpoch = CSlot.EpochNo $ b ^. Cardano_Fields.epoch
-        , boundNextPerasRound = 0
+  slotLength <- slotLengthInGenesis
+  starts <- traverse (maybe (Left "an era has no start") (Right . bound) . (^. Cardano_Fields.maybe'start)) summaries
+  unless (take 1 starts == [Bound {boundTime = CTime.RelativeTime 0, boundSlot = 0, boundEpoch = 0, boundNextPerasRound = 0}]) $
+    Left "the first era does not start at slot 0 and the start time of genesis"
+  let ends = fmap bound . (^. Cardano_Fields.maybe'end) <$> summaries
+  unless (and $ zipWith (==) ends $ Just <$> drop 1 starts) $ Left "an era does not end where the next one starts"
+  let
+    -- Known as 3k/f
+    window = ceiling $ 3 * toRational (genesis ^. Cardano_Fields.securityParam) / activeSlots
+    era start end epochSize slotLength' =
+      EraSummary
+        { eraStart = start
+        , eraEnd = end
+        , eraParams =
+            EraParams
+              { eraEpochSize = CSlot.EpochSize epochSize
+              , eraSlotLength = CTime.mkSlotLength slotLength'
+              , eraSafeZone = StandardSafeZone window
+              , eraGenesisWin = GenesisWindow window
+              , eraPerasRoundLength = NoPerasEnabled
+              }
         }
-
-  contiguous :: [(KnownEra, Maybe (Bound, Maybe Bound))] -> Either String [(Bound, Maybe Bound)]
-  contiguous = foldr prepend $ pure []
-   where
-    prepend (era, listed) later =
-      later >>= \case
-        [] -> pure $ maybe [] pure listed
-        next@((nextStart, _) : _) -> case listed of
-          Nothing -> pure $ (nextStart, Just nextStart) : next
-          Just (start, end)
-            | end == Just nextStart -> pure $ (start, end) : next
-            | otherwise -> Left $ show era <> " does not end where the next era starts"
-
-  summary window (start, end) =
-    EraSummary
-      { eraStart = start
-      , eraEnd = maybe EraUnbounded EraEnd end
-      , eraParams =
-          EraParams
-            { eraEpochSize = CSlot.EpochSize epochSize
-            , eraSlotLength = CTime.mkSlotLength slotLength
-            , eraSafeZone = StandardSafeZone window
-            , eraGenesisWin = GenesisWindow window
-            , eraPerasRoundLength = NoPerasEnabled
-            }
+    -- The lengths of an era that is over follow from its bounds.
+    past (start, end)
+      | start == end = Right Nothing
+      | slots > 0 && epochs > 0 && time > 0 && slots `mod` epochs == 0 =
+          Right $ Just $ era start (EraEnd end) (fromInteger $ slots `div` epochs) $ fromRational $ time / fromInteger slots
+      | otherwise = Left "the bounds of an era do not fit together"
+     where
+      slots = toInteger (CSlot.unSlotNo $ boundSlot end) - toInteger (CSlot.unSlotNo $ boundSlot start)
+      epochs = toInteger (CSlot.unEpochNo $ boundEpoch end) - toInteger (CSlot.unEpochNo $ boundEpoch start)
+      time = toRational $ CTime.getRelativeTime (boundTime end) - CTime.getRelativeTime (boundTime start)
+    current = era (last starts) EraUnbounded (fromIntegral $ genesis ^. Cardano_Fields.epochLength) slotLength
+    join' e (next : later) | eraParams e == eraParams next = e {eraEnd = eraEnd next} : later
+    join' e later = e : later
+  eras <- foldr join' [] . (<> [current]) . catMaybes <$> traverse past (zip starts $ drop 1 starts)
+  let start = eraStart $ head eras
+      empty' = (head eras) {eraEnd = EraEnd start}
+  maybe (Left "the lengths of slots or epochs changed too often") Right $ parseEraHist id $ replicate (7 - length eras) empty' <> eras
+ where
+  -- The time is an absolute one, in milliseconds.
+  bound b =
+    Bound
+      { boundTime = CTime.RelativeTime $ fromRational $ (toInteger (b ^. Cardano_Fields.time) - 1000 * toInteger (genesis ^. startTime)) % 1000
+      , boundSlot = CSlot.SlotNo $ b ^. Cardano_Fields.slot
+      , boundEpoch = CSlot.EpochNo $ b ^. Cardano_Fields.epoch
+      , boundNextPerasRound = 0
       }
-   where
-    -- Genesis has the lengths of the last era. Those of an earlier era follow from its bounds.
-    (epochSize, slotLength) = case end of
-      Just e
-        | slots > 0 && epochs > 0 -> (slots `div` epochs, (relativeTime e - relativeTime start) / fromIntegral slots)
-       where
-        slots = CSlot.unSlotNo (boundSlot e) - CSlot.unSlotNo (boundSlot start)
-        epochs = CSlot.unEpochNo (boundEpoch e) - CSlot.unEpochNo (boundEpoch start)
-      _fromGenesis -> (fromIntegral $ genesis ^. Cardano_Fields.epochLength, slotLengthInGenesis)
-    relativeTime = CTime.getRelativeTime . boundTime
 
-  -- UTxO-RPC does not say which unit this has. Dolos sends seconds and Dingo milliseconds. No network has slots of 100 seconds or more.
+  -- UTxO-RPC does not say which unit this has. Dolos sends seconds and Dingo milliseconds. The longest slots that Cardano has had are the
+  -- 20 seconds of Byron.
   slotLengthInGenesis = case genesis ^. Cardano_Fields.slotLength of
-    l | l >= 100 -> fromIntegral l / 1000
-    l -> fromIntegral l
-
--- | The eras by the names that UTxO-RPC has for them, in lower case there.
-data KnownEra = Byron | Shelley | Allegra | Mary | Alonzo | Babbage | Conway | Dijkstra
-  deriving stock (Eq, Ord, Show, Enum, Bounded)
+    0 -> Left "genesis has no slot_length"
+    l
+      | l <= 20 -> Right $ fromIntegral l
+      | l >= 100 -> Right $ fromIntegral l / 1000
+      | otherwise -> Left $ "slot_length " <> show l <> " in genesis could be seconds or milliseconds"
 
 --------------------------------------------------------------------------------
 -- Slot actions
