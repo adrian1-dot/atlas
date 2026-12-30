@@ -9,8 +9,12 @@ import Cardano.Api.Experimental.Tx qualified as Exp
 import Cardano.Slotting.Time (SystemStart (..))
 import Control.Exception (try)
 import Data.Bifunctor (first)
+import Data.Default (def)
+import Data.IORef (newIORef, readIORef, writeIORef)
+import Data.Maybe (fromJust)
 import Data.Set qualified as Set
-import Data.Time.Clock.POSIX (posixSecondsToUTCTime)
+import Data.Time.Clock (getCurrentTime)
+import Data.Time.Clock.POSIX (posixSecondsToUTCTime, utcTimeToPOSIXSeconds)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertFailure, testCase, (@?=))
 
@@ -19,11 +23,14 @@ import GeniusYield.Test.GYTxBody (
   alwaysSucceeds,
   alwaysSucceedsV3,
   buildOwnUtxos,
+  feeDijkstraParams,
   feeProtocolParams,
   mockChangeAddress,
   mockTxOutFromLovelace,
+  withSubTransaction,
  )
 import GeniusYield.Transaction.CBOR (simplifyTxCbor)
+import GeniusYield.Transaction.Common (GYTxExtraConfiguration (..))
 import GeniusYield.TxBuilder
 import GeniusYield.Types
 
@@ -53,24 +60,60 @@ txBuilderTests =
           Left (GYQueryUTxOException (GYNoUtxoAtRef ref)) -> ref @?= missing
           Left e -> assertFailure $ "Unexpected error: " <> show e
           Right (GYTxBodyContent _ content) -> assertFailure $ "Expected an error, but got " <> show (Exp.txIns content)
-    , testCase "A rebuilt transaction has the same bytes" $ do
-        let providers = mockProviders reverse $ utxosFromList wallet
-            datum = datumFromPlutusData (42 :: Integer)
-            lockedAddress = addressFromValidatorHash GYTestnetPreprod $ scriptHash alwaysSucceedsV3
+    , rebuildsTheSameBytes "Conway" feeProtocolParams GYConway
+    , rebuildsTheSameBytes "Dijkstra" (DijkstraProtocolParameters feeDijkstraParams) GYDijkstra
+    , testCase "Parameters from before the first block of an epoch are not kept" $ do
+        now <- getCurrentTime
+        let eraHist = Api.EraHistory mainnetEraHist
+            configFrom time = either error id $ makeSlotConfig (SystemStart time) eraHist
+            startOfEpoch = epochToBeginSlotPure (configFrom $ posixSecondsToUTCTime 0) $ GYEpochNo 500
+            -- The epoch began ten seconds ago.
+            start = posixSecondsToUTCTime $ utcTimeToPOSIXSeconds now - 10 - timeToPOSIX (slotToBeginTimePure (configFrom $ posixSecondsToUTCTime 0) startOfEpoch)
+            dijkstraParams = DijkstraProtocolParameters feeDijkstraParams
+        tip <- newIORef $ unsafeSlotFromInteger $ slotToInteger startOfEpoch - 100
+        source <- newIORef feeProtocolParams
+        getParameters <- makeGetParameters (readIORef source) (pure $ SystemStart start) (pure eraHist) (readIORef tip)
+        gyGetProtocolParameters' getParameters >>= (@?= feeProtocolParams)
+        writeIORef source dijkstraParams
+        gyGetProtocolParameters' getParameters >>= (@?= dijkstraParams)
+        -- From the first block on, the answer is kept.
+        writeIORef tip startOfEpoch
+        gyGetProtocolParameters' getParameters >>= (@?= dijkstraParams)
+        writeIORef source feeProtocolParams
+        gyGetProtocolParameters' getParameters >>= (@?= dijkstraParams)
+    , testCase "A transaction with a sub-transaction is not rebuilt" $ do
+        let providers = withParams (DijkstraProtocolParameters feeDijkstraParams) $ mockProviders id $ utxosFromList wallet
         body <-
           runGYTxBuilderMonadIO GYTestnetPreprod providers [mockChangeAddress] mockChangeAddress Nothing $
-            buildTxBody @'PlutusV3 $
-              mustMint (GYBuildPlutusScript $ GYBuildPlutusScriptInlined alwaysSucceedsV3) unitRedeemer "A" 1
-                <> mustHaveOutput (mkGYTxOut lockedAddress (valueFromLovelace 5_000_000) datum)
-                <> mustHaveOutput (mkGYTxOut lockedAddress (valueFromLovelace 5_000_000) datum) {gyTxOutDatum = Just (datum, GYTxOutUseInlineDatum)}
-                <> isInvalidAfter (slotFromApi 1_000)
-        GYTxBodyContent era content <- runGYTxQueryMonadIO GYTestnetPreprod providers $ obtainTxBodyContentBuildTx body
-        case Exp.makeUnsignedTx era content of
-          Left e -> assertFailure $ show e
-          Right (Exp.UnsignedTx tx) -> first show (txToHex <$> simplifyTxCbor (GYTx era $ Exp.obtainCommonConstraints era $ Api.ShelleyTx (Api.convert era) tx)) @?= Right (txToHex $ unsignedTx body)
+            buildTxBodyWithExtraConfiguration @'PlutusV2 def {gytxecEra = GYDijkstra} mempty
+        res <- try $ runGYTxQueryMonadIO GYTestnetPreprod providers $ obtainTxBodyContentBuildTx $ getTxBody $ fst $ withSubTransaction $ unsignedTx body
+        case res of
+          Left (GYObtainTxBodyContentException (GYUnsupportedTxBodyContent _)) -> pure ()
+          Left e -> assertFailure $ "Unexpected error: " <> show e
+          Right (GYTxBodyContent _ content) -> assertFailure $ "Expected an error, but got " <> show (Exp.txIns content)
     ]
  where
   wallet = utxosToList $ buildOwnUtxos $ replicate 3 $ valueFromLovelace 100_000_000
+
+  withParams params providers = providers {gyGetParameters = (gyGetParameters providers) {gyGetProtocolParameters' = pure params}}
+
+  rebuildsTheSameBytes name params format =
+    testCase ("A rebuilt transaction has the same bytes: " <> name) $ do
+      let providers = withParams params $ mockProviders reverse $ utxosFromList wallet
+          datum = datumFromPlutusData (42 :: Integer)
+          lockedAddress = addressFromValidatorHash GYTestnetPreprod $ scriptHash alwaysSucceedsV3
+      body <-
+        runGYTxBuilderMonadIO GYTestnetPreprod providers [mockChangeAddress] mockChangeAddress Nothing $
+          buildTxBodyWithExtraConfiguration @'PlutusV3 def {gytxecEra = format} $
+            mustMint (GYBuildPlutusScript $ GYBuildPlutusScriptInlined alwaysSucceedsV3) unitRedeemer "A" 1
+              <> mustHaveOutput (mkGYTxOut lockedAddress (valueFromLovelace 5_000_000) datum)
+              <> mustHaveOutput (mkGYTxOut lockedAddress (valueFromLovelace 5_000_000) datum) {gyTxOutDatum = Just (datum, GYTxOutUseInlineDatum)}
+              <> isInvalidAfter (slotFromApi 1_000)
+              <> mustBeSignedBy (fromJust $ addressToPubKeyHash mockChangeAddress)
+      GYTxBodyContent era content <- runGYTxQueryMonadIO GYTestnetPreprod providers $ obtainTxBodyContentBuildTx body
+      case Exp.makeUnsignedTx era content of
+        Left e -> assertFailure $ show e
+        Right (Exp.UnsignedTx tx) -> first show (txToHex <$> simplifyTxCbor (GYTx era $ Exp.obtainCommonConstraints era $ Api.ShelleyTx (Api.convert era) tx)) @?= Right (txToHex $ unsignedTx body)
 
   spendWallet =
     runGYTxBuilderMonadIO GYTestnetPreprod (mockProviders id $ utxosFromList wallet) [mockChangeAddress] mockChangeAddress Nothing $

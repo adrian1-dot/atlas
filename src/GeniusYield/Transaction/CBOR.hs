@@ -48,6 +48,7 @@ We as of now, only modify @transaction_body@ (terms are as defined in [CDDL](htt
 The modifications done is as follows:-
 
 * All indefinite-length items are made definite.
+* Sub-transactions (Dijkstra era) are left as they are, because they carry their own signatures.
 * Wherever map occurs, it's keys are sorted as required by [CIP 21](https://cips.cardano.org/cips/cip21/).
 -}
 simplifyTxCbor :: GYTx -> Either CborSimplificationError GYTx
@@ -88,8 +89,15 @@ simplifyTxBodyCbor txBody =
   let txBodyDefinite = recursiveTermModification makeTermsDefinite txBody
       -- Second, we'll sort keys in any map.
       txBodySortedKeys = recursiveTermModification sortMapKeys txBodyDefinite
-   in txBodySortedKeys
+   in keepingSubTransactions txBodySortedKeys
  where
+  -- Sub-transactions are signed on their own, so their bytes have to stay as they are.
+  keepingSubTransactions simplified = case (txBody, simplified) of
+    (TMap original, TMap fields) -> TMap $ restore original <$> fields
+    (TMapI original, TMap fields) -> TMap $ restore original <$> fields
+    _otherwise -> simplified
+  restore original (key, value) = (key, if key == TInt 23 then fromMaybe value (lookup key original) else value)
+
   sortMapKeys :: Term -> Maybe Term
   sortMapKeys (TMap keyValsToSort) =
     if allSameType

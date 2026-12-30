@@ -12,6 +12,7 @@ module GeniusYield.CardanoApi.Query (
   queryInEra,
   queryInAnyEra,
   queryUTxO,
+  queryMempoolTxs,
 
   -- * Exception
   CardanoQueryException (..),
@@ -23,7 +24,9 @@ import Control.Exception (
  )
 
 import Cardano.Api qualified as Api
+import Data.IORef (modifyIORef', newIORef, readIORef)
 import Ouroboros.Network.Protocol.LocalStateQuery.Type qualified as Ouroboros
+import Ouroboros.Network.Protocol.LocalTxMonitor.Client qualified as TxMonitor
 
 import GeniusYield.Types
 
@@ -64,18 +67,38 @@ queryInEra ::
   Api.QueryInShelleyBasedEra Api.DijkstraEra b ->
   IO (Either a b)
 queryInEra info conway dijkstra =
-  queryEra info >>= \case
-    GYConway -> Left <$> run Api.ShelleyBasedEraConway conway
-    GYDijkstra -> Right <$> run Api.ShelleyBasedEraDijkstra dijkstra
+  -- The hard fork, or a rollback over it, can happen between the two queries.
+  attempt >>= either (const $ attempt >>= either (throwIO . CardanoQueryException . show) pure) pure
  where
-  run :: Api.ShelleyBasedEra era -> Api.QueryInShelleyBasedEra era a -> IO a
-  run sbe q =
-    queryCardanoMode info (Api.QueryInEra $ Api.QueryInShelleyBasedEra sbe q)
-      >>= either (throwIO . CardanoQueryException . show) pure
+  attempt =
+    queryEra info >>= \case
+      GYConway -> fmap Left <$> run Api.ShelleyBasedEraConway conway
+      GYDijkstra -> fmap Right <$> run Api.ShelleyBasedEraDijkstra dijkstra
+
+  run :: Api.ShelleyBasedEra era -> Api.QueryInShelleyBasedEra era a -> IO (Either Api.EraMismatch a)
+  run sbe q = queryCardanoMode info (Api.QueryInEra $ Api.QueryInShelleyBasedEra sbe q)
 
 -- | Like 'queryInEra', for a query with the same answer in every era.
 queryInAnyEra :: Api.LocalNodeConnectInfo -> (forall era. Api.QueryInShelleyBasedEra era a) -> IO a
 queryInAnyEra info q = either id id <$> queryInEra info q q
+
+-- | All transactions in the mempool of the node, in one snapshot.
+queryMempoolTxs :: Api.LocalNodeConnectInfo -> IO [Api.TxInMode]
+queryMempoolTxs info = do
+  txsRef <- newIORef []
+  let nextTx =
+        pure $ TxMonitor.SendMsgNextTx $ \case
+          Just tx -> modifyIORef' txsRef (tx :) >> nextTx
+          Nothing -> pure $ TxMonitor.SendMsgRelease $ pure $ TxMonitor.SendMsgDone ()
+  Api.connectToLocalNode
+    info
+    Api.LocalNodeClientProtocols
+      { localChainSyncClient = Api.NoLocalChainSyncClient
+      , localTxSubmissionClient = Nothing
+      , localStateQueryClient = Nothing
+      , localTxMonitoringClient = Just $ TxMonitor.LocalTxMonitorClient $ pure $ TxMonitor.SendMsgAcquire $ const nextTx
+      }
+  reverse <$> readIORef txsRef
 
 queryUTxO :: Api.LocalNodeConnectInfo -> Api.QueryUTxOFilter -> IO GYUTxOs
 queryUTxO info q = either utxosFromApi utxosFromApi <$> queryInEra info (Api.QueryUTxO q) (Api.QueryUTxO q)

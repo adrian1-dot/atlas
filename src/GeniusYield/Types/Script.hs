@@ -658,9 +658,7 @@ referenceScriptToApiPlutusScriptWitness r s =
             (Api.S.PReferenceScript (txOutRefToApi r))
         SingPlutusV4 -> plutusV4InConway "referenceScriptToApiPlutusScriptWitness"
 
-{- | The Conway format cannot carry a Plutus V4 script. The transaction builder checks for that first and returns
-'GeniusYield.Transaction.Common.GYBuildTxPlutusV4NotSupported', so this is only reached by direct calls.
--}
+-- | The Conway format cannot carry a Plutus V4 script. The transaction builder does not use the functions that call this.
 plutusV4InConway :: String -> a
 plutusV4InConway name = error $ name <> ": a Conway transaction cannot contain Plutus V4 scripts"
 

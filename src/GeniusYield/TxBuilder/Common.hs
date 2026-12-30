@@ -25,9 +25,6 @@ module GeniusYield.TxBuilder.Common (
 import Cardano.Api qualified as Api
 import Cardano.Api.Ledger qualified as Ledger
 import Cardano.Ledger.Alonzo.Core qualified as Ledger
-import Cardano.Ledger.BaseTypes qualified as Ledger (unNonZero)
-import Cardano.Ledger.Conway.PParams qualified as Ledger
-import Cardano.Ledger.Conway.Tx qualified as Ledger
 import Control.Applicative ((<|>))
 import Control.Lens ((^.))
 import Control.Monad.Except (MonadError (throwError))
@@ -44,6 +41,7 @@ import GeniusYield.Transaction
 import GeniusYield.Transaction.Common (
   GYTxExtraConfiguration,
   minimumUTxO,
+  refScriptFee,
   utxoFromTxInDetailed,
  )
 import GeniusYield.TxBuilder.Errors
@@ -442,17 +440,10 @@ maximumFee params refScriptSize =
         case (pp ^. Ledger.ppPricesL, pp ^. Ledger.ppMaxTxExUnitsL) of
           (Ledger.Prices {..}, Ledger.ExUnits {..}) ->
             Ledger.unboundRational prSteps * fromIntegral exUnitsSteps + Ledger.unboundRational prMem * fromIntegral exUnitsMem
-      refScriptFee = case params of
-        ConwayProtocolParameters pp' -> tierFee pp'
-        DijkstraProtocolParameters pp' -> tierFee pp'
-      tierFee :: Ledger.ConwayEraPParams era => Ledger.PParams era -> Ledger.Coin
-      tierFee pp' =
-        Ledger.tierRefScriptFee
-          (Ledger.unboundRational $ pp' ^. Ledger.ppRefScriptCostMultiplierG)
-          (fromIntegral $ Ledger.unNonZero $ pp' ^. Ledger.ppRefScriptCostStrideG)
-          (Ledger.unboundRational $ pp' ^. Ledger.ppMinFeeRefScriptCostPerByteL)
-          refScriptSize
-   in txFee + ceiling executionFee + Ledger.unCoin refScriptFee
+      scriptFee = case params of
+        ConwayProtocolParameters pp' -> refScriptFee pp' refScriptSize
+        DijkstraProtocolParameters pp' -> refScriptFee pp' refScriptSize
+   in txFee + ceiling executionFee + Ledger.unCoin scriptFee
 
 {-# INLINEABLE maximumRequiredCollateralValue #-}
 

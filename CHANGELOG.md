@@ -6,7 +6,7 @@
 * A UTxO-RPC call that hangs on a dead-but-still-`Ready`-looking connection now fails fast with `GrpcException GrpcDeadlineExceeded` (via `callTimeout`, wired at every live call site) instead of hanging forever, and the connection is rebuilt (closed + reopened) so the *next* call gets a working one -- the failing call itself is not retried.
 * Calls made while a disconnect is already known (and being retried in the background by `connReconnectPolicy`) now fail immediately with `GrpcException GrpcUnavailable` instead of blocking unboundedly on grapesy's own connection acquisition (`getConnectionToServer`, which is not bounded by `callTimeout` -- that watchdog only starts once a connection has already been obtained). A call in flight when a disconnect is detected mid-acquisition is cancelled the same way, closing the same unbounded-wait gap.
 * `GYUtxoRpcRetryConfig` gained two optional fields, `urrcKeepAlivePingIntervalSec` and `urrcIdleTimeoutSec`, for HTTP/2 keep-alive pings (`utxoRpcKeepAlive` in `UtxoRpcConfig`). Both are rounded up to whole seconds. The first is how often to ping, the second how long a connection may stay silent, pings included, before it is closed. Without either, keep-alive is off. With the first only, the connection may stay silent for another 20 seconds after a ping is due.
-* Upgraded to the cardano-node 12 package set (`cardano-api` 12.0, `grapesy` 1.3), so protocol parameters with protocol version 12 are accepted. Transactions are still written in the Conway format.
+* Upgraded to the cardano-node 12 package set (`cardano-api` 12.0, `grapesy` 1.3), so protocol parameters with protocol version 12 are accepted. Transactions are written in the Conway format by default.
 * `certificateToApi`, `certificateFromApiMaybe` and `GYInvalidCertificate` use `cardano-api`'s new `Certificate` type from `Cardano.Api.Experimental.Certificate`, for the Conway and the Dijkstra era.
 * Collateral is no longer added to transactions that mint only with simple scripts: it was never needed, and `cardano-api` 12 rejects it. The same goes for Plutus policies whose amounts cancel out.
 * Collateral is added when coin selection picks inputs that `gytxecUtxoInputMapper` turns into Plutus script inputs. Before, the network rejected such transactions.
@@ -30,6 +30,10 @@
     * Support for the stake address information of Ogmios 6.14. Older versions of Ogmios no longer work for this query.
     * `BlockfrostProviderException`, `KupoProviderException` and `MaestroProviderException` are exported.
     * Maestro: looking up the UTxOs of an empty list of addresses or payment credentials returns none, instead of failing.
+* `obtainTxBodyContentBuildTx` throws the new `GYUnsupportedTxBodyContent` for a transaction with Plutus scripts in its auxiliary data, or with Dijkstra features that are not supported yet, because it would lose them.
+* `makeGetParameters` keeps new protocol parameters only from the first block of an epoch on. Before, it could keep those of the last epoch for a whole epoch.
+* `gyGetMempoolTxs` of the local node provider returns. Before, it read the first transaction of the mempool again and again, for as long as the mempool had one.
+* `LCIClient` also reads blocks from before the Conway era. Without a resume point, it starts at the first block and keeps the datums of every era in memory.
 * The era histories we parse may have eight eras, including Dijkstra.
 * The local node provider works on a network that is past the Dijkstra hard fork: it asks the node for its era and sends its queries in that era. `queryEra`, `queryInEra` and `queryInAnyEra` replace `queryConwayEra`, and `GYEra` is back. Proposals and `gyGetGovState` leave out the parameters that only the Dijkstra era has.
 * `cardanoDefaultTestnetOptionsDijkstra` starts a private testnet that is past the Dijkstra hard fork.
@@ -42,6 +46,11 @@
     * `GYTx` and `GYTxBody` have the format of either era, which `txEra` and `txBodyEra` return. `txFromCBOR` and `txBodyFromCBOR` read both. `txToApi`, `txBodyToApi` and `txBodyToApiTxBodyContent` return an `InAnyShelleyBasedEra`, and `txFromApi`, `txBodyFromApi`, `makeSignedTransaction'` and `txWitToKeyWitnessApi` work for both eras.
     * `ApiProtocolParameters` is either `ConwayProtocolParameters` or `DijkstraProtocolParameters`. `conwayProtocolParameters` returns those that both eras have.
     * `obtainTxBodyContentBuildTx` returns a `GYTxBodyContent`, which carries its era.
+    * The Dijkstra ledger rejects a script that is in the witnesses and also in an output of the transaction. So with its parameters, such a script is left out of the witnesses, in both formats.
+    * With the parameters of a Dijkstra ledger, a transaction in the Conway format pays that ledger's price for reference scripts.
+    * `txWitFromHexBS` reads witness sets with content that only the Dijkstra era knows, and keeps their signatures.
+    * The constructors of `GYTx` and `GYTxBody` are exported. New: the module `GeniusYield.Transaction.BodyContent`, `protocolParametersInEra`, `eraFromExp`, `minimumGYUTxO`, `refScriptFee`, `propProcToDijkstraLedger`, `govActionStateFromDijkstraLedger` and `govStateFromDijkstraLedger`.
+    * `ApiProtocolParameters` no longer has the instances of the ledger's `PParams`, such as those for JSON and CBOR. The parameters inside its constructors have them.
     * `txBodyReqSignatories` returns the key guards of a Dijkstra transaction, which replace the required signers.
     * The collateral that is reserved for a script transaction follows the Dijkstra parameters for the price of reference scripts.
     * A transaction without a validity flag is read as a Dijkstra transaction, if it is a valid one. Before, it was read as a Conway transaction. `txFromCBORInEra` reads one format only.

@@ -129,19 +129,8 @@ eraHistory :: Api.LocalNodeConnectInfo -> IO Api.EraHistory
 eraHistory info = makeLastEraEndUnbounded <$> queryCardanoMode info Api.QueryEraHistory
 
 nodeMempoolTxs :: Api.LocalNodeConnectInfo -> IO [GYTx]
-nodeMempoolTxs info = do
-  apiTxs <- go []
-  pure $ mapMaybe getGYTx apiTxs
+nodeMempoolTxs info = mapMaybe getGYTx <$> queryMempoolTxs info
  where
-  go acc = do
-    apiTx <- Api.queryTxMonitoringLocal info Api.LocalTxMonitoringSendNextTx
-    case apiTx of
-      Api.LocalTxMonitoringNextTx mnextTx _slotNo -> case mnextTx of
-        Just nextTx -> go (nextTx : acc)
-        Nothing -> return $ finaliseAcc acc
-      _anyOther -> return $ finaliseAcc acc
-   where
-    finaliseAcc = reverse
   getGYTx :: Api.TxInMode -> Maybe GYTx
   getGYTx (Api.TxInMode Api.ShelleyBasedEraConway tx) = Just $ txFromApi tx
   getGYTx (Api.TxInMode Api.ShelleyBasedEraDijkstra tx) = Just $ txFromApi tx

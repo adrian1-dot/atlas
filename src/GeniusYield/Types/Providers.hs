@@ -405,7 +405,8 @@ makeGetParameters getProtParams getSysStart getEraHist getSlotOfCurrentBlock = d
   cachedSlotConf <- getSlotConf cachedEraHist
   let GYEpochNo currentEpoch = slotToEpochPure cachedSlotConf currentSlot
       nextEpoch = GYEpochNo (currentEpoch + 1)
-      epochSlotTime epochNo = epochToBeginSlotPure cachedSlotConf epochNo & slotToBeginTimePure cachedSlotConf & timeToPOSIX & posixSecondsToUTCTime
+      slotTime slot = slotToBeginTimePure cachedSlotConf slot & timeToPOSIX & posixSecondsToUTCTime
+      epochSlotTime = slotTime . epochToBeginSlotPure cachedSlotConf
       initCacheTill = epochSlotTime nextEpoch
       timeDelta = epochSlotTime (GYEpochNo $ currentEpoch + 2) `diffUTCTime` initCacheTill
   let buildParam :: a -> GYParameterStore a
@@ -425,8 +426,11 @@ makeGetParameters getProtParams getSysStart getEraHist getSlotOfCurrentBlock = d
           if currTime < nextEpochBeginTime
             then pure (GYParameterStore nextEpochBeginTime a, a)
             else do
+              slot <- getSlotOfCurrentBlock
               newData <- dataRefreshF
-              pure (GYParameterStore (timeDelta `addUTCTime` nextEpochBeginTime) newData, newData)
+              -- Until the first block of the new epoch, the provider still answers from the old one. Then the answer must not be kept.
+              let isFromNewEpoch = slotTime slot >= nextEpochBeginTime
+              pure (GYParameterStore (if isFromNewEpoch then timeDelta `addUTCTime` nextEpochBeginTime else nextEpochBeginTime) newData, newData)
   ppMVar <- newMVar (buildParam initProtParams)
   pure $
     GYGetParameters

@@ -1,20 +1,20 @@
 # Design: transactions in the Conway or the Dijkstra format
 
-Status: option B with the library's existing patterns, built.
+Status: option B with the library's existing patterns. The four steps at the end are built. Guards, direct deposits, balance checks and nested transactions are not.
 
 ## Why
 
 Since the Dijkstra hard fork, a network accepts transactions in two formats. The Conway format keeps working. Plutus V4 scripts, guards, direct deposits, balance checks and nested transactions only exist in the Dijkstra format. Mainnet has not forked yet and accepts Conway only.
 
-## What is mixed up today
+## What was mixed up before
 
-`ApiEra = ConwayEra` stands for three different things:
+`ApiEra = ConwayEra` stood for three different things:
 
 1. **The era of the ledger**: local node queries, protocol parameters, chain sync.
 2. **The format that we write**: the transaction builder.
 3. **The formats that we read**: `txFromCBOR`, `txBodyFromCBOR`, the mempool.
 
-Two of them are already wrong on a network that has forked, whatever we write: `queryConwayEra` asks the node for the wrong era and fails, and `chainSyncCallback` skips Dijkstra blocks, so `lciWaitUntilSlot` never returns.
+Two of them were wrong on a network that has forked, whatever we write: `queryConwayEra` asked the node for the wrong era and failed, and `chainSyncCallback` skipped Dijkstra blocks, so `lciWaitUntilSlot` never returned.
 
 ## Step 1: follow the ledger's era (needed with every option)
 
@@ -55,4 +55,4 @@ The version `v` of a skeleton can not choose the format: it is only a minimum, s
 1. The builder moves to `cardano-api`'s new `Cardano.Api.Experimental.Tx`, which has one body type for both eras, with guards, direct deposits and nested transactions. It replaces the deprecated `TxBodyContent`. The output stays Conway, and the tests must show the same transactions and fees as before.
 2. `GYEra` becomes a setting of the builder, and `GYTx` and `GYTxBody` carry it.
 3. V4 witnesses, cost models and redeemers, in Dijkstra transactions only.
-4. A private testnet that starts in Dijkstra runs the existing tests in both formats.
+4. The private-testnet suite runs on a Conway and on a Dijkstra network. The existing tests use the Conway format on both, and `Test.Privnet.Dijkstra` the Dijkstra format.

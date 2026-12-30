@@ -81,7 +81,7 @@ import Cardano.Ledger.Keys.WitVKey (WitVKey (..))
 import Cardano.Ledger.Shelley.API.Wallet qualified as Shelley
 import Cardano.Slotting.Time (SystemStart)
 import Control.Arrow ((&&&))
-import Control.Lens (view, (.~), (^.))
+import Control.Lens (view, (%~), (.~), (^.))
 import Control.Monad.Random (MonadRandom)
 import Control.Monad.Trans.Except (runExceptT, throwE)
 import Data.Bifunctor qualified
@@ -444,7 +444,7 @@ finalizeInEra
     , gybtxDonation = donation
     }
   numSkeletonOuts = do
-    pp <- maybe (Left GYBuildTxDijkstraParametersMissing) Right $ protocolParametersInEra era envParams
+    pp <- maybe (Left GYBuildTxDijkstraParametersMissing) (Right . withLedgerRefScriptPrice) $ protocolParametersInEra era envParams
     body <- maybe (Left GYBuildTxPlutusV4NotSupported) Right $ mbody pp
     utxosApi <- maybe (Left GYBuildTxPlutusV4NotSupported) Right $ utxosToExp @era utxos
     bc <-
@@ -463,7 +463,7 @@ finalizeInEra
           numSkeletonOuts
           (isJust $ gytxecFeeUtxo ec)
     Exp.UnsignedTx ltx <- first (GYBuildTxBodyErrorAutoBalance . Exp.TxBodyErrorMakeUnsignedTx) $ Exp.makeUnsignedTx era bc
-    first GYBuildTxCborSimplificationError $ simplifyGYTxBodyCbor $ getTxBody $ GYTx era $ Exp.obtainCommonConstraints era $ Api.ShelleyTx (Api.convert era) ltx
+    first GYBuildTxCborSimplificationError $ simplifyGYTxBodyCbor $ getTxBody $ GYTx era $ Exp.obtainCommonConstraints era $ Api.ShelleyTx (Api.convert era) $ withoutCreatedScripts ltx
    where
     scripts = witnessScripts ins mmint wdrls certs vps pps
 
@@ -507,6 +507,30 @@ finalizeInEra
 
       simpleScriptOf (GYBuildSimpleScriptInlined s) = s
       simpleScriptOf (GYBuildSimpleScriptReference _ s) = s
+
+    -- The Dijkstra ledger charges its own price for reference scripts, also for a transaction in the Conway format, whose
+    -- parameters have fixed price steps. So the price per byte is set such that the fee is right for this transaction.
+    withLedgerRefScriptPrice :: Ledger.PParams (LedgerEra era) -> Ledger.PParams (LedgerEra era)
+    withLedgerRefScriptPrice pp = Exp.obtainCommonConstraints era $ case envParams of
+      DijkstraProtocolParameters ledgerPP
+        | size > 0
+        , let fee = refScriptFee ledgerPP size
+        , fee /= refScriptFee pp size
+        , let perByte r = pp & Ledger.ppMinFeeRefScriptCostPerByteL .~ fromMaybe (error "absurd: price per byte out of bounds") (Ledger.boundRational r)
+              precision = 1_000_000
+              Ledger.Coin feeAtPriceOne = refScriptFee (perByte 1) size ->
+            perByte $ ceiling (toRational (Ledger.unCoin fee * precision) / toRational feeAtPriceOne) % precision
+      _otherwise -> pp
+     where
+      size = sum [scriptSize s | GYUTxO {utxoRefScript = Just s} <- utxosToList $ utxosIn <> utxosRefInputs]
+
+    -- The Dijkstra ledger takes scripts from the outputs of the transaction too, and rejects a second copy in the witnesses.
+    withoutCreatedScripts :: Ledger.Tx Ledger.TopTx (LedgerEra era) -> Ledger.Tx Ledger.TopTx (LedgerEra era)
+    withoutCreatedScripts ltx = Exp.obtainCommonConstraints era $ case envParams of
+      ConwayProtocolParameters _ -> ltx
+      DijkstraProtocolParameters _ ->
+        let created = Set.fromList [Ledger.hashScript s | out <- toList $ ltx ^. Ledger.bodyTxL . Ledger.outputsTxBodyL, Ledger.SJust s <- [out ^. Ledger.referenceScriptTxOutL]]
+         in ltx & Ledger.witsTxL . Ledger.scriptTxWitsL %~ (`Map.withoutKeys` created)
 
     ins = insBeforeAddingFeeUtxo <> (case gytxecFeeUtxo ec of Nothing -> mempty; Just feeUtxo -> [utxoToTxInDetailed feeUtxo GYTxInWitnessKey])
 

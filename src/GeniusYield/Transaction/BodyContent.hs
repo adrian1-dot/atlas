@@ -14,6 +14,7 @@ module GeniusYield.Transaction.BodyContent (
   txInToExp,
   txOutToExp,
   utxosToExp,
+  outputToLedger,
   mintingWitnessToExp,
   withdrawalWitnessToExp,
   certificateWitnessToExp,

@@ -89,6 +89,8 @@ data GYObtainTxBodyContentError
     GYNoRedeemerForPurpose !Api.ScriptWitnessIndex
   | -- | 'GYCertificate' can't be obtained from given api certificate.
     forall era. Show (Exp.Certificate era) => GYInvalidCertificate !(Exp.Certificate era)
+  | -- | The transaction has something that the content would lose.
+    GYUnsupportedTxBodyContent !Text
 
 deriving stock instance Show GYObtainTxBodyContentError
 

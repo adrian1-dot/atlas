@@ -113,6 +113,7 @@ import Cardano.Api.Experimental qualified as Exp
 import Cardano.Api.Experimental.Tx qualified as Exp
 import Cardano.Api.Ledger qualified as Ledger
 import Cardano.Ledger.Api qualified as Ledger
+import Cardano.Ledger.Keys qualified as Ledger (coerceKeyRole)
 import Control.Lens ((^.))
 import Control.Monad.Except (MonadError (..), liftEither)
 import Control.Monad.IO.Class (MonadIO (..))
@@ -1069,6 +1070,9 @@ obtainTxBodyContentBuildTx txBody = fst <$> obtainTxBodyContentBuildTx' txBody
 {- | Obtain the content that builds the given 'GYTxBody'. Also returns the set of UTxOs used as input in this transaction (reference and spending inputs).
 
 __CAUTION__: This does not account for voting procedures and proposal procedures present inside the original transaction.
+
+Throws 'GYUnsupportedTxBodyContent' if the transaction has Plutus scripts in its auxiliary data, or something from the Dijkstra era that is not supported yet: script guards, required top-level guards, direct deposits, conditions on account balances, or sub-transactions.
+A transaction that runs a script which only its own outputs carry throws 'GYNoScriptForHash'.
 -}
 obtainTxBodyContentBuildTx' :: forall m. GYTxSpecialQueryMonad m => GYTxBody -> m (GYTxBodyContent, GYUTxOs)
 obtainTxBodyContentBuildTx' body = case unsignedTx body of
@@ -1089,6 +1093,15 @@ rebuildTxBodyContent era pp tx@(Exp.UnsignedTx ltx) = Exp.obtainCommonConstraint
       spendRefs = map txOutRefFromApi bvIns
       refRefs = map txOutRefFromApi bvInsReference
       noUtxoAt = throwError . GYQueryUTxOException . GYNoUtxoAtRef
+      unsupported = throwError . GYObtainTxBodyContentException . GYUnsupportedTxBodyContent
+      keyGuards = [CApi.PaymentKeyHash $ Ledger.coerceKeyRole kh | Ledger.KeyHashObj kh <- bvGuards]
+
+  unless (null bvAuxPlutusScripts) $ unsupported "Plutus scripts in the auxiliary data"
+  when (length keyGuards < length bvGuards) $ unsupported "script guards"
+  unless (Map.null bvRequiredTopLevelGuards) $ unsupported "required top-level guards"
+  unless (bvDirectDeposits == mempty) $ unsupported "direct deposits"
+  unless (null (Ledger.unAccountBalanceIntervals bvAccountBalanceIntervals) && null (Ledger.unAccountBalanceIntervals ttvStartingAccountBalanceIntervals)) $ unsupported "conditions on account balances"
+  unless (null ttvSubTransactions) $ unsupported "sub-transactions"
 
   -- Redeemers point to inputs by their position in the transaction, so none may be missing and the provider's order does not count.
   spendUtxos <- utxosAtTxOutRefsWithDatums spendRefs
@@ -1162,7 +1175,7 @@ rebuildTxBodyContent era pp tx@(Exp.UnsignedTx ltx) = Exp.obtainCommonConstraint
           & maybe id Exp.setTxValidityUpperBound bvValidityUpperBound
           & Exp.setTxMetadata bvMetadata
           & Exp.setTxAuxScripts bvAuxScripts
-          & Exp.setTxExtraKeyWits ttvExtraKeyWits
+          & Exp.setTxExtraKeyWits (if null keyGuards then ttvExtraKeyWits else Exp.TxExtraKeyWitnesses keyGuards)
           & Exp.setTxProtocolParams pp
           & Exp.setTxWithdrawals (Exp.TxWithdrawals withdrawals)
           & Exp.setTxCertificates (Exp.mkTxCertificates era certificates)

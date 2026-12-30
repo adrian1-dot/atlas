@@ -36,18 +36,18 @@
 - [ ] V3 cost model: compare Dolos v2's answer with the live chain on preprod and mainnet, then drop the copy. Until then the copy is used at protocol version 12 too: if the network updates the V3 cost model, it rejects every V3 script transaction we build from UTxO-RPC parameters
 
 ### 4. Plutus V4, output format selectable
-- [ ] Support the Dijkstra era next to Conway, with its new parameters and fee rules
+- [x] Support the Dijkstra era next to Conway, with its new parameters and fee rules
 - [x] First: read V4 reference scripts from UTxO-RPC, because one such UTxO failed the lookup for its whole address
-- [ ] Follow the ledger's era: the local node provider does not work on a network that has forked (queries, chain sync), whatever format we write. Coded; left: audit, `gyGetGovState` in the Dijkstra era, then run the private-testnet suite in both eras in CI (`PRIVNET_ERA=dijkstra`)
-- [ ] Format of the output: `GYEra` as a setting of the builder, Conway by default, see `DIJKSTRA_DESIGN.md`
-- [ ] V4 scripts in Dijkstra transactions: cost models, redeemers (types, reference scripts and blueprints are done)
-- [ ] Test on a private testnet; submitting through Dolos waits until it accepts Dijkstra-format transactions
+- [x] Follow the ledger's era in the local node provider (queries, chain sync), whatever format we write. The private-testnet suite passes in both eras; its CI step (`PRIVNET_ERA=dijkstra`) can only be proven by a push
+- [x] Format of the output: `GYEra` as a setting of the builder, Conway by default, see `DIJKSTRA_DESIGN.md`
+- [x] V4 scripts in Dijkstra transactions: cost models, redeemers (types, reference scripts and blueprints are done)
+- [x] Test on a private testnet; submitting through Dolos waits until it accepts Dijkstra-format transactions
 
 ### 5. The other Dijkstra features
-- [ ] Guards: key and script guards in the transaction builder, with their redeemers
+- [ ] Guards: key and script guards in the transaction builder, with their redeemers. Also simple scripts with a guard: a UTxO with one as reference script makes the build crash with an `error` today (`simpleScriptFromApi`)
 - [ ] Direct deposits and account balance checks, including balancing
 - [ ] Nested transactions: write a short design in the repo first, then build, balance, sign and calculate fees across the batch
-- [ ] V1-V3 scripts can't be combined with these features: `VersionIsGreaterOrEqual v 'PlutusV4`, like votes and proposals do for V3
+- [ ] V1-V3 scripts can't be combined with script guards, required top-level guards, direct deposits and balance checks: `VersionIsGreaterOrEqual v 'PlutusV4`, like votes and proposals do for V3. The ledger allows them next to key guards, and next to nested transactions as long as they run in the top-level transaction (`guardDijkstraFeaturesForPlutusV1toV3`, `transFailUnsupportedScriptInSubTx`)
 - [ ] Private-testnet test for each feature
 
 Open items tracking upstream Dolos/UTxO-RPC behavior this provider works around. Referenced from `src/GeniusYield/Providers/UtxoRpc.hs`.

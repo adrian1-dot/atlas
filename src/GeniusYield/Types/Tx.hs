@@ -44,16 +44,18 @@ module GeniusYield.Types.Tx (
 import Cardano.Api qualified as Api
 import Cardano.Api qualified as Api.S
 import Cardano.Api.Experimental qualified as Exp
+import Cardano.Api.Experimental.Era (LedgerEra)
 import Cardano.Ledger.Alonzo.TxWits (
   AlonzoTxWits,
   addrAlonzoTxWitsL,
+  bootAddrAlonzoTxWitsL,
  )
 import Cardano.Ledger.Binary qualified as CBOR
 import Cardano.Ledger.Conway qualified as Conway (ConwayEra)
 import Codec.CBOR.Decoding (TokenType (TypeBool), decodeListLenOrIndef, peekTokenType)
 import Codec.CBOR.Read (deserialiseFromBytes)
 import Codec.CBOR.Term (decodeTerm)
-import Control.Lens (view, (?~))
+import Control.Lens (view, (.~), (?~), (^.))
 import Data.Aeson.Types qualified as Aeson
 import Data.ByteString qualified as BS
 import Data.ByteString.Base16 qualified as BS16
@@ -74,7 +76,7 @@ import Text.Printf qualified as Printf
 import Web.HttpApiData qualified as Web
 
 import Cardano.Api.Ledger qualified as Ledger
-import Cardano.Ledger.Core (eraProtVerHigh)
+import Cardano.Ledger.Core (Era, eraProtVerHigh)
 import GeniusYield.Imports
 import GeniusYield.Types.Era
 import GeniusYield.Types.PlutusVersion (
@@ -349,11 +351,22 @@ instance Aeson.FromJSON GYTxWitness where
 instance Web.FromHttpApiData GYTxWitness where
   parseUrlPiece t = first (T.pack . ("Not a tx witness, error: " ++)) $ txWitFromHexBS $ TE.encodeUtf8 t
 
+{- | Read the witness set that a wallet returns.
+
+If it has content that only the Dijkstra era knows, such as a Plutus V4 script, only its signatures are kept. They are all that is added to a transaction.
+-}
 txWitFromHexBS :: BS.ByteString -> Either String GYTxWitness
 txWitFromHexBS bs = do
   bs' <- BS16.decode bs
-  txWit <- first show $ CBOR.decodeFullAnnotator (eraProtVerHigh @Conway.ConwayEra) "Reading transaction witness set" CBOR.decCBOR (LBS.fromStrict bs')
-  return (GYTxWitness txWit)
+  first show $ (GYTxWitness <$> decode @Conway.ConwayEra bs') `orElse` (GYTxWitness . onlySignatures <$> decode @(LedgerEra Exp.DijkstraEra) bs')
+ where
+  decode :: forall era. (Era era, CBOR.DecCBOR (CBOR.Annotator (AlonzoTxWits era))) => BS.ByteString -> Either CBOR.DecoderError (AlonzoTxWits era)
+  decode = CBOR.decodeFullAnnotator (eraProtVerHigh @era) "Reading transaction witness set" CBOR.decCBOR . LBS.fromStrict
+
+  onlySignatures wits = mempty & addrAlonzoTxWitsL .~ (wits ^. addrAlonzoTxWitsL) & bootAddrAlonzoTxWitsL .~ (wits ^. bootAddrAlonzoTxWitsL)
+
+  orElse (Left err) other = first (const err) other
+  orElse found _ = found
 
 txWitFromHex :: String -> Maybe GYTxWitness
 txWitFromHex = rightToMaybe . txWitFromHexBS . TE.encodeUtf8 . fromString

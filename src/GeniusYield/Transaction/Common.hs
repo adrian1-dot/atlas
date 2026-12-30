@@ -16,6 +16,8 @@ module GeniusYield.Transaction.Common (
   GYBalancingError (..),
   minimumUTxO,
   minimumApiUTxO,
+  minimumGYUTxO,
+  refScriptFee,
   adjustTxOut,
 ) where
 
@@ -23,8 +25,12 @@ import Cardano.Api qualified as Api
 import Cardano.Api.Experimental qualified as Exp
 import Cardano.Api.Experimental.Tx qualified as Exp
 import Cardano.Ledger.Api qualified as Ledger
+import Cardano.Ledger.BaseTypes qualified as Ledger (unNonZero, unboundRational)
 import Cardano.Ledger.Coin qualified as Ledger
+import Cardano.Ledger.Conway.PParams qualified as Ledger (ConwayEraPParams (..))
+import Cardano.Ledger.Conway.Tx qualified as Ledger (tierRefScriptFee)
 import Control.Applicative ((<|>))
+import Control.Lens ((^.))
 import Data.Default (Default (..))
 import GeniusYield.Imports
 import GeniusYield.Transaction.BodyContent
@@ -88,7 +94,7 @@ utxoToTxInDetailed utxo witns = GYTxInDetailed (GYTxIn (utxoRef utxo) witns) (ut
 
 -- | Extra configuration for transaction building.
 data GYTxExtraConfiguration v = GYTxExtraConfiguration
-  { gytxecEra :: GYEra
+  { gytxecEra :: !GYEra
   -- ^ The era whose format the transaction has, 'GYConway' by default. A network accepts the Dijkstra format from its Dijkstra hard fork on, and still accepts the Conway format then. Plutus V4 scripts need the Dijkstra format.
   , gytxecUtxoInputMapper :: GYUTxO -> GYTxInDetailed v
   -- ^ When coin selection selects additional UTxOs, this function is used to map them to 'GYTxInDetailed'. This in particular is useful, when inputs are selected from a contract based wallet.
@@ -188,16 +194,36 @@ minimumApiUTxO pp txOut =
     coerce $
       Api.calculateMinimumUTxO Api.ShelleyBasedEraConway (conwayProtocolParameters pp) txOut
 
+-- | The ADA that an output needs at least.
 minimumUTxO :: ApiProtocolParameters -> GYTxOut v -> Natural
-minimumUTxO pp txOut = case pp of
+minimumUTxO pp txOut = minimumOutput pp $ \(_ :: Proxy era) -> do
+  (Exp.TxOut out, _) <- txOutToExp @era txOut <|> txOutToExp @era txOut {gyTxOutRefS = Nothing}
+  Just out
+
+-- | Like 'minimumUTxO', for an output that is on the chain.
+minimumGYUTxO :: ApiProtocolParameters -> GYUTxO -> Natural
+minimumGYUTxO pp GYUTxO {..} = minimumOutput pp $ \(_ :: Proxy era) ->
+  let output = outputToLedger @era utxoAddress utxoValue utxoOutDatum
+   in output utxoRefScript <|> output Nothing
+
+minimumOutput :: ApiProtocolParameters -> (forall era. Exp.IsEra era => Proxy era -> Maybe (Ledger.TxOut (LedgerEra era))) -> Natural
+minimumOutput pp output = case pp of
   ConwayProtocolParameters pp' -> go Exp.ConwayEra pp'
   DijkstraProtocolParameters pp' -> go Exp.DijkstraEra pp'
  where
   go :: forall era. Exp.IsEra era => Exp.Era era -> Ledger.PParams (LedgerEra era) -> Natural
-  go era pp' = Exp.obtainCommonConstraints era $ case txOutToExp @era txOut <|> txOutToExp @era txOut {gyTxOutRefS = Nothing} of
-    Just (Exp.TxOut out, _) -> fromInteger $ Ledger.unCoin $ Ledger.getMinCoinTxOut pp' out
+  go era pp' = Exp.obtainCommonConstraints era $ case output (Proxy @era) of
+    Just out -> fromInteger $ Ledger.unCoin $ Ledger.getMinCoinTxOut pp' out
     -- Only a script that the era does not support makes the conversion fail.
     Nothing -> error "absurd: an output without a script can be converted"
+
+-- | What a transaction pays for this many bytes of reference scripts.
+refScriptFee :: Ledger.ConwayEraPParams era => Ledger.PParams era -> Int -> Ledger.Coin
+refScriptFee pp =
+  Ledger.tierRefScriptFee
+    (Ledger.unboundRational $ pp ^. Ledger.ppRefScriptCostMultiplierG)
+    (fromIntegral $ Ledger.unNonZero $ pp ^. Ledger.ppRefScriptCostStrideG)
+    (Ledger.unboundRational $ pp ^. Ledger.ppMinFeeRefScriptCostPerByteL)
 
 adjustTxOut :: (GYTxOut v -> Natural) -> GYTxOut v -> GYTxOut v
 adjustTxOut minimumUTxOF = helper

@@ -34,11 +34,11 @@ import Test.Tasty.HUnit (testCaseSteps)
 -}
 main :: IO ()
 main = do
-  testnetOptions <-
+  (networkEra, testnetOptions) <-
     lookupEnv "PRIVNET_ERA" >>= \case
-      Nothing -> pure cardanoDefaultTestnetOptionsConway
-      Just "conway" -> pure cardanoDefaultTestnetOptionsConway
-      Just "dijkstra" -> pure cardanoDefaultTestnetOptionsDijkstra
+      Nothing -> pure (GYConway, cardanoDefaultTestnetOptionsConway)
+      Just "conway" -> pure (GYConway, cardanoDefaultTestnetOptionsConway)
+      Just "dijkstra" -> pure (GYDijkstra, cardanoDefaultTestnetOptionsDijkstra)
       Just other -> fail $ "PRIVNET_ERA must be conway or dijkstra, but it is " <> other
   withPrivnet testnetOptions $ \setup ->
     defaultMain $
@@ -89,5 +89,5 @@ main = do
         , GeniusYield.Test.Privnet.RefInput.refInputTests setup
         , GeniusYield.Test.Privnet.Committee.committeeTests setup
         , GeniusYield.Test.Privnet.Gov.govTests setup
-        , GeniusYield.Test.Privnet.Dijkstra.dijkstraTests setup
+        , GeniusYield.Test.Privnet.Dijkstra.dijkstraTests networkEra setup
         ]

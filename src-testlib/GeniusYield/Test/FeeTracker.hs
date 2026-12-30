@@ -31,7 +31,7 @@ import Data.Aeson qualified as Aeson
 
 import GeniusYield.HTTP.Errors (someBackendError)
 import GeniusYield.Imports
-import GeniusYield.Transaction.Common (minimumApiUTxO)
+import GeniusYield.Transaction.Common (minimumGYUTxO)
 import GeniusYield.TxBuilder
 import GeniusYield.Types
 
@@ -145,7 +145,7 @@ wrapBodyBuilder f skeletons = do
     -- TODO (chase): It is possible that the user expected a portion of this Ada.
     -- (i.e the output was originally created with 1 Ada but the real output contains 2 Ada to cover min ada)
     -- This case is ambiguous. So there should be a hint mechanism in place to try and help the fee tracker with this.
-    | minimumApiUTxO pp (utxoToApi utxo) == fromInteger lovelaceAmt = Sum lovelaceAmt
+    | minimumGYUTxO pp utxo == fromInteger lovelaceAmt = Sum lovelaceAmt
     -- The only other possibility is that the Ada amount is greater than minimally required.
     -- We assume that the user explicitly asked for this amount and therefore should expect it themselves.
     | otherwise = mempty
