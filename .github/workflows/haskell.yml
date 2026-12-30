@@ -145,6 +145,10 @@ jobs:
       run: cabal run atlas-unified-tests -- -j1 --hide-successes
     - name: Run privnet tests
       run: cabal run atlas-privnet-tests -- -j1 --hide-successes
+    - name: Run privnet tests on a Dijkstra network
+      env:
+        PRIVNET_ERA: dijkstra
+      run: cabal run atlas-privnet-tests -- -j1 --hide-successes
     - name: Prepare config files
       env:
         MAESTRO_CONFIG: ${{secrets.MAESTRO_CONFIG}}
