@@ -2,19 +2,22 @@ module GeniusYield.Test.Providers.UtxoRpc (
   utxoRpcProviderTests,
 ) where
 
-import Control.Concurrent (threadDelay)
-import Control.Exception (throwIO, try)
+import Control.Concurrent (forkFinally, threadDelay)
+import Control.Concurrent.Async (forConcurrently, race_, withAsync)
+import Control.Exception (SomeException, bracket, finally, throwIO, try)
 import Control.Lens ((?~))
-import Control.Monad (forM_)
+import Control.Monad (forM_, forever, unless, void)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Base16 qualified as BS16
 import Data.ByteString.Short qualified as SBS
 import Data.Either (isLeft)
-import Data.IORef (atomicModifyIORef', newIORef)
+import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Data.Maybe (fromJust)
 import Data.Ratio (denominator, numerator, (%))
 import Data.Text (Text)
+import Network.Socket qualified as Socket
+import Network.Socket.ByteString qualified as Socket (recv, sendAll)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit
 
@@ -39,6 +42,8 @@ import Proto.Utxorpc.V1alpha.Query.Query qualified as PQ
 import Proto.Utxorpc.V1alpha.Query.Query_Fields qualified as PQF
 import Proto.Utxorpc.V1alpha.Submit.Submit qualified as PS
 import Proto.Utxorpc.V1alpha.Submit.Submit_Fields qualified as PSF
+import Proto.Utxorpc.V1alpha.Sync.Sync qualified as PY
+import Proto.Utxorpc.V1alpha.Sync.Sync_Fields qualified as PYF
 
 import GeniusYield.Providers.Common (GYProviderException (..))
 import GeniusYield.Providers.UtxoRpc
@@ -61,6 +66,7 @@ utxoRpcProviderTests =
     , protocolVersionTests
     , pagingTests
     , awaitTests
+    , reconnectTests
     ]
 
 --------------------------------------------------------------------------------
@@ -147,6 +153,101 @@ awaitTests =
         try (utxoRpcAwaitTxConfirmed provider conn GYAwaitTxParameters {maxAttempts = 10 * seconds, checkInterval = 100_000, confirmations = 1} $ fst $ txOutRefToTuple mockTxOutRef) >>= \case
           Right () -> pure True
           Left (GYAwaitTxException _) -> pure False
+
+--------------------------------------------------------------------------------
+-- Reconnecting
+--------------------------------------------------------------------------------
+
+reconnectTests :: TestTree
+reconnectTests =
+  testGroup
+    "Reconnecting"
+    [ testCase "After the server says goodbye, with a reconnect policy" $
+        withServer (pure ()) retrying $ \readTip goodbye _ -> do
+          readTip >>= (@?= slotFromWord64 42)
+          goodbye
+          eventually readTip >>= (@?= slotFromWord64 42)
+    , testCase "After the server says goodbye, without a reconnect policy" $
+        withServer (pure ()) def $ \readTip goodbye _ -> do
+          readTip >>= (@?= slotFromWord64 42)
+          goodbye
+          eventually readTip >>= (@?= slotFromWord64 42)
+    , testCase "Calls that fail together open one new connection" $
+        withServer (pure ()) retrying $ \readTip goodbye connections -> do
+          _ <- readTip
+          goodbye
+          _ <- forConcurrently [1 .. 20 :: Int] $ \_ -> try @SomeException readTip
+          _ <- eventually readTip
+          connections >>= (@?= 2)
+    , testCase "A call that takes too long says so" $
+        withServer (threadDelay 5_000_000) retrying $ \readTip _ _ ->
+          try readTip >>= \case
+            Left e -> grpcError e @?= GrpcDeadlineExceeded
+            Right slot -> assertFailure $ "Expected an error, but got " <> show slot
+    ]
+ where
+  retrying = exponentialBackoff threadDelay 1 (0.1, 0.1) 100
+
+  -- Tries for some seconds, because the first calls after the connection is lost may fail.
+  eventually :: IO a -> IO a
+  eventually act = go (100 :: Int)
+   where
+    go n =
+      try act >>= \case
+        Right x -> pure x
+        Left (e :: SomeException)
+          | n <= 0 -> assertFailure $ "No call succeeded any more, the last one failed with " <> show e
+          | otherwise -> threadDelay 50_000 >> go (n - 1)
+
+  -- Takes what the server does before it answers. Gives a call, what makes the server shut down gracefully and start again, and how many
+  -- connections there have been.
+  withServer beforeAnswer policy act = do
+    let readTip _ = do
+          () <- beforeAnswer
+          pure $ Proto $ defMessage & PYF.tip .~ (defMessage & PYF.slot .~ 42) :: IO (Proto PY.ReadTipResponse)
+        methods :: Methods IO (ProtobufMethodsOf PY.SyncService)
+        methods = UnsupportedMethod $ UnsupportedMethod $ UnsupportedMethod $ Method (mkNonStreaming readTip) NoMoreMethods
+        config = ServerConfig {serverInsecure = Just $ InsecureConfig (Just "127.0.0.1") 0, serverSecure = Nothing}
+    server <- mkGrpcServer def $ fromMethods methods
+    forkServer def config server $ \running -> do
+      serverPort <- getServerPort running
+      withProxy serverPort $ \port goodbye connections -> do
+        let utxoRpcConfig = (defaultUtxoRpcConfig "127.0.0.1" (fromIntegral port) False 0) {utxoRpcReconnectPolicy = policy}
+        withUtxoRpcConnection utxoRpcConfig $ \conn ->
+          act (utxoRpcGetSlotOfCurrentBlock (Just $ Timeout Second $ TimeoutValue 1) conn) goodbye connections
+
+  -- Stands between the client and the server, to end connections like a server that shuts down gracefully: with a GOAWAY frame without
+  -- an error. The server of grapesy can not do that.
+  withProxy :: Socket.PortNumber -> (Socket.PortNumber -> IO () -> IO Int -> IO a) -> IO a
+  withProxy serverPort act =
+    bracket newSocket Socket.close $ \listener -> do
+      Socket.bind listener $ localhost 0
+      Socket.listen listener 16
+      port <- Socket.socketPort listener
+      open <- newIORef []
+      count <- newIORef 0
+      let serve = forever $ do
+            (client, _) <- Socket.accept listener
+            atomicModifyIORef' open $ \cs -> (client : cs, ())
+            atomicModifyIORef' count $ \n -> (n + 1, ())
+            void $ flip forkFinally (\_ -> Socket.close client) $ bracket newSocket Socket.close $ \upstream -> do
+              Socket.connect upstream $ localhost serverPort
+              race_ (copy client upstream) (copy upstream client)
+          goodbye = do
+            -- What belongs to the last call has to be through, or the frame would end up in the middle of another one.
+            threadDelay 200_000
+            clients <- atomicModifyIORef' open ([],)
+            forM_ clients $ \client -> Socket.sendAll client goAway `finally` Socket.shutdown client Socket.ShutdownBoth
+            threadDelay 200_000
+      withAsync serve $ \_ -> act port goodbye $ readIORef count
+   where
+    newSocket = Socket.socket Socket.AF_INET Socket.Stream Socket.defaultProtocol
+    localhost port = Socket.SockAddrInet port $ Socket.tupleToHostAddress (127, 0, 0, 1)
+    copy from to = do
+      bytes <- Socket.recv from 65_536
+      unless (BS.null bytes) $ Socket.sendAll to bytes >> copy from to
+    -- 8 bytes of content, type 7, no flags, stream 0. The content is the last stream, here the highest number, and the error code 0.
+    goAway = BS.pack $ [0, 0, 8, 7, 0, 0, 0, 0, 0] <> [0x7f, 0xff, 0xff, 0xff] <> [0, 0, 0, 0]
 
 --------------------------------------------------------------------------------
 -- BigInt
@@ -365,6 +466,22 @@ txOutputTests =
             convertUtxoData $
               mkItem "not an output" $
                 Just mockPubkeyNativeScript
+    , testCase "A simple script in an output that only earlier eras accept" $ do
+        -- The amount is @[coin, {}]@. The Conway era accepts that, the Dijkstra era does not.
+        let script = "\x82\x00\x82\x00\x58\x1c" <> mockKeyHashBytes
+            addr = convertAddressToBytes mockAddress
+            bytes = "\xa3\x00\x58" <> BS.singleton (fromIntegral $ BS.length addr) <> addr <> "\x01\x82\x1a\x00\x1e\x84\x80\xa0" <> "\x03\xd8\x18\x58" <> BS.singleton (fromIntegral $ BS.length script) <> script
+        (utxoRefScript <$> convertUtxoData (mkItem bytes $ Just mockPubkeyNativeScript))
+          @?= (Just . GYSimpleScript <$> convertNativeScript mockPubkeyNativeScript)
+    , testCase "A datum hash stays one, although the answer has the datum too" $ do
+        -- Dolos adds the datum to the answer if it knows it. So only the bytes of the output tell this from an inline datum.
+        let datum = defMessage & PCF.hash .~ mockDatumHashBytes & PCF.maybe'payload ?~ defMessage & PCF.originalCbor .~ mockDatumCbor
+            convert :: GYTxOutUseInlineDatum 'PlutusV3 -> Either String GYOutDatum
+            convert how =
+              utxoOutDatum
+                <$> convertUtxoData (mkItemOf (serialisedOutput $ mkGYTxOutNoDatum mockAddress (valueFromLovelace 2_000_000) & \o -> o {gyTxOutDatum = Just (mockDatum, how)}) $ mkTxOutput 0 [] (Just datum) Nothing)
+        convert GYTxOutDontUseInlineDatum @?= Right (GYOutDatumHash $ hashDatum mockDatum)
+        convert GYTxOutUseInlineDatum @?= Right (GYOutDatumInline mockDatum)
     , testCase "Other scripts still come from the answer" $ do
         convertUtxoData (mkItem mempty $ Just mockPubkeyNativeScript) @?= convertTxOutput mockTxOutRef (mkTxOutput 0 [] Nothing $ Just $ native mockPubkeyNativeScript)
         let plutus = defMessage & PCF.maybe'script ?~ PC.Script'PlutusV4 mockScriptBytes
@@ -380,18 +497,24 @@ txOutputTests =
   mkItem bytes = mkItemWith bytes . fmap native
 
   mkItemWith :: ByteString -> Maybe PC.Script -> PQ.AnyUtxoData
-  mkItemWith bytes script =
+  mkItemWith bytes script = mkItemOf bytes $ mkTxOutput 0 [] Nothing script
+
+  mkItemOf :: ByteString -> PC.TxOutput -> PQ.AnyUtxoData
+  mkItemOf bytes output =
     defMessage
       & PQF.nativeBytes
       .~ bytes
       & PQF.txoRef
       .~ convertTxOutRef mockTxOutRef
       & PQF.maybe'parsedState
-      ?~ PQ.AnyUtxoData'Cardano (mkTxOutput 0 [] Nothing script)
+      ?~ PQ.AnyUtxoData'Cardano output
 
   serialised :: GYAnyScript -> ByteString
-  serialised script =
-    case txOutToExp @Exp.DijkstraEra $ (mkGYTxOutNoDatum mockAddress $ valueFromLovelace 2_000_000) {gyTxOutRefS = Just script} of
+  serialised script = serialisedOutput (mkGYTxOutNoDatum @'PlutusV3 mockAddress $ valueFromLovelace 2_000_000) {gyTxOutRefS = Just script}
+
+  serialisedOutput :: GYTxOut v -> ByteString
+  serialisedOutput output =
+    case txOutToExp @Exp.DijkstraEra output of
       Just (Exp.TxOut out, _) -> Ledger.serialize' (Ledger.eraProtVerLow @Ledger.DijkstraEra) out
       Nothing -> error "absurd: the Dijkstra era has all scripts"
 

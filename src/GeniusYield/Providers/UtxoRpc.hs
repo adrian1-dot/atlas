@@ -51,11 +51,11 @@ import GHC.Clock (getMonotonicTime)
 import GeniusYield.Providers.Common (GYProviderException (..))
 import GeniusYield.Types
 
-import Control.Concurrent (MVar, newMVar, putMVar, readMVar, takeMVar, threadDelay)
+import Control.Concurrent (MVar, modifyMVarMasked_, newMVar, readMVar, threadDelay)
 import Control.Concurrent.Async (race)
 import Control.Concurrent.STM (TVar, atomically, newTVarIO, readTVarIO)
 import Control.Concurrent.STM qualified as STM
-import Control.Exception (SomeAsyncException, SomeException, catch, finally, fromException, handle, throwIO)
+import Control.Exception (SomeAsyncException, SomeException, catch, finally, fromException, handle, throwIO, tryJust)
 import Control.Monad (unless, when)
 import Data.Bifunctor (first)
 import Data.Functor ((<&>))
@@ -68,6 +68,7 @@ import Network.GRPC.Client
 import Network.GRPC.Client.StreamType.IO
 import Network.GRPC.Common
 import Network.GRPC.Common.Protobuf
+import Network.HTTP2.Client (HTTP2Error (ConnectionIsClosed))
 
 import Proto.Utxorpc.V1alpha.Cardano.Cardano_Fields qualified as Cardano_Fields
 import Proto.Utxorpc.V1alpha.Query.Query
@@ -118,7 +119,7 @@ import Proto.Utxorpc.V1alpha.Submit.Submit_Fields qualified as Submit_Fields
 import Cardano.Api.Ledger qualified as Api.L
 import Cardano.Api.Ledger qualified as Ledger
 import Cardano.Ledger.Api (referenceScriptTxOutL)
-import Cardano.Ledger.Api qualified as Ledger (DijkstraEra)
+import Cardano.Ledger.Api qualified as Ledger (BabbageEra, BabbageEraTxOut, ConwayEra, DijkstraEra)
 import Cardano.Ledger.BaseTypes (strictMaybeToMaybe)
 import Cardano.Ledger.Binary qualified as CBOR (decodeFull')
 import Cardano.Ledger.Conway.PParams (
@@ -205,24 +206,28 @@ utxoRpcGetSlotOfCurrentBlock timeout uc = do
 
 {- | A UTxO-RPC connection that can rebuild itself.
 
-Wraps grapesy's 'Connection' behind an 'MVar' instead of handing out the
-raw immutable value. grapesy's own reconnect machinery
-('connReconnectPolicy'\/'stayConnected') only ever re-triggers when a
-/new/ connection attempt fails -- it never notices an established
-connection dying silently between calls. Keep-alive pings
-('utxoRpcKeepAlive') catch that, but they are off by default, so
-'callTimeout' below stays the backstop: a call on a dead connection fails
-fast ('GrpcException' with 'GrpcDeadlineExceeded'), and
-'utxoRpcCallWithReconnect' below explicitly closes the dead connection
-and opens a fresh one, so the /next/ call gets a working connection
-instead of hanging forever on the same dead one. The failing call itself
-is not retried -- see 'utxoRpcCallWithReconnect'.
+grapesy's own reconnect machinery ('connReconnectPolicy') does not notice
+every connection that is lost, so 'utxoRpcCallWithReconnect' replaces the
+connection when a call shows that it is of no more use:
+
+* It died silently between calls. Keep-alive pings ('utxoRpcKeepAlive')
+  catch that, but they are off by default. Without them, a call runs into
+  its timeout: 'GrpcException' with 'GrpcDeadlineExceeded'.
+
+* The server shut down gracefully, with a GOAWAY frame. Since http2 5.4.7,
+  the client is then not stopped, but left to finish by itself, and
+  grapesy's only finishes once we close the connection. So grapesy never
+  reconnects, and every call fails with 'ConnectionIsClosed'.
 -}
 data UtxoRpcConn = UtxoRpcConn
-  { ucConnVar :: !(MVar Connection)
-  , ucConnParams :: !ConnParams
-  , ucServer :: !Server
-  , ucConnected :: !(TVar Bool)
+  { ucCurrent :: !(MVar LiveConnection)
+  , ucOpen :: !(Bool -> IO LiveConnection)
+  -- ^ Opens another connection. Takes what 'lcConnected' is until the connection is ready or has failed.
+  }
+
+data LiveConnection = LiveConnection
+  { lcConnection :: !Connection
+  , lcConnected :: !(TVar Bool)
   {- ^ Our own view of connectivity, kept in sync via 'trackConnectivity'
   below hooking grapesy's public 'ReconnectPolicy'\/'onReconnect'\/
   'connOnConnection' callbacks. grapesy's 'Connection' is opaque and its
@@ -231,13 +236,16 @@ data UtxoRpcConn = UtxoRpcConn
   @other-modules@ in grapesy's own @.cabal@), so we cannot read it
   directly -- this flag is the substitute, driven by the same disconnect
   events grapesy's own reconnect loop reacts to.
+
+  Each connection has its own, so that one that we have replaced can not
+  change the flag of its successor.
   -}
   }
 
-{- | Run a UTxO-RPC call against the current connection, rebuilding it if the
-call fails with 'GrpcDeadlineExceeded'.
+{- | Run a UTxO-RPC call against the current connection, replacing the
+connection if the call shows that it is lost, see 'UtxoRpcConn'.
 
-Before dispatching, checks 'ucConnected'. If it is currently 'False' (a
+Before dispatching, checks 'lcConnected'. If it is currently 'False' (a
 disconnect has been observed and no reconnect has succeeded yet), fails
 immediately with 'GrpcUnavailable' rather than dispatching at all --
 dispatching would otherwise block indefinitely on grapesy's own
@@ -252,86 +260,68 @@ call is cancelled rather than left to hang. This closes the gap between
 reading the flag and actually dispatching, which is otherwise a real
 reappearance of the same unbounded wait for whichever caller lands in it.
 
-__NOTE:__ the /failing/ call is not retried against the rebuilt
-connection -- it still fails, exactly as it did before this fix, just
-without leaving the connection wedged for good. Only the /next/ call
-benefits from the fresh connection. This is a deliberate scope decision,
+__NOTE:__ the /failing/ call is not retried against the new connection.
+Only the /next/ call benefits from it. This is a deliberate scope decision,
 not an oversight: transparent retry would need every call site to be
 safely re-driveable (submitTx in particular is not obviously safe to
 silently retry), so it is left for a future pass if needed.
 
-Concurrent failures on the same dead connection are not deduplicated:
-two calls failing at nearly the same time may both close the old
-connection and open a new one, wasting one redial. Accepted for now --
-see the 'MVar' comment on 'ucConnVar' if this needs tightening later.
-
-A failed flag check does /not/ call 'rebuildUtxoRpcConn' -- only a real
-dispatched call's 'GrpcDeadlineExceeded' does, same as before this fix.
-'rebuildUtxoRpcConn' opens a fresh connection with a fresh
-'stayConnected' thread and backoff schedule; calling it from the flag
-check as well would mean every failing caller during a sustained outage
-restarts that schedule, defeating 'cappedIndefiniteBackoff''s pacing. The
-background reconnect (driven by whatever 'ReconnectPolicy' the caller
-configured) is already retrying on its own regardless of any caller.
+A failed flag check does /not/ replace the connection -- only a real
+dispatched call does. A new connection has a fresh backoff schedule, so
+replacing it from the flag check as well would mean every failing caller
+during a sustained outage restarts that schedule, defeating
+'cappedIndefiniteBackoff''s pacing. The background reconnect (driven by
+whatever 'ReconnectPolicy' the caller configured) is already retrying on
+its own regardless of any caller.
 -}
 utxoRpcCallWithReconnect :: UtxoRpcConn -> (Connection -> IO a) -> IO a
 utxoRpcCallWithReconnect uc action = do
-  believedUp <- readTVarIO (ucConnected uc)
+  live <- readMVar (ucCurrent uc)
+  believedUp <- readTVarIO (lcConnected live)
   if not believedUp
     then throwGrpcError GrpcUnavailable
     else do
-      conn <- readMVar (ucConnVar uc)
       outcome <-
         race
           ( atomically $ do
-              v <- STM.readTVar (ucConnected uc)
+              v <- STM.readTVar (lcConnected live)
               if v then STM.retry else pure ()
           )
-          (dispatch conn)
+          (tryJust (\e -> if isLost e then Just e else Nothing) $ action $ lcConnection live)
       case outcome of
         Left () -> throwGrpcError GrpcUnavailable
-        Right a -> pure a
+        -- Not inside of the race, which could stop it halfway.
+        Right (Left e) -> replaceConnection uc live >> throwIO e
+        Right (Right a) -> pure a
  where
-  dispatch conn =
-    action conn `catch` \e -> do
-      case e of
-        GrpcException {grpcError = GrpcDeadlineExceeded} ->
-          rebuildUtxoRpcConn uc
-        _ ->
-          pure ()
-      throwIO e
+  isLost :: SomeException -> Bool
+  isLost e
+    | Just GrpcException {grpcError = GrpcDeadlineExceeded} <- fromException e = True
+    | Just ConnectionIsClosed <- fromException e = True
+    | otherwise = False
 
-{- | Close the current (dead) connection and open a fresh one in its place.
+{- | Open a new connection in place of a lost one.
 
-Uses the 'MVar' itself as the single-flight lock: whoever is between
-'takeMVar' and 'putMVar' here is the only thread doing the rebuild;
-everyone else (a concurrent failing call, or a normal 'readMVar' caller)
-just blocks until it is done.
+Does nothing if another call has already replaced it, so calls that fail
+together open one connection and do not close each other's.
 
-Reuses 'ucConnParams' as-is, so the connectivity tracking wired into it
-by 'withUtxoRpcConnection' carries over to the rebuilt connection without
-needing to be re-applied here.
+'lcConnected' of the new connection is 'False' until it is ready.
+'openConnection' does not wait for that, so a call in the meantime would
+otherwise fall through 'utxoRpcCallWithReconnect' straight into the
+unbounded wait that the flag exists to prevent.
 
-Flips 'ucConnected' to 'False' /before/ starting the rebuild -- not just
-as a side effect of the new connection's own eventual failure. Without
-this, the flag stays stale-'True' for the entire time the new
-'openConnection' attempt takes to resolve (which 'openConnection' does
-not block on -- it forks 'stayConnected' and returns immediately), so
-any caller landing in that window falls through 'utxoRpcCallWithReconnect'
-straight into the unbounded 'getConnectionToServer' wait the flag exists
-to prevent -- the exact failure mode 'trackConnectivity' closes for the
-/natural/ disconnect path, reopened here for the /manual/ rebuild path.
-'connOnConnection' (wired into 'ucConnParams' the same way) flips it back
-'True' once the new connection is actually ready, so this stays
-symmetric with that path.
+Neither opening nor closing waits for the server, so masking the whole
+swap does not keep anyone from being stopped.
 -}
-rebuildUtxoRpcConn :: UtxoRpcConn -> IO ()
-rebuildUtxoRpcConn uc = do
-  atomically $ STM.writeTVar (ucConnected uc) False
-  old <- takeMVar (ucConnVar uc)
-  closeConnection old
-  new <- openConnection (ucConnParams uc) (ucServer uc)
-  putMVar (ucConnVar uc) new
+replaceConnection :: UtxoRpcConn -> LiveConnection -> IO ()
+replaceConnection uc lost =
+  modifyMVarMasked_ (ucCurrent uc) $ \current ->
+    if lcConnected current /= lcConnected lost
+      then pure current
+      else do
+        new <- ucOpen uc False
+        closeConnection $ lcConnection lost
+        pure new
 
 {- | Wrap a 'ReconnectPolicy' so its action clears 'flag' to 'False' as its
 first step every time it runs. grapesy's own 'stayConnected' loop
@@ -370,19 +360,22 @@ withUtxoRpcConnection config action = do
   -- event), flipping this to 'False' and letting the race in
   -- 'utxoRpcCallWithReconnect' cancel the stuck first call instead of
   -- leaving it hanging.
-  connected <- newTVarIO True
-  let connParams' =
+  current <- open True >>= newMVar
+  action UtxoRpcConn {ucCurrent = current, ucOpen = open} `finally` (readMVar current >>= closeConnection . lcConnection)
+ where
+  open initially = do
+    connected <- newTVarIO initially
+    connection <-
+      openConnection
         connParams
           { connOnConnection = OnConnection $ do
               atomically $ STM.writeTVar connected True
               runOnConnection (connOnConnection connParams)
           , connReconnectPolicy = trackConnectivity connected (connReconnectPolicy connParams)
           }
-  initial <- openConnection connParams' server
-  connVar <- newMVar initial
-  let uc = UtxoRpcConn {ucConnVar = connVar, ucConnParams = connParams', ucServer = server, ucConnected = connected}
-  action uc `finally` (readMVar connVar >>= closeConnection)
- where
+        server
+    pure LiveConnection {lcConnection = connection, lcConnected = connected}
+
   connParams =
     def
       { connReconnectPolicy = utxoRpcReconnectPolicy config
@@ -1521,7 +1514,11 @@ convertTxOutput ref txOutput = do
 
 {- | A UTxO of a response.
 
-UTxO-RPC v1alpha has no field for the guards of simple scripts. So a simple script is read from the bytes of the output, if the server sends them.
+The parsed output does not say everything, so this reads some of it from the bytes of the output, if the server sends them:
+
+* UTxO-RPC v1alpha has no field for the guards of simple scripts.
+
+* Dolos adds the datum to an output that only has its hash, if it knows the datum. The answer then looks the same as for an inline datum.
 -}
 convertUtxoData :: AnyUtxoData -> Either String GYUTxO
 convertUtxoData item = do
@@ -1529,23 +1526,56 @@ convertUtxoData item = do
   ref <- convertTxoRef txoRef
   parsedState <- maybe (Left "UTxO-RPC item has no parsed_state") Right (item ^. maybe'parsedState)
   case parsedState of
-    AnyUtxoData'Cardano txOutput -> case simpleScriptFromOutput (item ^. nativeBytes) of
+    AnyUtxoData'Cardano txOutput -> case detailsFromOutput (item ^. nativeBytes) of
       Left err
         | Just (Script'Native _) <- txOutput ^. maybe'script >>= (^. Cardano_Fields.maybe'script)
         , not $ BS.null (item ^. nativeBytes) ->
             Left $ "UTxO-RPC item has bytes that can not be read: " <> show err
-      Left _ -> convertTxOutput ref txOutput
-      Right Nothing -> convertTxOutput ref txOutput
-      Right (Just script) -> (\utxo -> utxo {utxoRefScript = Just $ GYSimpleScript script}) <$> convertTxOutput ref (txOutput & maybe'script .~ Nothing)
+        | otherwise -> convertTxOutput ref txOutput
+      Right OutputDetails {..} -> do
+        utxo <- convertTxOutput ref $ if isJust odSimpleScript then txOutput & maybe'script .~ Nothing else txOutput
+        pure
+          utxo
+            { utxoRefScript = maybe (utxoRefScript utxo) (Just . GYSimpleScript) odSimpleScript
+            , utxoOutDatum = maybe (utxoOutDatum utxo) GYOutDatumHash odDatumHash
+            }
 
--- | The simple script that a serialised output has as reference script. The Dijkstra era also reads the outputs of earlier eras.
-simpleScriptFromOutput :: ByteString -> Either Api.DecoderError (Maybe GYSimpleScript)
-simpleScriptFromOutput bytes = do
-  out <- CBOR.decodeFull' @(Ledger.TxOut Ledger.DijkstraEra) (eraProtVerLow @Ledger.DijkstraEra) bytes
-  pure $ do
-    script <- strictMaybeToMaybe $ out ^. referenceScriptTxOutL
-    GYSimpleScript simple <- someScriptFromReferenceApi $ Api.scriptInEraToRefScript $ Api.fromShelleyBasedScript Api.ShelleyBasedEraDijkstra script
-    pure simple
+-- | What we read from the bytes of an output.
+data OutputDetails = OutputDetails
+  { odSimpleScript :: !(Maybe GYSimpleScript)
+  -- ^ The reference script, if it is a simple one.
+  , odDatumHash :: !(Maybe GYDatumHash)
+  -- ^ The hash of the datum, if the output has only that.
+  }
+
+{- | Reads the bytes of an output. The Dijkstra era also reads most outputs of earlier eras, but not all that are on the chain: it rejects
+an amount with an empty map of tokens, which Conway accepts, and Conway rejects one with zero tokens, which was possible before.
+Anyone can send such an output to any address, so failing for one would block the lookups of that address.
+-}
+detailsFromOutput :: ByteString -> Either Api.DecoderError OutputDetails
+detailsFromOutput bytes =
+  decodeAs Api.ShelleyBasedEraDijkstra (eraProtVerLow @Ledger.DijkstraEra)
+    `orElse` decodeAs Api.ShelleyBasedEraConway (eraProtVerLow @Ledger.ConwayEra)
+    `orElse` decodeAs Api.ShelleyBasedEraConway (eraProtVerLow @Ledger.BabbageEra)
+ where
+  -- The error of the first one says most.
+  orElse (Left err) other = first (const err) other
+  orElse result _ = result
+
+  decodeAs :: Ledger.BabbageEraTxOut (Api.ShelleyLedgerEra era) => Api.ShelleyBasedEra era -> Ledger.Version -> Either Api.DecoderError OutputDetails
+  decodeAs era version = details era <$> CBOR.decodeFull' version bytes
+
+  details :: Ledger.BabbageEraTxOut (Api.ShelleyLedgerEra era) => Api.ShelleyBasedEra era -> Ledger.TxOut (Api.ShelleyLedgerEra era) -> OutputDetails
+  details era out =
+    OutputDetails
+      { odSimpleScript = do
+          script <- strictMaybeToMaybe $ out ^. referenceScriptTxOutL
+          GYSimpleScript simple <- someScriptFromReferenceApi $ Api.scriptInEraToRefScript $ Api.fromShelleyBasedScript era script
+          pure simple
+      , odDatumHash = case out ^. Ledger.datumTxOutF of
+          LedgerPlutus.DatumHash h -> Just $ datumHashFromApi $ Api.ScriptDataHash h
+          _noHash -> Nothing
+      }
 
 --------------------------------------------------------------------------------
 -- Datum conversion
