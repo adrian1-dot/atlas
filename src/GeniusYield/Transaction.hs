@@ -544,7 +544,8 @@ finalizeInEra
     withoutAvailableScripts :: Ledger.Tx Ledger.TopTx (LedgerEra era) -> Ledger.Tx Ledger.TopTx (LedgerEra era)
     withoutAvailableScripts ltx =
       Exp.obtainCommonConstraints era $
-        let referenced = Set.fromList [scriptHashToLedger $ hashAnyScript s | GYUTxO {utxoRefScript = Just s} <- utxosToList $ utxosIn <> utxosRefInputs]
+        let available = (ltx ^. Ledger.bodyTxL . Ledger.inputsTxBodyL) <> (ltx ^. Ledger.bodyTxL . Ledger.referenceInputsTxBodyL)
+            referenced = Set.fromList [scriptHashToLedger $ hashAnyScript s | GYUTxO {utxoRef, utxoRefScript = Just s} <- utxosToList $ utxosIn <> utxosRefInputs, Api.toShelleyTxIn (txOutRefToApi utxoRef) `Set.member` available]
             created
               | ledgerIsInDijkstra = Set.fromList [Ledger.hashScript s | out <- toList $ ltx ^. Ledger.bodyTxL . Ledger.outputsTxBodyL, Ledger.SJust s <- [out ^. Ledger.referenceScriptTxOutL]]
               | otherwise = mempty

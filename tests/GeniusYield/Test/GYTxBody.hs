@@ -14,6 +14,7 @@ module GeniusYield.Test.GYTxBody (
 
 import Cardano.Api qualified as Api
 import Cardano.Api.Experimental qualified as Exp
+import Cardano.Api.Experimental.Tx qualified as Exp
 import Cardano.Api.Ledger qualified as Ledger
 import Cardano.Ledger.Api qualified as Ledger
 import Cardano.Ledger.BaseTypes qualified as Ledger (knownNonZeroBounded)
@@ -398,18 +399,21 @@ dijkstraLedgerTests =
           witnessScripts body @?= 0
        | era <- [GYConway, GYDijkstra]
        ]
-    <> [ testCase ("A script that a reference input carries is not in the witnesses: " <> show era) $ do
-          let reference = collateralUtxo {utxoRef = txOutRefFromTuple (mockTxId, 8), utxoRefScript = Just $ GYPlutusScript alwaysSucceedsV3}
-              withdrawal = GYTxWdrl (stakeAddressFromCredential GYTestnetPreprod $ GYStakeCredentialByScript $ scriptHash alwaysSucceedsV3) 0
-          body <-
-            buildOn feeDijkstraParams era $
-              mintAndCreate
-                { partsOuts = []
-                , partsRefIns = utxosFromList [reference]
-                , partsWdrls = [withdrawal $ GYTxBuildWitnessPlutusScript (GYBuildPlutusScriptReference (utxoRef reference) alwaysSucceedsV3) unitRedeemer]
-                }
-          witnessScripts body @?= 0
-       | era <- [GYConway, GYDijkstra]
+    <> [ testCase ("A script that " <> place <> " carries: " <> name) $ do
+          body <- build params era parts
+          witnessScripts body @?= expected
+       | (name, params, era) <-
+          [ ("Conway ledger", feeProtocolParams, GYConway)
+          , ("Dijkstra ledger, Conway format", DijkstraProtocolParameters feeDijkstraParams, GYConway)
+          , ("Dijkstra ledger, Dijkstra format", DijkstraProtocolParameters feeDijkstraParams, GYDijkstra)
+          ]
+       , (place, parts, expected) <-
+          [ ("a reference input", mintOnly {partsRefIns = utxosFromList [scriptUtxo]}, 0)
+          , ("a spent input", mintOnly {partsIns = [utxoToTxInDetailed scriptUtxo GYTxInWitnessKey]}, 0)
+          , ("the fee UTxO", mintOnly {partsConfig = def {gytxecFeeUtxo = Just scriptUtxo}}, 0)
+          , ("no input", mintOnly, 1)
+          , ("a reference input that a mapper removes", mintOnly {partsRefIns = utxosFromList [scriptUtxo], partsConfig = def {gytxecPreBodyContentMapper = const $ Exp.setTxInsReference $ Exp.TxInsReference [] Set.empty}}, 1)
+          ]
        ]
     <> [ testCase "A script that an output carries is not in the witnesses: provider without Dijkstra parameters" $ do
           let params = ConwayProtocolParameters $ feeConwayParams & Ledger.ppProtocolVersionL .~ Ledger.ProtVer (natVersion @12) 0
@@ -442,9 +446,14 @@ dijkstraLedgerTests =
       , partsOuts = [(mockTxOutFromLovelace 5_000_000) {gyTxOutRefS = Just $ GYPlutusScript alwaysSucceedsV3}]
       }
 
-  buildOn params era parts =
+  mintOnly = mintAndCreate {partsOuts = []}
+  scriptUtxo = collateralUtxo {utxoRef = txOutRefFromTuple (mockTxId, 8), utxoValue = valueFromLovelace 10_000_000, utxoRefScript = Just $ GYPlutusScript alwaysSucceedsV3}
+
+  buildOn = build . DijkstraProtocolParameters
+
+  build params era parts =
     either (assertFailure . show) pure
-      =<< buildPartsWith (DijkstraProtocolParameters params) parts {partsConfig = (partsConfig parts) {gytxecEra = era}}
+      =<< buildPartsWith params parts {partsConfig = (partsConfig parts) {gytxecEra = era}}
 
   witnessScripts :: GYTxBody -> Int
   witnessScripts body = case unsignedTx body of
