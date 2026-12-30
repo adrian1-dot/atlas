@@ -19,8 +19,7 @@ hydraProviderTests =
     [ testCase "It is accepted" $
         answer (valid ours) @?= Just (Right ())
     , testCase "It is rejected" $
-        rejects $
-          invalid ours
+        answer (invalid ours) @?= Just (Left "TxInvalid: {\"validationError\":{\"reason\":\"some reason\"}}")
     , testCase "The head is not open" $
         rejects $
           failed ours
@@ -39,7 +38,7 @@ hydraProviderTests =
 
   valid, invalid, failed :: GYTxId -> Value
   valid txId = object ["tag" .= t "TxValid", "headId" .= t "00", "transactionId" .= txId]
-  invalid txId = object ["tag" .= t "TxInvalid", "transaction" .= tx txId, "validationError" .= object ["reason" .= t "some reason"]]
+  invalid txId = object ["tag" .= t "TxInvalid", "utxo" .= object ["some" .= t "output"], "transaction" .= tx txId, "validationError" .= object ["reason" .= t "some reason"]]
   failed txId = object ["tag" .= t "CommandFailed", "clientInput" .= object ["tag" .= t "NewTx", "transaction" .= tx txId]]
   tx txId = object ["type" .= t "Tx ConwayEra", "description" .= t "", "cborHex" .= t "00", "txId" .= txId]
 

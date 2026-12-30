@@ -13,6 +13,7 @@ import Cardano.Api.Experimental.Era (LedgerEra)
 import Cardano.Ledger.Core qualified as Ledger (PParams)
 import Control.Monad (join, when)
 import Data.Aeson qualified as Aeson
+import Data.Aeson.KeyMap qualified as KeyMap
 import Data.Aeson.Types qualified as Aeson (parseMaybe)
 import Data.ByteString.Lazy qualified as BSL
 import Data.Proxy (Proxy (..))
@@ -66,7 +67,9 @@ data HydraProviderException
     HydraWebsocketDecodeError
       -- | Received response.
       !Text
-  | -- | The head did not say in time whether it accepts the transaction. It may still do so.
+  | {- | The head did not say in time whether it accepts the transaction. It may still do so, so check for the
+    transaction before you replace it. The head rejects it if it is submitted again, even if it was accepted.
+    -}
     HydraNoSubmitAnswer !GYTxId
   deriving stock (Eq, Show)
   deriving anyclass Exception
@@ -127,7 +130,9 @@ nothing. The head sends every client the events for all transactions, and others
 hydraSubmitAnswer :: GYTxId -> Aeson.Value -> Maybe (Either Text ())
 hydraSubmitAnswer txId msg = join . flip Aeson.parseMaybe msg $ Aeson.withObject "message of the head" $ \o -> do
   tag :: Text <- o Aeson..: "tag"
-  let rejected = Just . Left $ TE.decodeUtf8 $ BSL.toStrict $ Aeson.encode msg
+  -- Not the whole message, because it can contain all UTxOs of the head.
+  let reasons = Aeson.Object $ KeyMap.filterWithKey (\key _ -> key `elem` ["validationError", "reason", "drift", "stallReason"]) o
+      rejected = Just . Left $ tag <> ": " <> TE.decodeUtf8 (BSL.toStrict $ Aeson.encode reasons)
       isOurs tx = (== txId) <$> tx Aeson..: "txId"
       rejectedInput = do
         ours <- o Aeson..: "clientInput" >>= (Aeson..: "transaction") >>= isOurs
