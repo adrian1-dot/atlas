@@ -49,11 +49,10 @@ providersMashupTests configs =
           delayBySecond
           eraHist <- extractEraSummaries <$> gyGetEraHistory provider
           delayBySecond
-          -- TODO: There is a bug in Maestro due to which it returns extra pools. Thus, this is ignored for now.
-          _sp <- gyGetStakePools provider
+          sp <- gyGetStakePools provider
           delayBySecond
           slotConfig' <- gyGetSlotConfig provider
-          pure (pp, eraHist, ss, slotConfig')
+          pure (pp, eraHist, ss, slotConfig', sp)
         assertBool "Parameters are not all equal" $ allEqual paramsList
     , testCase "Stake address info" $ do
         saInfos <- forM configs $ \config -> withCfgProviders config mempty $ \GYProviders {..} -> do
@@ -191,6 +190,5 @@ supportedProviders = filter isProviderSupported
 
 isProviderSupported :: GYCoreConfig -> Bool
 isProviderSupported (cfgCoreProvider -> cp) = case cp of
-  GYCoreLayer1ProviderInfo GYMaestro {} -> False
   GYCoreLayer1ProviderInfo GYBlockfrostCustom {} -> False
   _anyOther -> True

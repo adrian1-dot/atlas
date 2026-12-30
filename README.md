@@ -58,7 +58,7 @@ Use an intuitive API to abstract away the complexity around building transaction
 Avoid code duplication between on-chain and off-chain code, interoperate with advanced functionalities offered by IOG's Cardano/Plutus libraries, and easily convert between Atlas and Cardano/Plutus types.
 
 ### Utilize modular data providers
-Query ledger state information from [Maestro](https://www.gomaestro.org/dapp-platform), a local node or [Cardano DB Sync](https://github.com/input-output-hk/cardano-db-sync). You can also build and contribute your own data provider!
+Query ledger state information from a local node, Ogmios and Kupo, a UTxO-RPC server such as [Dolos](https://github.com/txpipe/dolos), or a service with the Blockfrost API. You can also build and contribute your own data provider!
 
 ### Test extensively
 Use Atlas' test harness to write realistic [unit tests](https://atlas-app.io/getting-started/unit-tests) that correspond to on-chain behavior, and execute [integration tests](https://atlas-app.io/getting-started/integration-tests) against cardano node in a private network.

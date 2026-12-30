@@ -458,9 +458,7 @@ mockDatumHash =
     either (error . show) id $
       Api.deserialiseFromRawBytes (Api.AsHash Api.AsScriptData) mockDatumHashBytes
 
-{- | A known-good CBOR encoding of @Constr 0 [Constr 0 [I 48]]@, same shape as
-the fixture used by the Maestro provider's own datum tests.
--}
+-- | A known-good CBOR encoding of @Constr 0 [Constr 0 [I 48]]@.
 mockDatumCbor :: ByteString
 mockDatumCbor = either (error . show) id $ BS16.decode "d8799fd8799f1830ffff"
 

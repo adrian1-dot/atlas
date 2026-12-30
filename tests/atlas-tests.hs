@@ -15,11 +15,7 @@ import Test.Tasty.HUnit (
  )
 
 import GeniusYield.Examples.Gift
-import GeniusYield.GYConfig (
-  GYCoreConfig,
-  coreConfigIO,
-  findMaestroTokenAndNetId,
- )
+import GeniusYield.GYConfig (GYCoreConfig, coreConfigIO)
 import GeniusYield.Imports
 import GeniusYield.Test.Blueprint (blueprintTests)
 import GeniusYield.Test.CoinSelection (coinSelectionTests)
@@ -46,9 +42,7 @@ main = do
   configs <- loadProviderConfigs
   onlineTests <- case configs of
     [] -> [] <$ putStrLn "Skipping tests that query live providers: config files or test wallet key missing."
-    config : _ -> do
-      (providerToken, netId) <- findMaestroTokenAndNetId configs
-      pure [stakeTests config, providersOnlineTests configs providerToken netId]
+    config : _ -> pure [stakeTests config, providersOnlineTests configs]
   rootDir <- findPackageRoot
   defaultMain $
     testGroup "atlas" $
@@ -115,13 +109,11 @@ simpleScriptAPIv2 = validatorToApi giftValidatorV2
 -- utilities
 -------------------------------------------------------------------------------
 
-{- | Configs for the live providers, or none unless the test wallet key and the Maestro config are present. The config
-for a service with the Blockfrost API is optional.
--}
+-- | Configs for live providers on preprod, or none without the key of the test wallet. At least one config is needed.
 loadProviderConfigs :: IO [GYCoreConfig]
 loadProviderConfigs = do
-  available <- and <$> traverse doesFileExist ["preprod-submit-test-wallet.skey", "maestro-config.json"]
-  if available then traverse coreConfigIO =<< filterM doesFileExist ["maestro-config.json", "blockfrost-config.json"] else pure []
+  hasWallet <- doesFileExist "preprod-submit-test-wallet.skey"
+  if hasWallet then traverse coreConfigIO =<< filterM doesFileExist ["blockfrost-config.json", "ogmios-config.json", "utxorpc-config.json"] else pure []
 
 {- | Useful when tests are run with @cabal run@ from the root of the project,
 not the package.

@@ -633,7 +633,7 @@ utxoRpcSystemStart provider =
 
  -- | Safe zone / genesis window, computed as (ceil) 3k/f from the security
  -- parameter and active slot coefficient, since UTxO-RPC's genesis doesn't
- -- expose it directly (same approach/TODO as Atlas' own Maestro provider).
+ -- expose it directly.
  computeGenesisWindow :: Genesis -> Either String Word64
  computeGenesisWindow genesis = do
    activeSlotsRat <-

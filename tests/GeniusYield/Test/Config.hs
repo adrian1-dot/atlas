@@ -17,7 +17,6 @@ configTests =
   testGroup
     "Config"
     [ testCase "core-local" $ testParseResult isNodeKupo "core-local.json"
-    , testCase "core-maestro" $ testParseResult isMaestro "core-maestro.json"
     , testCase "core-blockfrost" $ testParseResult isBlockfrost "core-blockfrost.json"
     , testCase "core-blockfrost without a key" $ testParseResult isBlockfrost "core-blockfrost-no-key.json"
     , testCase "core-blockfrost-custom" $ testParseResult isBlockfrost "core-blockfrost-custom.json"
@@ -26,6 +25,10 @@ configTests =
     , testCase "A config for the hosted Blockfrost service says what to use instead" $
         case eitherDecodeStrict @GYCoreProviderInfo "{\"blockfrostKey\": \"QED\"}" of
           Left err -> assertBool err $ "\"blockfrostUrl\"" `isInfixOf` err
+          Right _ -> assertFailure "Expected the config to be rejected"
+    , testCase "A config for Maestro says that it is gone" $
+        case eitherDecodeStrict @GYCoreProviderInfo "{\"maestroToken\": \"QED\", \"turboSubmit\": false}" of
+          Left err -> assertBool err $ "has shut down" `isInfixOf` err
           Right _ -> assertFailure "Expected the config to be rejected"
     ]
 

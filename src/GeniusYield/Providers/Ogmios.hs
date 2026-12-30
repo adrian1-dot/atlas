@@ -48,10 +48,13 @@ import Data.Aeson.Types qualified as Aeson
 import Data.ByteString.Lazy qualified as BSL
 import Data.Map.Strict qualified as Map
 import Data.Maybe (listToMaybe)
+import Data.Ratio (denominator, numerator, (%))
 import Data.Sequence qualified as Seq
 import Data.Set qualified as Set
 import Data.Text qualified as Text
 import Data.Text.Encoding qualified as TE
+import Data.Text.Read qualified as Text
+import Data.Time (NominalDiffTime)
 import Data.Time.Clock.POSIX (posixSecondsToUTCTime)
 import Data.Word (Word16, Word32, Word64)
 import Deriving.Aeson
@@ -69,8 +72,6 @@ import GeniusYield.Providers.Common (
   versionFrom,
  )
 import GeniusYield.Types hiding (poolId)
-import Maestro.Types.V1 (AsAda (..), AsBytes, AsLovelace (..), CostModel, EpochNo, EpochSize, EpochSlotLength, EraBound, MaestroRational, MemoryCpuWith, MinFeeReferenceScripts, ProtocolParametersUpdateStakePool, ProtocolVersion)
-import Maestro.Types.V1 qualified as Maestro
 import Network.WebSockets qualified as WS
 import Ouroboros.Consensus.HardFork.History qualified as Ouroboros
 import Servant.API (
@@ -391,8 +392,8 @@ instance FromJSON OgmiosProposalResponse where
           removedMembersSet :: Set (GYCredential 'GYKeyRoleColdCommittee) <- Set.fromList <$> traverse getCredential removedMembers
           addedMembers <- obj .: "members" >>= (.: "added")
           addedMembersMap :: Map (GYCredential 'GYKeyRoleColdCommittee) GYEpochNo <- Map.fromList <$> traverse (\o -> (,) <$> getCredential o <*> (o .: "mandate" >>= (.: "epoch") <&> GYEpochNo)) addedMembers
-          quorum :: MaestroRational <- obj .: "quorum"
-          quorumUnitInterval <- maybe (fail $ "quorum is out of bounds: " <> show quorum) pure $ Ledger.boundRational $ Maestro.unMaestroRational quorum
+          quorum :: OgmiosRational <- obj .: "quorum"
+          quorumUnitInterval <- maybe (fail $ "quorum is out of bounds: " <> show quorum) pure $ Ledger.boundRational $ unOgmiosRational quorum
           pure $ UpdateCommittee mancestor removedMembersSet addedMembersMap quorumUnitInterval
         "treasuryWithdrawals" -> do
           withdrawals :: Map GYStakeAddressBech32 AsAda <- obj .: "withdrawals"
@@ -575,31 +576,116 @@ ogmiosSubmitTx env tx = do
   submitE :: Show a => a -> IO b
   submitE = throwIO . SubmitTxException . Text.pack . show
 
--- Luckily, for protocol parameters, types are similar to ones defined in Maestro's Haskell SDK. Most of the below types (related to protocol parameters) mimics the ones defined in Maestro's Haskell SDK.
+-- Most of the types for protocol parameters and era summaries follow those of Maestro's Haskell SDK (Apache-2.0), <https://github.com/maestro-org/haskell-sdk>.
+
+-- | A rational number. In JSON, it is a string with the numerator and the denominator, such as @"1/3"@.
+newtype OgmiosRational = OgmiosRational {unOgmiosRational :: Rational}
+  deriving stock Eq
+
+instance Show OgmiosRational where
+  show (OgmiosRational r) = show (numerator r) <> "/" <> show (denominator r)
+
+instance ToJSON OgmiosRational where
+  toJSON = Aeson.toJSON . show
+
+instance FromJSON OgmiosRational where
+  parseJSON = Aeson.withText "OgmiosRational" $ \t -> either fail (pure . OgmiosRational) $ do
+    (num, rest) <- Text.signed Text.decimal t
+    (den, end) <- maybe (Left "expected \"/\" after the numerator") Text.decimal $ Text.stripPrefix "/" rest
+    unless (Text.null end) $ Left "unexpected characters after the denominator"
+    when (den == 0) $ Left "the denominator is zero"
+    pure $ num % den
+
+newtype AsLovelace = AsLovelace
+  { asLovelaceLovelace :: Natural
+  }
+  deriving stock (Eq, Show, Generic)
+  deriving (FromJSON, ToJSON) via CustomJSON '[FieldLabelModifier '[StripPrefix "asLovelace", LowerFirst]] AsLovelace
+
+newtype AsAda = AsAda
+  { asAdaAda :: AsLovelace
+  }
+  deriving stock (Eq, Show, Generic)
+  deriving (FromJSON, ToJSON) via CustomJSON '[FieldLabelModifier '[StripPrefix "asAda", LowerFirst]] AsAda
+
+newtype AsBytes = AsBytes
+  { asBytesBytes :: Natural
+  }
+  deriving stock (Eq, Show, Generic)
+  deriving (FromJSON, ToJSON) via CustomJSON '[FieldLabelModifier '[StripPrefix "asBytes", LowerFirst]] AsBytes
+
+data ProtocolVersion = ProtocolVersion
+  { protocolVersionMajor :: !Natural
+  , protocolVersionMinor :: !Natural
+  }
+  deriving stock (Eq, Show, Generic)
+  deriving (FromJSON, ToJSON) via CustomJSON '[FieldLabelModifier '[StripPrefix "protocolVersion", LowerFirst]] ProtocolVersion
+
+data MemoryCpuWith a = MemoryCpuWith
+  { memoryCpuWithMemory :: !a
+  , memoryCpuWithCpu :: !a
+  }
+  deriving stock (Eq, Show, Generic)
+  deriving (FromJSON, ToJSON) via CustomJSON '[FieldLabelModifier '[StripPrefix "memoryCpuWith", LowerFirst]] (MemoryCpuWith a)
+
+data MinFeeReferenceScripts = MinFeeReferenceScripts
+  { minFeeReferenceScriptsBase :: !Rational
+  , minFeeReferenceScriptsMultiplier :: !Rational
+  , minFeeReferenceScriptsRange :: !Natural
+  }
+  deriving stock (Eq, Show, Generic)
+  deriving (FromJSON, ToJSON) via CustomJSON '[FieldLabelModifier '[StripPrefix "minFeeReferenceScripts", LowerFirst]] MinFeeReferenceScripts
+
+newtype ProtocolParametersUpdateStakePool = ProtocolParametersUpdateStakePool
+  { ppUpdateStakePoolSecurity :: OgmiosRational
+  }
+  deriving stock (Eq, Show, Generic)
+  deriving (FromJSON, ToJSON) via CustomJSON '[FieldLabelModifier '[StripPrefix "ppUpdateStakePool", LowerFirst]] ProtocolParametersUpdateStakePool
+
+newtype EpochSlotLength = EpochSlotLength
+  { epochSlotLengthMilliseconds :: NominalDiffTime
+  }
+  deriving stock (Eq, Show, Generic)
+  deriving (FromJSON, ToJSON) via CustomJSON '[FieldLabelModifier '[StripPrefix "epochSlotLength", LowerFirst]] EpochSlotLength
+
+newtype EraBoundTime = EraBoundTime
+  { eraBoundTimeSeconds :: NominalDiffTime
+  }
+  deriving stock (Eq, Show, Generic)
+  deriving (FromJSON, ToJSON) via CustomJSON '[FieldLabelModifier '[StripPrefix "eraBoundTime", LowerFirst]] EraBoundTime
+
+data EraBound = EraBound
+  { eraBoundEpoch :: !Word64
+  , eraBoundSlot :: !Word64
+  , eraBoundTime :: !EraBoundTime
+  }
+  deriving stock (Eq, Show, Generic)
+  deriving (FromJSON, ToJSON) via CustomJSON '[FieldLabelModifier '[StripPrefix "eraBound", LowerFirst]] EraBound
+
 data ProtocolParametersUpdateDRep = ProtocolParametersUpdateDRep
-  { ppUpdateDrepEconomic :: !MaestroRational
-  , ppUpdateDrepGovernance :: !MaestroRational
-  , ppUpdateDrepNetwork :: !MaestroRational
-  , ppUpdateDrepTechnical :: !MaestroRational
+  { ppUpdateDrepEconomic :: !OgmiosRational
+  , ppUpdateDrepGovernance :: !OgmiosRational
+  , ppUpdateDrepNetwork :: !OgmiosRational
+  , ppUpdateDrepTechnical :: !OgmiosRational
   }
   deriving stock (Eq, Show, Generic)
   deriving (FromJSON, ToJSON) via CustomJSON '[FieldLabelModifier '[StripPrefix "ppUpdateDrep", LowerFirst]] ProtocolParametersUpdateDRep
 
 -- | DRep voting thresholds.
 data DRepVotingThresholds = DRepVotingThresholds
-  { drepVotingThresholdsConstitution :: !MaestroRational
+  { drepVotingThresholdsConstitution :: !OgmiosRational
   , drepVotingThresholdsConstitutionalCommittee :: !ConstitutionalCommittee
-  , drepVotingThresholdsHardForkInitiation :: !MaestroRational
-  , drepVotingThresholdsNoConfidence :: !MaestroRational
+  , drepVotingThresholdsHardForkInitiation :: !OgmiosRational
+  , drepVotingThresholdsNoConfidence :: !OgmiosRational
   , drepVotingThresholdsProtocolParametersUpdate :: !ProtocolParametersUpdateDRep
-  , drepVotingThresholdsTreasuryWithdrawals :: !MaestroRational
+  , drepVotingThresholdsTreasuryWithdrawals :: !OgmiosRational
   }
   deriving stock (Eq, Show, Generic)
   deriving (FromJSON, ToJSON) via CustomJSON '[FieldLabelModifier '[StripPrefix "drepVotingThresholds", LowerFirst]] DRepVotingThresholds
 
 data ConstitutionalCommittee = ConstitutionalCommittee
-  { constitutionalCommitteeDefault :: !MaestroRational
-  , constitutionalCommitteeStateOfNoConfidence :: !MaestroRational
+  { constitutionalCommitteeDefault :: !OgmiosRational
+  , constitutionalCommitteeStateOfNoConfidence :: !OgmiosRational
   }
   deriving stock (Eq, Show, Generic)
   deriving (FromJSON, ToJSON) via CustomJSON '[FieldLabelModifier '[StripPrefix "constitutionalCommittee", LowerFirst]] ConstitutionalCommittee
@@ -607,8 +693,8 @@ data ConstitutionalCommittee = ConstitutionalCommittee
 -- | Stake pool voting thresholds.
 data StakePoolVotingThresholds = StakePoolVotingThresholds
   { stakePoolVotingThresholdsConstitutionalCommittee :: !ConstitutionalCommittee
-  , stakePoolVotingThresholdsHardForkInitiation :: !MaestroRational
-  , stakePoolVotingThresholdsNoConfidence :: !MaestroRational
+  , stakePoolVotingThresholdsHardForkInitiation :: !OgmiosRational
+  , stakePoolVotingThresholdsNoConfidence :: !OgmiosRational
   , stakePoolVotingThresholdsProtocolParametersUpdate :: !ProtocolParametersUpdateStakePool
   }
   deriving stock (Eq, Show, Generic)
@@ -616,9 +702,9 @@ data StakePoolVotingThresholds = StakePoolVotingThresholds
 
 -- | A proposal to update the parameters may have the cost models of some versions only.
 data CostModels = CostModels
-  { costModelsPlutusV1 :: !(Maybe CostModel)
-  , costModelsPlutusV2 :: !(Maybe CostModel)
-  , costModelsPlutusV3 :: !(Maybe CostModel)
+  { costModelsPlutusV1 :: !(Maybe [Int64])
+  , costModelsPlutusV2 :: !(Maybe [Int64])
+  , costModelsPlutusV3 :: !(Maybe [Int64])
   }
   deriving stock (Eq, Show, Generic)
   deriving (FromJSON, ToJSON) via CustomJSON '[FieldLabelModifier '[StripPrefix "costModels", Rename "PlutusV1" "plutus:v1", Rename "PlutusV2" "plutus:v2", Rename "PlutusV3" "plutus:v3"]] CostModels
@@ -647,15 +733,15 @@ data ProtocolParametersHKD f = ProtocolParameters
   , protocolParametersMinFeeReferenceScripts :: !(HKD f MinFeeReferenceScripts)
   , protocolParametersMinStakePoolCost :: !(HKD f AsAda)
   , protocolParametersMinUtxoDepositCoefficient :: !(HKD f Natural)
-  , protocolParametersMonetaryExpansion :: !(HKD f MaestroRational)
+  , protocolParametersMonetaryExpansion :: !(HKD f OgmiosRational)
   , protocolParametersPlutusCostModels :: !(HKD f CostModels)
-  , protocolParametersScriptExecutionPrices :: !(HKD f (MemoryCpuWith MaestroRational))
+  , protocolParametersScriptExecutionPrices :: !(HKD f (MemoryCpuWith OgmiosRational))
   , protocolParametersStakeCredentialDeposit :: !(HKD f AsAda)
   , protocolParametersStakePoolDeposit :: !(HKD f AsAda)
-  , protocolParametersStakePoolPledgeInfluence :: !(HKD f MaestroRational)
-  , protocolParametersStakePoolRetirementEpochBound :: !(HKD f EpochNo)
+  , protocolParametersStakePoolPledgeInfluence :: !(HKD f OgmiosRational)
+  , protocolParametersStakePoolRetirementEpochBound :: !(HKD f Word64)
   , protocolParametersStakePoolVotingThresholds :: !(HKD f StakePoolVotingThresholds)
-  , protocolParametersTreasuryExpansion :: !(HKD f MaestroRational)
+  , protocolParametersTreasuryExpansion :: !(HKD f OgmiosRational)
   , protocolParametersVersion :: !(HKD f ProtocolVersion)
   }
   deriving stock Generic
@@ -674,35 +760,32 @@ deriving instance Show ProtocolParametersM
 protocolVersionFromOgmios :: ProtocolVersion -> Ledger.ProtVer
 protocolVersionFromOgmios protocolParametersVersion =
   Ledger.ProtVer
-    { Ledger.pvMajor = versionFrom "Ogmios" (Maestro.protocolVersionMajor protocolParametersVersion)
-    , Ledger.pvMinor = fromIntegral $ Maestro.protocolVersionMinor protocolParametersVersion
+    { Ledger.pvMajor = versionFrom "Ogmios" (protocolVersionMajor protocolParametersVersion)
+    , Ledger.pvMinor = fromIntegral $ protocolVersionMinor protocolParametersVersion
     }
 
 pparamsFromOgmios :: forall f. HKDFunctor f => ProtocolParametersHKD f -> ConwayPParams f Conway.ConwayEra
 pparamsFromOgmios ProtocolParameters {..} =
   ConwayPParams
     { cppTxFeePerByte = THKD $ hkdMap prxy (Api.L.CoinPerByte . coin "cppTxFeePerByte" . (toInteger @Natural)) protocolParametersMinFeeCoefficient
-    , cppTxFeeFixed = THKD $ hkdMap prxy (coin "cppTxFeeFixed" . toInteger . Maestro.asLovelaceLovelace . Maestro.asAdaAda) protocolParametersMinFeeConstant
-    , cppMaxBBSize = THKD $ hkdMap prxy ((fromIntegral @Natural @Word32) . Maestro.asBytesBytes) protocolParametersMaxBlockBodySize
-    , cppMaxTxSize = THKD $ hkdMap prxy ((fromIntegral @Natural @Word32) . Maestro.asBytesBytes) protocolParametersMaxTransactionSize
-    , cppMaxBHSize = THKD $ hkdMap prxy (fromIntegral @Natural @Word16 . Maestro.asBytesBytes) protocolParametersMaxBlockHeaderSize
-    , cppKeyDeposit = THKD $ hkdMap prxy (coin "cppKeyDeposit" . toInteger . Maestro.asLovelaceLovelace . Maestro.asAdaAda) protocolParametersStakeCredentialDeposit
-    , cppPoolDeposit = THKD $ hkdMap prxy (coin "cppPoolDeposit" . toInteger . Maestro.asLovelaceLovelace . Maestro.asAdaAda) protocolParametersStakePoolDeposit
+    , cppTxFeeFixed = THKD $ hkdMap prxy (coin "cppTxFeeFixed" . toInteger . asLovelaceLovelace . asAdaAda) protocolParametersMinFeeConstant
+    , cppMaxBBSize = THKD $ hkdMap prxy ((fromIntegral @Natural @Word32) . asBytesBytes) protocolParametersMaxBlockBodySize
+    , cppMaxTxSize = THKD $ hkdMap prxy ((fromIntegral @Natural @Word32) . asBytesBytes) protocolParametersMaxTransactionSize
+    , cppMaxBHSize = THKD $ hkdMap prxy (fromIntegral @Natural @Word16 . asBytesBytes) protocolParametersMaxBlockHeaderSize
+    , cppKeyDeposit = THKD $ hkdMap prxy (coin "cppKeyDeposit" . toInteger . asLovelaceLovelace . asAdaAda) protocolParametersStakeCredentialDeposit
+    , cppPoolDeposit = THKD $ hkdMap prxy (coin "cppPoolDeposit" . toInteger . asLovelaceLovelace . asAdaAda) protocolParametersStakePoolDeposit
     , cppEMax =
         THKD $
           hkdMap
             prxy
-            ( Ledger.EpochInterval
-                . fromIntegral
-                . Maestro.unEpochNo
-            )
+            (Ledger.EpochInterval . fromIntegral @Word64)
             protocolParametersStakePoolRetirementEpochBound
     , cppNOpt = THKD $ hkdMap prxy (fromIntegral @Natural @Word16) protocolParametersDesiredNumberOfStakePools
-    , cppA0 = THKD $ hkdMap prxy (rational @Ledger.NonNegativeInterval "cppA0" . Maestro.unMaestroRational) protocolParametersStakePoolPledgeInfluence
-    , cppRho = THKD $ hkdMap prxy (rational @Ledger.UnitInterval "cppRho" . Maestro.unMaestroRational) protocolParametersMonetaryExpansion
-    , cppTau = THKD $ hkdMap prxy (rational @Ledger.UnitInterval "cppTau" . Maestro.unMaestroRational) protocolParametersTreasuryExpansion
+    , cppA0 = THKD $ hkdMap prxy (rational @Ledger.NonNegativeInterval "cppA0" . unOgmiosRational) protocolParametersStakePoolPledgeInfluence
+    , cppRho = THKD $ hkdMap prxy (rational @Ledger.UnitInterval "cppRho" . unOgmiosRational) protocolParametersMonetaryExpansion
+    , cppTau = THKD $ hkdMap prxy (rational @Ledger.UnitInterval "cppTau" . unOgmiosRational) protocolParametersTreasuryExpansion
     , cppProtocolVersion = toNoUpdate @f @Ledger.ProtVer $ hkdMap prxy protocolVersionFromOgmios protocolParametersVersion
-    , cppMinPoolCost = THKD $ hkdMap prxy (coin "cppMinPoolCost" . toInteger . Maestro.asLovelaceLovelace . Maestro.asAdaAda) protocolParametersMinStakePoolCost
+    , cppMinPoolCost = THKD $ hkdMap prxy (coin "cppMinPoolCost" . toInteger . asLovelaceLovelace . asAdaAda) protocolParametersMinStakePoolCost
     , cppCoinsPerUTxOByte = THKD $ hkdMap prxy (Api.L.CoinPerByte . coin "cppCoinsPerUTxOByte" . toInteger @Natural) protocolParametersMinUtxoDepositCoefficient
     , cppCostModels =
         THKD $
@@ -712,9 +795,9 @@ pparamsFromOgmios ProtocolParameters {..} =
                 Ledger.mkCostModels $
                   Map.fromList $
                     catMaybes
-                      [ costModel Ledger.PlutusV1 . coerce @_ @[Int64] <$> costModelsPlutusV1 ppPlutusCostModels
-                      , costModel Ledger.PlutusV2 . coerce @_ @[Int64] <$> costModelsPlutusV2 ppPlutusCostModels
-                      , costModel Ledger.PlutusV3 . coerce @_ @[Int64] <$> costModelsPlutusV3 ppPlutusCostModels
+                      [ costModel Ledger.PlutusV1 <$> costModelsPlutusV1 ppPlutusCostModels
+                      , costModel Ledger.PlutusV2 <$> costModelsPlutusV2 ppPlutusCostModels
+                      , costModel Ledger.PlutusV3 <$> costModelsPlutusV3 ppPlutusCostModels
                       ]
             )
             protocolParametersPlutusCostModels
@@ -724,8 +807,8 @@ pparamsFromOgmios ProtocolParameters {..} =
             prxy
             ( \ppScriptExecutionPrices ->
                 Ledger.Prices
-                  { Ledger.prSteps = rational "price of steps" $ Maestro.unMaestroRational $ Maestro.memoryCpuWithCpu ppScriptExecutionPrices
-                  , Ledger.prMem = rational "price of memory" $ Maestro.unMaestroRational $ Maestro.memoryCpuWithMemory ppScriptExecutionPrices
+                  { Ledger.prSteps = rational "price of steps" $ unOgmiosRational $ memoryCpuWithCpu ppScriptExecutionPrices
+                  , Ledger.prMem = rational "price of memory" $ unOgmiosRational $ memoryCpuWithMemory ppScriptExecutionPrices
                   }
             )
             protocolParametersScriptExecutionPrices
@@ -737,9 +820,9 @@ pparamsFromOgmios ProtocolParameters {..} =
                 Ledger.OrdExUnits $
                   Ledger.ExUnits
                     { Ledger.exUnitsSteps =
-                        Maestro.memoryCpuWithCpu ppMaxExecutionUnitsPerTransaction
+                        memoryCpuWithCpu ppMaxExecutionUnitsPerTransaction
                     , Ledger.exUnitsMem =
-                        Maestro.memoryCpuWithMemory ppMaxExecutionUnitsPerTransaction
+                        memoryCpuWithMemory ppMaxExecutionUnitsPerTransaction
                     }
             )
             protocolParametersMaxExecutionUnitsPerTransaction
@@ -751,13 +834,13 @@ pparamsFromOgmios ProtocolParameters {..} =
                 Ledger.OrdExUnits $
                   Ledger.ExUnits
                     { Ledger.exUnitsSteps =
-                        Maestro.memoryCpuWithCpu ppMaxExecutionUnitsPerBlock
+                        memoryCpuWithCpu ppMaxExecutionUnitsPerBlock
                     , Ledger.exUnitsMem =
-                        Maestro.memoryCpuWithMemory ppMaxExecutionUnitsPerBlock
+                        memoryCpuWithMemory ppMaxExecutionUnitsPerBlock
                     }
             )
             protocolParametersMaxExecutionUnitsPerBlock
-    , cppMaxValSize = THKD $ hkdMap prxy (fromIntegral @Natural @Word32 . Maestro.asBytesBytes) protocolParametersMaxValueSize
+    , cppMaxValSize = THKD $ hkdMap prxy (fromIntegral @Natural @Word32 . asBytesBytes) protocolParametersMaxValueSize
     , cppCollateralPercentage = THKD $ hkdMap prxy (fromIntegral @Natural @Word16) protocolParametersCollateralPercentage
     , cppMaxCollateralInputs = THKD $ hkdMap prxy (fromIntegral @Natural @Word16) protocolParametersMaxCollateralInputs
     , cppPoolVotingThresholds =
@@ -766,11 +849,11 @@ pparamsFromOgmios ProtocolParameters {..} =
             prxy
             ( \ppStakePoolVotingThresholds ->
                 Ledger.PoolVotingThresholds
-                  { pvtPPSecurityGroup = rational "pvtPPSecurityGroup" $ Maestro.unMaestroRational $ Maestro.ppUpdateStakePoolSecurity $ stakePoolVotingThresholdsProtocolParametersUpdate ppStakePoolVotingThresholds
-                  , pvtMotionNoConfidence = rational "pvtMotionNoConfidence" $ Maestro.unMaestroRational $ stakePoolVotingThresholdsNoConfidence ppStakePoolVotingThresholds
-                  , pvtHardForkInitiation = rational "pvtHardForkInitiation" $ Maestro.unMaestroRational $ stakePoolVotingThresholdsHardForkInitiation ppStakePoolVotingThresholds
-                  , pvtCommitteeNormal = rational "pvtCommitteeNormal" $ Maestro.unMaestroRational $ constitutionalCommitteeDefault $ stakePoolVotingThresholdsConstitutionalCommittee ppStakePoolVotingThresholds
-                  , pvtCommitteeNoConfidence = rational "pvtCommitteeNoConfidence" $ Maestro.unMaestroRational $ constitutionalCommitteeStateOfNoConfidence $ stakePoolVotingThresholdsConstitutionalCommittee ppStakePoolVotingThresholds
+                  { pvtPPSecurityGroup = rational "pvtPPSecurityGroup" $ unOgmiosRational $ ppUpdateStakePoolSecurity $ stakePoolVotingThresholdsProtocolParametersUpdate ppStakePoolVotingThresholds
+                  , pvtMotionNoConfidence = rational "pvtMotionNoConfidence" $ unOgmiosRational $ stakePoolVotingThresholdsNoConfidence ppStakePoolVotingThresholds
+                  , pvtHardForkInitiation = rational "pvtHardForkInitiation" $ unOgmiosRational $ stakePoolVotingThresholdsHardForkInitiation ppStakePoolVotingThresholds
+                  , pvtCommitteeNormal = rational "pvtCommitteeNormal" $ unOgmiosRational $ constitutionalCommitteeDefault $ stakePoolVotingThresholdsConstitutionalCommittee ppStakePoolVotingThresholds
+                  , pvtCommitteeNoConfidence = rational "pvtCommitteeNoConfidence" $ unOgmiosRational $ constitutionalCommitteeStateOfNoConfidence $ stakePoolVotingThresholdsConstitutionalCommittee ppStakePoolVotingThresholds
                   }
             )
             protocolParametersStakePoolVotingThresholds
@@ -780,26 +863,26 @@ pparamsFromOgmios ProtocolParameters {..} =
             prxy
             ( \ppDelegateRepresentativeVotingThresholds ->
                 Ledger.DRepVotingThresholds
-                  { dvtUpdateToConstitution = rational "dvtUpdateToConstitution" $ Maestro.unMaestroRational $ drepVotingThresholdsConstitution ppDelegateRepresentativeVotingThresholds
-                  , dvtTreasuryWithdrawal = rational "dvtTreasuryWithdrawal" $ Maestro.unMaestroRational $ drepVotingThresholdsTreasuryWithdrawals ppDelegateRepresentativeVotingThresholds
-                  , dvtPPTechnicalGroup = rational "dvtPPTechnicalGroup" $ Maestro.unMaestroRational $ ppUpdateDrepTechnical $ drepVotingThresholdsProtocolParametersUpdate ppDelegateRepresentativeVotingThresholds
-                  , dvtPPNetworkGroup = rational "dvtPPNetworkGroup" $ Maestro.unMaestroRational $ ppUpdateDrepNetwork $ drepVotingThresholdsProtocolParametersUpdate ppDelegateRepresentativeVotingThresholds
-                  , dvtPPGovGroup = rational "dvtPPGovGroup" $ Maestro.unMaestroRational $ ppUpdateDrepGovernance $ drepVotingThresholdsProtocolParametersUpdate ppDelegateRepresentativeVotingThresholds
-                  , dvtPPEconomicGroup = rational "dvtPPEconomicGroup" $ Maestro.unMaestroRational $ ppUpdateDrepEconomic $ drepVotingThresholdsProtocolParametersUpdate ppDelegateRepresentativeVotingThresholds
-                  , dvtMotionNoConfidence = rational "dvtMotionNoConfidence" $ Maestro.unMaestroRational $ drepVotingThresholdsNoConfidence ppDelegateRepresentativeVotingThresholds
-                  , dvtHardForkInitiation = rational "dvtHardForkInitiation" $ Maestro.unMaestroRational $ drepVotingThresholdsHardForkInitiation ppDelegateRepresentativeVotingThresholds
-                  , dvtCommitteeNormal = rational "dvtCommitteeNormal" $ Maestro.unMaestroRational $ constitutionalCommitteeDefault $ drepVotingThresholdsConstitutionalCommittee ppDelegateRepresentativeVotingThresholds
-                  , dvtCommitteeNoConfidence = rational "dvtCommitteeNoConfidence" $ Maestro.unMaestroRational $ constitutionalCommitteeStateOfNoConfidence $ drepVotingThresholdsConstitutionalCommittee ppDelegateRepresentativeVotingThresholds
+                  { dvtUpdateToConstitution = rational "dvtUpdateToConstitution" $ unOgmiosRational $ drepVotingThresholdsConstitution ppDelegateRepresentativeVotingThresholds
+                  , dvtTreasuryWithdrawal = rational "dvtTreasuryWithdrawal" $ unOgmiosRational $ drepVotingThresholdsTreasuryWithdrawals ppDelegateRepresentativeVotingThresholds
+                  , dvtPPTechnicalGroup = rational "dvtPPTechnicalGroup" $ unOgmiosRational $ ppUpdateDrepTechnical $ drepVotingThresholdsProtocolParametersUpdate ppDelegateRepresentativeVotingThresholds
+                  , dvtPPNetworkGroup = rational "dvtPPNetworkGroup" $ unOgmiosRational $ ppUpdateDrepNetwork $ drepVotingThresholdsProtocolParametersUpdate ppDelegateRepresentativeVotingThresholds
+                  , dvtPPGovGroup = rational "dvtPPGovGroup" $ unOgmiosRational $ ppUpdateDrepGovernance $ drepVotingThresholdsProtocolParametersUpdate ppDelegateRepresentativeVotingThresholds
+                  , dvtPPEconomicGroup = rational "dvtPPEconomicGroup" $ unOgmiosRational $ ppUpdateDrepEconomic $ drepVotingThresholdsProtocolParametersUpdate ppDelegateRepresentativeVotingThresholds
+                  , dvtMotionNoConfidence = rational "dvtMotionNoConfidence" $ unOgmiosRational $ drepVotingThresholdsNoConfidence ppDelegateRepresentativeVotingThresholds
+                  , dvtHardForkInitiation = rational "dvtHardForkInitiation" $ unOgmiosRational $ drepVotingThresholdsHardForkInitiation ppDelegateRepresentativeVotingThresholds
+                  , dvtCommitteeNormal = rational "dvtCommitteeNormal" $ unOgmiosRational $ constitutionalCommitteeDefault $ drepVotingThresholdsConstitutionalCommittee ppDelegateRepresentativeVotingThresholds
+                  , dvtCommitteeNoConfidence = rational "dvtCommitteeNoConfidence" $ unOgmiosRational $ constitutionalCommitteeStateOfNoConfidence $ drepVotingThresholdsConstitutionalCommittee ppDelegateRepresentativeVotingThresholds
                   }
             )
             protocolParametersDelegateRepresentativeVotingThresholds
     , cppCommitteeMinSize = THKD $ hkdMap prxy (fromIntegral @Natural @Word16) protocolParametersConstitutionalCommitteeMinSize
     , cppCommitteeMaxTermLength = THKD $ hkdMap prxy (Ledger.EpochInterval . fromIntegral @Natural) protocolParametersConstitutionalCommitteeMaxTermLength
     , cppGovActionLifetime = THKD $ hkdMap prxy (Ledger.EpochInterval . fromIntegral @Natural) protocolParametersGovernanceActionLifetime
-    , cppGovActionDeposit = THKD $ hkdMap prxy (coin "cppGovActionDeposit" . fromIntegral . Maestro.asLovelaceLovelace . Maestro.asAdaAda) protocolParametersGovernanceActionDeposit
-    , cppDRepDeposit = THKD $ hkdMap prxy (coin "cppDRepDeposit" . fromIntegral . Maestro.asLovelaceLovelace . Maestro.asAdaAda) protocolParametersDelegateRepresentativeDeposit
+    , cppGovActionDeposit = THKD $ hkdMap prxy (coin "cppGovActionDeposit" . fromIntegral . asLovelaceLovelace . asAdaAda) protocolParametersGovernanceActionDeposit
+    , cppDRepDeposit = THKD $ hkdMap prxy (coin "cppDRepDeposit" . fromIntegral . asLovelaceLovelace . asAdaAda) protocolParametersDelegateRepresentativeDeposit
     , cppDRepActivity = THKD $ hkdMap prxy (Ledger.EpochInterval . fromIntegral @Natural) protocolParametersDelegateRepresentativeMaxIdleTime
-    , cppMinFeeRefScriptCostPerByte = THKD $ hkdMap prxy (rational @Ledger.NonNegativeInterval "cppMinFeeRefScriptCostPerByte" . Maestro.minFeeReferenceScriptsBase) protocolParametersMinFeeReferenceScripts
+    , cppMinFeeRefScriptCostPerByte = THKD $ hkdMap prxy (rational @Ledger.NonNegativeInterval "cppMinFeeRefScriptCostPerByte" . minFeeReferenceScriptsBase) protocolParametersMinFeeReferenceScripts
     }
  where
   prxy = Proxy @f
@@ -885,7 +968,7 @@ ogmiosStartTime env = do
   fn = "ogmiosStartTime"
 
 data EraParameters = EraParameters
-  { eraParametersEpochLength :: !EpochSize
+  { eraParametersEpochLength :: !Word64
   , eraParametersSlotLength :: !EpochSlotLength
   , eraParametersSafeZone :: !(Maybe Word64)
   }
@@ -903,16 +986,15 @@ data EraSummary = EraSummary
   deriving stock (Eq, Show, Generic)
   deriving (FromJSON, ToJSON) via CustomJSON '[FieldLabelModifier '[StripPrefix "eraSummary", LowerFirst]] EraSummary
 
--- Largely similar to how we handle for Maestro.
 ogmiosEraSummaries :: OgmiosApiEnv -> IO Api.EraHistory
 ogmiosEraSummaries env = do
   eraSumms <- handleOgmiosError fn <=< runOgmiosClient env $ eraSummaries (OgmiosRequest OgmiosEraSummaries)
   mapM_ (evaluate . mkEra) eraSumms
   maybe (throwIO $ OgmiosIncorrectEraHistoryLength eraSumms) pure $ parseEraHist mkEra eraSumms
  where
-  mkBound Maestro.EraBound {eraBoundEpoch, eraBoundSlot, eraBoundTime} =
+  mkBound EraBound {eraBoundEpoch, eraBoundSlot, eraBoundTime} =
     Ouroboros.Bound
-      { boundTime = CTime.RelativeTime $ Maestro.eraBoundTimeSeconds eraBoundTime
+      { boundTime = CTime.RelativeTime $ eraBoundTimeSeconds eraBoundTime
       , boundSlot = CSlot.SlotNo $ fromIntegral eraBoundSlot
       , boundEpoch = CSlot.EpochNo $ fromIntegral eraBoundEpoch
       , boundNextPerasRound = 0
@@ -920,7 +1002,7 @@ ogmiosEraSummaries env = do
   mkEraParams EraParameters {eraParametersEpochLength, eraParametersSlotLength, eraParametersSafeZone} =
     Ouroboros.EraParams
       { eraEpochSize = CSlot.EpochSize $ fromIntegral eraParametersEpochLength
-      , eraSlotLength = CTime.mkSlotLength $ Maestro.epochSlotLengthMilliseconds eraParametersSlotLength / 1000
+      , eraSlotLength = CTime.mkSlotLength $ epochSlotLengthMilliseconds eraParametersSlotLength / 1000
       , eraSafeZone = Ouroboros.StandardSafeZone safeZone
       , eraGenesisWin = fromIntegral safeZone -- TODO: Get it from provider? It is supposed to be 3k/f where k is security parameter (at present 2160) and f is active slot coefficient. Usually ledger set the safe zone size such that it guarantees at least k blocks...
       , eraPerasRoundLength = Ouroboros.NoPerasEnabled

@@ -82,7 +82,6 @@ library
     GeniusYield.Providers.Hydra
     GeniusYield.Providers.Kupo
     GeniusYield.Providers.LiteChainIndex
-    GeniusYield.Providers.Maestro
     GeniusYield.Providers.Node
     GeniusYield.Providers.Node.AwaitTx
     GeniusYield.Providers.Node.Query
@@ -245,7 +244,6 @@ library
   -- Dependencies whose version is fixed/constrained by @cabal.project@ file.
   build-depends:
     bech32,
-    maestro-sdk,
     openapi3,
 
   -- Cardano libraries which are not on hackage. Their version is pinned in @cabal.project@ file or derived from other related dependencies.
@@ -389,10 +387,8 @@ test-suite atlas-tests
     directory,
     filepath,
     grapesy,
-    http-api-data,
     http-client,
     lens,
-    maestro-sdk,
     ouroboros-consensus,
     servant-client,
     tasty,

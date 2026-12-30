@@ -13,7 +13,7 @@
 * Fees cover the signatures for simple scripts that are used to mint, withdraw, vote, propose or in certificates. Before, only those for inputs were counted, and the network could reject the transaction.
 * A UTxO that is locked by a script is no longer picked as collateral, because the ledger does not accept one. Without another candidate, building returns `GYBuildTxNoSuitableCollateral`.
 * `obtainTxBodyContentBuildTx` works for transactions with simple scripts. It throws `GYNoUtxoAtRef` when the provider does not know one of the inputs. Before, it left the input out, and scripts could get the redeemer of another input.
-* Secrets no longer show up in errors: the API key when the connection to Maestro or to a service with the Blockfrost API fails, and the signing key when one can not be parsed. If you log these errors, check older logs for them.
+* Secrets no longer show up in errors: the API key when the connection to a service with the Blockfrost API fails, and the signing key when one can not be parsed. If you log these errors, check older logs for them.
 * The private testnet runs on `cardano-testnet` 12. `withPrivnet` takes a single `TestnetCreationOptions`, and it stops the nodes before it returns.
 * `GeniusYield.Providers.LiteChainIndex`, `GeniusYield.Providers.Node.AwaitTx` and `GeniusYield.Providers.Node.Query` are exposed, because the private-testnet helpers use them.
 * Private-testnet helpers moved to the public sub-library `atlas-cardano:privnet`, so the main library no longer depends on `cardano-testnet`.
@@ -21,14 +21,14 @@
 * Removed the `clb` emulator and `GeniusYield.Test.Clb`. `mustFailWith` in `GeniusYield.Test.Utils` replaces its `mustFail`.
 * A transaction output reference with an index above 65535 is now rejected when it is parsed, and `txOutRefFromTuple` throws for one. The ledger does not allow such an index.
 * Removed the provider for the hosted Blockfrost service, which is shutting down: `GYBlockfrost`, its `{ blockfrostKey }` config and `networkIdToProject`. Such a config is now rejected with a message that says what to use instead. `GYBlockfrostCustom` still works with any other service that has the Blockfrost API.
+* Removed the provider for Maestro, which has shut down its API: `GeniusYield.Providers.Maestro`, `GYMaestro`, its `{ maestroToken }` config, `isMaestro` and `findMaestroTokenAndNetId`. Such a config is now rejected with a message that says so. Projects that use Atlas no longer need `maestro-sdk` in their `cabal.project`.
 * Providers no longer crash on unexpected answers or on operations that they do not support. They throw the new `GYProviderException` instead, which names the provider and the value or operation. It is exported from `GeniusYield.Providers`. Protocol parameters are checked when they are queried, not when they are first used.
 * UTxO-RPC: looking up UTxOs at an address or payment credential with ada as the asset now returns all of them, like the other providers do.
 * Brought in from upstream Atlas:
     * The full governance state from a local node: `gyGetGovState`, `govState` and `GYGovState`. Every instance of `GYTxQueryMonad` has to define `govState`, and code that constructs `GYProviders` has to set `gyGetGovState`.
     * `scriptHashFromPlutus`, `txOutRefToPlutusV3`, `voteToPlutus`, `voteFromPlutus`, `govActionIdToPlutus` and `govActionIdFromPlutus`, and JSON instances for `GYVote` and `GYGovActionId`.
     * Support for the stake address information of Ogmios 6.14. Older versions of Ogmios no longer work for this query.
-    * `BlockfrostProviderException`, `KupoProviderException` and `MaestroProviderException` are exported.
-    * Maestro: looking up the UTxOs of an empty list of addresses or payment credentials returns none, instead of failing.
+    * `BlockfrostProviderException` and `KupoProviderException` are exported.
     * A provider for Hydra heads, `GeniusYield.Providers.Hydra`. Configure it with `hydraHeadNodeUrl`, `hydraKupoUrl` and `layer1ProviderInfo`. It has not been tested against a head with this version of the ledger yet.
     * `GYCoreProviderInfo` is now either `GYCoreLayer1ProviderInfo` or `GYCoreLayer2ProviderInfo`. The former constructors moved to `GYLayer1ProviderInfo`, so wrap them in `GYCoreLayer1ProviderInfo`. The JSON configs stay the same.
     * When the protocol parameters have no fees, the builder no longer looks for extra ada at first.
@@ -41,7 +41,7 @@
 * The era histories we parse may have eight eras, including Dijkstra.
 * The local node provider works on a network that is past the Dijkstra hard fork: it asks the node for its era and sends its queries in that era. `queryEra`, `queryInEra` and `queryInAnyEra` replace `queryConwayEra`, and `GYEra` is back. Proposals and `gyGetGovState` leave out the parameters that only the Dijkstra era has.
 * `cardanoDefaultTestnetOptionsDijkstra` starts a private testnet that is past the Dijkstra hard fork.
-* Added `PlutusV4`. Its scripts can be read, hashed, written to files, used in blueprints and looked up as reference scripts, except with Maestro and Blockfrost, whose clients do not know them yet. The Conway format cannot carry them, so building such a transaction returns the new `GYBuildTxPlutusV4NotSupported`, and `scriptToApiPlutusScriptWitness`, `referenceScriptToApiPlutusScriptWitness` and `anyScriptToApiScriptInEra` throw for one. `SingPlutusVersion` has the new constructor `SingPlutusV4`.
+* Added `PlutusV4`. Its scripts can be read, hashed, written to files, used in blueprints and looked up as reference scripts, except with Blockfrost, whose client does not know them yet. The Conway format cannot carry them, so building such a transaction returns the new `GYBuildTxPlutusV4NotSupported`, and `scriptToApiPlutusScriptWitness`, `referenceScriptToApiPlutusScriptWitness` and `anyScriptToApiScriptInEra` throw for one. `SingPlutusVersion` has the new constructor `SingPlutusV4`.
 * The transaction builder uses `cardano-api`'s new transaction type, `Cardano.Api.Experimental.Tx.TxBodyContent`, instead of the deprecated `TxBodyContent`. The transactions stay the same. For code that uses these directly:
     * `gytxecPreBodyContentMapper` and `gytxecPostBodyContentMapper` map the new type. Their first argument is the era of the transaction.
     * `GYBuildTxBodyErrorAutoBalance` and `GYBuildTxFeeUtxoAdaInsufficient` contain the new `TxBodyErrorAutoBalance`, and `GYNoRedeemerForPurpose` contains a `ScriptWitnessIndex`. `GYBuildTxCollapseExtraOutError` is gone, because that step can no longer fail.

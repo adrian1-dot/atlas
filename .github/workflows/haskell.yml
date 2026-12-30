@@ -3,9 +3,6 @@ name: Haskell CI
 on:
   workflow_call:
     secrets:
-      MAESTRO_CONFIG:
-        description: 'Maestro config.'
-        required: false
       PREPROD_SUBMIT_TEST_WALLET_SKEY:
         description: 'Signing key for testing.'
         required: false
@@ -154,7 +151,6 @@ jobs:
       run: cabal run atlas-privnet-tests -- -j1 --hide-successes
     - name: Prepare config files
       env:
-        MAESTRO_CONFIG: ${{secrets.MAESTRO_CONFIG}}
         PREPROD_SUBMIT_TEST_WALLET_SKEY: ${{secrets.PREPROD_SUBMIT_TEST_WALLET_SKEY}}
       run: |
           # Tests that query live providers are skipped when any of these is missing.
@@ -165,13 +161,12 @@ jobs:
               echo "No secret for $1, skipping it."
             fi
           }
-          write_secret maestro-config.json "$MAESTRO_CONFIG"
           write_secret preprod-submit-test-wallet.skey "$PREPROD_SUBMIT_TEST_WALLET_SKEY"
     - name: Run all tests (cabal)
       run: cabal run atlas-tests -- -j1 --hide-successes
     - name: Remove config files
       if: always()
-      run: rm -f maestro-config.json preprod-submit-test-wallet.skey
+      run: rm -f preprod-submit-test-wallet.skey
     - name: Run doctest (docspec)
       run: |
         # Install docspec and run doctests.

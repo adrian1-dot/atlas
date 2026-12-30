@@ -17,10 +17,8 @@ module GeniusYield.GYConfig (
   withCfgProviders,
   coreConfigIO,
   coreProviderIO,
-  findMaestroTokenAndNetId,
   isNodeKupo,
   isOgmiosKupo,
-  isMaestro,
   isBlockfrost,
   isUtxoRpc,
 ) where
@@ -55,7 +53,6 @@ import GeniusYield.Providers.CacheMempool (augmentQueryUTxOWithMempool)
 import GeniusYield.Providers.Common (GYProviderException (..), mainnetEraHist, mainnetPlutusV3CostModel, preprodEraHist, preprodPlutusV3CostModel, previewEraHist)
 import GeniusYield.Providers.Hydra qualified as HydraApi
 import GeniusYield.Providers.Kupo qualified as KupoApi
-import GeniusYield.Providers.Maestro qualified as MaestroApi
 import GeniusYield.Providers.Node (nodeGetDRepState, nodeGetDRepsState, nodeStakeAddressInfo)
 import GeniusYield.Providers.Node qualified as Node
 import GeniusYield.Providers.Ogmios qualified as OgmiosApi
@@ -256,7 +253,6 @@ The supported providers for layer 1. The options are:
 
 - Local node.socket along with Kupo
 - Ogmios node instance along with Kupo
-- Maestro blockchain API, provided its API token.
 - A service with the Blockfrost API at the given URL (e.g., self-hosted), with optional API key.
 - UTxO-RPC, as served by e.g. Dolos.
 
@@ -264,7 +260,6 @@ In JSON format, this essentially corresponds to:
 
 = { socketPath: FilePath, kupoUrl: string, mempoolCache: { cacheInterval: number }, localTxSubmissionCache: { cacheInterval: number } }
 | { ogmiosUrl: string, kupoUrl: string, mempoolCache: { cacheInterval: number }, localTxSubmissionCache: { cacheInterval: number } }
-| { maestroToken: string, turboSubmit: boolean }
 | { blockfrostUrl: string, maybeBlockfrostKey?: string }
 | { utxoRpcHost: string, utxoRpcPort: number, utxoRpcUseTls: boolean, utxoRpcRetry?: GYUtxoRpcRetryConfig }
 
@@ -273,7 +268,6 @@ The constructor tags don't need to appear in the JSON.
 data GYLayer1ProviderInfo
   = GYNodeKupo {cpiSocketPath :: !FilePath, cpiKupoUrl :: !Text, cpiMempoolCache :: !(Maybe MempoolCacheSettings), cpiLocalTxSubmissionCache :: !(Maybe LocalTxSubmissionCacheSettings)}
   | GYOgmiosKupo {cpiOgmiosUrl :: !Text, cpiKupoUrl :: !Text, cpiMempoolCache :: !(Maybe MempoolCacheSettings), cpiLocalTxSubmissionCache :: !(Maybe LocalTxSubmissionCacheSettings)}
-  | GYMaestro {cpiMaestroToken :: !(Confidential Text), cpiTurboSubmit :: !(Maybe Bool)}
   | GYBlockfrostCustom {cpiBlockfrostUrl :: !Text, cpiMaybeBlockfrostKey :: !(Maybe (Confidential Text))}
   | GYUtxoRpc {cpiUtxoRpcHost :: !Text, cpiUtxoRpcPort :: !Int, cpiUtxoRpcUseTls :: !Bool, cpiUtxoRpcRetry :: !(Maybe GYUtxoRpcRetryConfig)}
   deriving stock Show
@@ -288,6 +282,8 @@ instance FromJSON GYLayer1ProviderInfo where
           "\"blockfrostKey\" is no longer supported, because the hosted service at blockfrost.io is shutting down. \
           \Use \"blockfrostUrl\", with an optional \"maybeBlockfrostKey\", for another service with the Blockfrost API, \
           \or a different provider"
+    | KeyMap.member "maestroToken" o =
+        fail "\"maestroToken\" is no longer supported, because Maestro has shut down its API. Use a different provider"
   parseJSON v =
     $( mkParseJSON
          defaultOptions
@@ -343,10 +339,6 @@ isOgmiosKupo :: GYCoreProviderInfo -> Bool
 isOgmiosKupo (GYCoreLayer1ProviderInfo GYOgmiosKupo {}) = True
 isOgmiosKupo _ = False
 
-isMaestro :: GYCoreProviderInfo -> Bool
-isMaestro (GYCoreLayer1ProviderInfo GYMaestro {}) = True
-isMaestro _ = False
-
 isBlockfrost :: GYCoreProviderInfo -> Bool
 isBlockfrost (GYCoreLayer1ProviderInfo GYBlockfrostCustom {}) = True
 isBlockfrost _ = False
@@ -354,17 +346,6 @@ isBlockfrost _ = False
 isUtxoRpc :: GYCoreProviderInfo -> Bool
 isUtxoRpc (GYCoreLayer1ProviderInfo GYUtxoRpc {}) = True
 isUtxoRpc _ = False
-
-findMaestroTokenAndNetId :: [GYCoreConfig] -> IO (Text, GYNetworkId)
-findMaestroTokenAndNetId configs = do
-  let config = find (isMaestro . cfgCoreProvider) configs
-  case config of
-    Nothing -> throwIO $ userError "Missing Maestro Configuration"
-    Just conf -> do
-      let netId = cfgNetworkId conf
-      case cfgCoreProvider conf of
-        GYCoreLayer1ProviderInfo (GYMaestro (Confidential token) _) -> return (token, netId)
-        _ -> throwIO $ userError "Missing Maestro Token"
 
 {- |
 The config to initialize the GY framework with.
@@ -535,33 +516,6 @@ withLayer1Providers
             , gyGetConstitution = OgmiosApi.ogmiosConstitution oEnv
             , gyGetProposals = OgmiosApi.ogmiosProposals oEnv
             , gyGetMempoolTxs = OgmiosApi.ogmiosMempoolTxsWs oEnv
-            , gyLog'
-            }
-      GYMaestro (Confidential apiToken) turboSubmit -> do
-        maestroApiEnv <- MaestroApi.networkIdToMaestroEnv apiToken cfgNetworkId
-        maestroSlotActions <- makeSlotActions slotCachingTime $ MaestroApi.maestroGetSlotOfCurrentBlock maestroApiEnv
-        maestroGetParams <-
-          makeGetParameters
-            (MaestroApi.maestroProtocolParams maestroApiEnv)
-            (MaestroApi.maestroSystemStart maestroApiEnv)
-            (MaestroApi.maestroEraHistory maestroApiEnv)
-            (MaestroApi.maestroGetSlotOfCurrentBlock maestroApiEnv)
-        runProviders $ \gyLog' ->
-          GYProviders
-            { gyGetParameters = maestroGetParams
-            , gySlotActions = maestroSlotActions
-            , gyQueryUTxO = MaestroApi.maestroQueryUtxo maestroApiEnv
-            , gyLookupDatum = MaestroApi.maestroLookupDatum maestroApiEnv
-            , gySubmitTx = MaestroApi.maestroSubmitTx (Just True == turboSubmit) maestroApiEnv
-            , gyAwaitTxConfirmed = MaestroApi.maestroAwaitTxConfirmed maestroApiEnv
-            , gyGetStakeAddressInfo = MaestroApi.maestroStakeAddressInfo maestroApiEnv
-            , gyGetGovState = MaestroApi.maestroGovState maestroApiEnv
-            , gyGetDRepState = MaestroApi.maestroDRepState maestroApiEnv
-            , gyGetDRepsState = MaestroApi.maestroDRepsState maestroApiEnv
-            , gyGetStakePools = MaestroApi.maestroStakePools maestroApiEnv
-            , gyGetConstitution = MaestroApi.maestroConstitution maestroApiEnv
-            , gyGetProposals = MaestroApi.maestroProposals maestroApiEnv
-            , gyGetMempoolTxs = MaestroApi.maestroMempoolTxs maestroApiEnv
             , gyLog'
             }
       GYBlockfrostCustom url mkey -> do

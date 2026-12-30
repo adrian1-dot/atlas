@@ -23,15 +23,6 @@ index-state:
   , hackage.haskell.org 2026-12-21T01:17:10Z
   , cardano-haskell-packages 2026-12-24T11:21:37Z
 
--- maestro-sdk is on neither Hackage nor CHaP.
-source-repository-package
-  type: git
-  location: https://github.com/maestro-org/haskell-sdk
-  tag: 59a5ee72ecf4ba4f1979fe462a69a33da69a6ef7
-
-allow-newer:
-  , maestro-sdk:http-client-tls
-
 -- Avoids the liburing system library. Only cardano-node's LSM ledger backend
 -- (pulled in by cardano-testnet) uses it.
 package blockio
