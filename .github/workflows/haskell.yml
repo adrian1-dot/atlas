@@ -92,6 +92,9 @@ jobs:
           - name: unified tests
             target: atlas-unified-tests
             era: conway
+          - name: unified tests on a Dijkstra network
+            target: atlas-unified-tests
+            era: dijkstra
           - name: privnet tests
             target: atlas-privnet-tests
             era: conway

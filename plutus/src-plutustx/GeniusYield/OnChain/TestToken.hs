@@ -14,8 +14,8 @@ module GeniusYield.OnChain.TestToken (
   mkTestTokenPolicy,
 ) where
 
-import PlutusLedgerApi.V1.Value (flattenValue)
 import PlutusLedgerApi.V2
+import PlutusTx.List (all)
 import PlutusTx.Prelude
 
 mkTestTokenPolicy' :: BuiltinData -> BuiltinData -> BuiltinData -> BuiltinData -> BuiltinData -> ()

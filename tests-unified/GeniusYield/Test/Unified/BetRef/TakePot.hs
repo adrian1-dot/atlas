@@ -20,24 +20,23 @@ import GeniusYield.TxBuilder
 import GeniusYield.Types
 
 -- | Our unit tests for taking the bet pot operation
-takeBetPotTests :: Setup -> TestTree
-takeBetPotTests setup =
+takeBetPotTests :: VersionIsGreaterOrEqual v v => BetRef v -> Setup -> TestTree
+takeBetPotTests betRef setup =
   testGroup
     "Take bet pot"
-    [ mkPrivnetTestFor_ "Take bet pot" takeBetsTest
+    [ mkPrivnetTestFor_ "Take bet pot" $ takeBetsTest betRef
     , mkPrivnetTestFor_ "Take by wrong guesser" $
-        mustFailPrivnet . wrongGuesserTakeBetsTest
+        mustBeRefused . wrongGuesserTakeBetsTest betRef
     , mkPrivnetTestFor_ "The first bet matters" $
-        mustFailPrivnet . badUpdatedGuessTakeBetsTest
+        mustBeRefused . badUpdatedGuessTakeBetsTest betRef
     ]
  where
   mkPrivnetTestFor_ = flip mkPrivnetTestFor setup
-  -- Must fail with script execution error (which is fired in the body error auto balance).
-  mustFailPrivnet = mustFailWith (\case GYBuildTxException GYBuildTxBodyErrorAutoBalance {} -> True; _ -> False)
 
-takeBetsTest :: GYTxGameMonad m => TestInfo -> m ()
-takeBetsTest TestInfo {..} =
+takeBetsTest :: (VersionIsGreaterOrEqual v v, GYTxGameMonad m) => BetRef v -> TestInfo -> m ()
+takeBetsTest betRef TestInfo {..} =
   mkTakeBetsTest
+    betRef
     betUntilDelta
     betRevealDelta
     (valueFromLovelace 10_000_000)
@@ -56,9 +55,10 @@ takeBetsTest TestInfo {..} =
     w2
     testWallets
 
-wrongGuesserTakeBetsTest :: GYTxGameMonad m => TestInfo -> m ()
-wrongGuesserTakeBetsTest TestInfo {..} =
+wrongGuesserTakeBetsTest :: (VersionIsGreaterOrEqual v v, GYTxGameMonad m) => BetRef v -> TestInfo -> m ()
+wrongGuesserTakeBetsTest betRef TestInfo {..} =
   mkTakeBetsTest
+    betRef
     betUntilDelta
     betRevealDelta
     (valueFromLovelace 10_000_000)
@@ -77,9 +77,10 @@ wrongGuesserTakeBetsTest TestInfo {..} =
     w2
     testWallets
 
-badUpdatedGuessTakeBetsTest :: GYTxGameMonad m => TestInfo -> m ()
-badUpdatedGuessTakeBetsTest TestInfo {..} =
+badUpdatedGuessTakeBetsTest :: (VersionIsGreaterOrEqual v v, GYTxGameMonad m) => BetRef v -> TestInfo -> m ()
+badUpdatedGuessTakeBetsTest betRef TestInfo {..} =
   mkTakeBetsTest
+    betRef
     betUntilDelta
     betRevealDelta
     (valueFromLovelace 10_000_000)
@@ -100,7 +101,8 @@ badUpdatedGuessTakeBetsTest TestInfo {..} =
 
 -- | Trace for taking bet pot.
 mkTakeBetsTest ::
-  GYTxGameMonad m =>
+  (VersionIsGreaterOrEqual v v, GYTxGameMonad m) =>
+  BetRef v ->
   Integer ->
   Integer ->
   GYValue ->
@@ -110,13 +112,13 @@ mkTakeBetsTest ::
   (Wallets -> User) ->
   Wallets ->
   m ()
-mkTakeBetsTest betUntil betReveal betStep walletBets answer getTaker ws@Wallets {..} = do
-  (brp, refScript) <- runDeployScript betUntil betReveal betStep ws
-  runMultipleBets brp refScript walletBets ws
+mkTakeBetsTest betRef betUntil betReveal betStep walletBets answer getTaker ws@Wallets {..} = do
+  (brp, refScript) <- runDeployScript betRef betUntil betReveal betStep ws
+  runMultipleBets betRef brp refScript walletBets ws
   -- Now lets take the bet
   refInput <- asUser w1 $ addRefInput True (userAddr w8) (datumFromPlutusData $ OracleAnswerDatum answer)
   let taker = getTaker ws
-  betRefAddr <- betRefAddress brp
+  betRefAddr <- betRefAddress betRef brp
   GYUTxO {utxoRef, utxoValue} <-
     head . utxosToList
       <$> utxosAtAddress betRefAddr Nothing
@@ -127,15 +129,15 @@ mkTakeBetsTest betUntil betReveal betStep walletBets answer getTaker ws@Wallets 
   withWalletBalancesCheckSimple [taker := utxoValue]
     . asUser taker
     . void
-    $ takeBetsRun refScript brp utxoRef refInput
+    $ takeBetsRun refScript betRef brp utxoRef refInput
 
 -- | Run to call the `takeBets` operation.
-takeBetsRun :: GYTxMonad m => GYTxOutRef -> BetRefParams -> GYTxOutRef -> GYTxOutRef -> m GYTxId
-takeBetsRun refScript brp toConsume refInput = do
+takeBetsRun :: (VersionIsGreaterOrEqual v v, GYTxMonad m) => GYTxOutRef -> BetRef v -> BetRefParams -> GYTxOutRef -> GYTxOutRef -> m GYTxId
+takeBetsRun refScript betRef brp toConsume refInput = do
   addr <-
     maybeM
       (throwAppError $ someBackendError "No own addresses")
       pure
       $ listToMaybe <$> ownAddresses
-  skeleton <- takeBets refScript brp toConsume addr refInput
-  buildTxBody skeleton >>= signAndSubmitConfirmed
+  skeleton <- takeBets refScript betRef brp toConsume addr refInput
+  submitBetTx betRef skeleton

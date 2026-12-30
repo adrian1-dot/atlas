@@ -10,6 +10,7 @@ module GeniusYield.OnChain.GuessRefInputDatum (
 import GeniusYield.OnChain.GuessRefInputDatum.Types
 import PlutusLedgerApi.V2
 import PlutusLedgerApi.V2.Contexts (findDatum)
+import PlutusTx.List (map)
 import PlutusTx.Prelude as PlutusTx
 
 {-# INLINEABLE mkGuessRefInputDatumValidator #-}

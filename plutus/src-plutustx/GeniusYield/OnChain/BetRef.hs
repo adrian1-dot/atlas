@@ -12,13 +12,13 @@ module GeniusYield.OnChain.BetRef (
 import GeniusYield.OnChain.BetRef.Types
 import PlutusLedgerApi.V1.Address (toPubKeyHash)
 import PlutusLedgerApi.V1.Interval (contains)
-import PlutusLedgerApi.V1.Value (geq)
 import PlutusLedgerApi.V2
 import PlutusLedgerApi.V2.Contexts (
   findDatum,
   findOwnInput,
   getContinuingOutputs,
  )
+import PlutusTx.List (all, filter, find, null)
 import PlutusTx.Prelude as PlutusTx
 
 -- Note: The first argument is meant to be data encoded 'BetRefParams'.

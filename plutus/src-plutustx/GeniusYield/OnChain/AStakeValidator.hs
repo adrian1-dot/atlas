@@ -12,6 +12,7 @@ module GeniusYield.OnChain.AStakeValidator (
 ) where
 
 import PlutusLedgerApi.V2
+import PlutusTx.List (any)
 import PlutusTx.Prelude as PlutusTx
 
 {-# INLINEABLE mkAStakeValidator #-}

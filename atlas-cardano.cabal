@@ -292,6 +292,7 @@ library testlib
     base,
     cardano-ledger-core:testlib,
     containers,
+    data-default,
     file-embed,
     mtl,
     tasty,
@@ -433,6 +434,7 @@ test-suite atlas-privnet-tests
     GeniusYield.Test.Privnet.FeeTracking
     GeniusYield.Test.Privnet.Gov
     GeniusYield.Test.Privnet.NestedTxs
+    GeniusYield.Test.Privnet.PlutusV4
     GeniusYield.Test.Privnet.PlutusVersions
     GeniusYield.Test.Privnet.RefInput
     GeniusYield.Test.Privnet.SimpleScripts
@@ -476,6 +478,7 @@ test-suite atlas-unified-tests
     -Wall
 
   other-modules:
+    GeniusYield.Test.Unified.BetRef.Combined
     GeniusYield.Test.Unified.BetRef.Operations
     GeniusYield.Test.Unified.BetRef.PlaceBet
     GeniusYield.Test.Unified.BetRef.TakePot
@@ -487,8 +490,11 @@ test-suite atlas-unified-tests
     atlas-cardano:testlib,
     atlas-onchain-common,
     base,
+    bytestring,
     containers,
+    data-default,
     extra,
     file-embed,
+    plutus-ledger-api,
     tasty,
     text,
