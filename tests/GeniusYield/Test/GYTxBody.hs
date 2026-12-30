@@ -33,6 +33,7 @@ import Data.ByteString.Short qualified as SBS
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromJust)
 import Data.Set qualified as Set
+import Data.String (fromString)
 import Data.Time.Clock.POSIX (posixSecondsToUTCTime)
 import System.FilePath ((</>))
 import Test.Tasty (TestTree, testGroup)
@@ -89,6 +90,12 @@ gyTxBodyTests =
         recordTransactions (fmap Right . buildDijkstra) $
           transactionExamples <> [("Plutus V4 " <> name, parts) | (name, parts) <- plutusV4Examples] <> dijkstraFeatureExamples
     , testGroup "Dijkstra ledger" dijkstraLedgerTests
+    , testCase "A transaction that is too big says so, although its fee needs too much collateral" $ do
+        let metadata = metadataMsg $ fromString $ replicate 80_000 'x'
+            mint = Just (valueSingleton (GYToken (mintingPolicyId alwaysSucceedsV3) "A") 1, [(GYBuildPlutusScript $ GYBuildPlutusScriptInlined alwaysSucceedsV3, unitRedeemer)])
+        buildParts emptyParts {partsMetadata = metadata, partsMint = mint} >>= \case
+          Left (GYBuildTxSizeTooBig _ _) -> pure ()
+          other -> assertFailure $ "Expected GYBuildTxSizeTooBig, but got " <> show other
     , testCase "Maximum required collateral" $
         -- 150% of the highest fee: 44 * 16384 + 155381 for the size, 807800 for the memory and 721000 for the steps.
         maximumRequiredCollateralLovelace feeProtocolParams 0 @?= 3_607_616

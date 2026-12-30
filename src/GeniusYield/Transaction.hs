@@ -881,8 +881,46 @@ makeTransactionBodyAutoBalanceWrapper collaterals ss eh pp poolids utxos body ch
           (Api.anyAddressInShelleyBasedEra (Api.convert $ Exp.useEra @era) $ addressToApi changeAddr)
           (Just nkeys)
 
+      exceededLimit :: Ledger.Tx Ledger.TopTx (LedgerEra era) -> Maybe GYBuildTxError
+      exceededLimit ltx'
+        -- See: Cardano.Ledger.Alonzo.Rules.validateExUnitsTooBigUTxO
+        | steps > maxSteps || mem > maxMemory = Just $ GYBuildTxExUnitsTooBig (maxSteps, maxMemory) (steps, mem)
+        -- See: Cardano.Ledger.Shelley.Rules.validateMaxTxSizeUTxO
+        | txSize > maxTxSize = Just $ GYBuildTxSizeTooBig maxTxSize txSize
+        | otherwise = Nothing
+       where
+        -- This sums up the ExUnits for all embedded Plutus Scripts anywhere in the transaction:
+        AlonzoScripts.ExUnits
+          { AlonzoScripts.exUnitsSteps = steps
+          , AlonzoScripts.exUnitsMem = mem
+          } = AlonzoTx.totExUnits ltx'
+        txSize :: Natural =
+          let
+            -- This low level code is taken verbatim from here: https://github.com/IntersectMBO/cardano-ledger/blob/6db84a7b77e19af58feb2f45dfc50aa70435967b/eras/shelley/impl/src/Cardano/Ledger/Shelley/API/Wallet.hs#L475-L494, as this is what is referred by @cardano-api@ under the hood.
+            -- This does not take into account the bootstrap (byron) witnesses.
+            version = eraProtVerLow @(LedgerEra era)
+            sigSize = fromIntegral $ sizeSigDSIGN (Proxy @DSIGN)
+            dummySig =
+              fromRight
+                (error "corrupt dummy signature")
+                ( CBOR.decodeFullDecoder
+                    version
+                    "dummy signature"
+                    CBOR.decodeSignedDSIGN
+                    (CBOR.serialize version $ LBS.replicate sigSize 0)
+                )
+            vkeySize = fromIntegral $ sizeVerKeyDSIGN (Proxy @DSIGN)
+            dummyVKey w =
+              let padding = LBS.replicate paddingSize 0
+                  paddingSize = vkeySize - LBS.length sw
+                  sw = CBOR.serialize version w
+                  keyBytes = CBOR.serialize version $ padding <> sw
+               in fromRight (error "corrupt dummy vkey") (CBOR.decodeFull version keyBytes)
+           in
+            fromIntegral $ view sizeTxF $ Shelley.addKeyWitnesses ltx' (Set.fromList [WitVKey (dummyVKey x) dummySig | x <- [1 .. nkeys]])
+
   -- First we obtain the calculated fees to correct for our collaterals.
-  balancedBeforeCollUpdate@(_, contentBeforeCollUpdate) <-
+  balancedBeforeCollUpdate@(Exp.UnsignedTx ltxBeforeCollUpdate, contentBeforeCollUpdate) <-
     first
       ( \case
           Exp.TxBodyErrorExecutionUnitsTooBig used allowed -> GYBuildTxExUnitsTooBig (units allowed) (units used)
@@ -893,59 +931,25 @@ makeTransactionBodyAutoBalanceWrapper collaterals ss eh pp poolids utxos body ch
 
   -- We should call `makeTransactionBodyAutoBalance` again with updated values of collaterals so as to get slightly lower fee estimate.
   (Exp.UnsignedTx ltx, balancedContent) <-
-    if collaterals == mempty
-      then pure balancedBeforeCollUpdate
-      else do
-        let collateralTotalValue :: GYValue = foldMapUTxOs utxoValue collaterals
-            collateralTotalLovelace :: Integer = fst $ valueSplitAda collateralTotalValue
-            Ledger.Coin feeOld = Exp.txFee contentBeforeCollUpdate
-            balanceNeeded :: Integer = ceiling $ (feeOld * toInteger (pp ^. ppCollateralPercentageL)) % 100
-        when (collateralTotalLovelace < balanceNeeded) $
-          Left $
-            GYBuildTxCollateralShortFall (fromInteger balanceNeeded) (fromInteger collateralTotalLovelace)
-        first GYBuildTxBodyErrorAutoBalance $
-          balance $
-            body
-              & Exp.setTxTotalCollateral (Exp.TxTotalCollateral $ Ledger.Coin balanceNeeded)
-              & Exp.setTxReturnCollateral (returnCollateral @era changeAddr $ collateralTotalValue `valueMinus` valueFromLovelace balanceNeeded)
+    -- Above the limits, the fee can be higher than what the collateral was chosen for. Then the limit is what is wrong.
+    first (\e -> fromMaybe e $ exceededLimit ltxBeforeCollUpdate) $
+      if collaterals == mempty
+        then pure balancedBeforeCollUpdate
+        else do
+          let collateralTotalValue :: GYValue = foldMapUTxOs utxoValue collaterals
+              collateralTotalLovelace :: Integer = fst $ valueSplitAda collateralTotalValue
+              Ledger.Coin feeOld = Exp.txFee contentBeforeCollUpdate
+              balanceNeeded :: Integer = ceiling $ (feeOld * toInteger (pp ^. ppCollateralPercentageL)) % 100
+          when (collateralTotalLovelace < balanceNeeded) $
+            Left $
+              GYBuildTxCollateralShortFall (fromInteger balanceNeeded) (fromInteger collateralTotalLovelace)
+          first GYBuildTxBodyErrorAutoBalance $
+            balance $
+              body
+                & Exp.setTxTotalCollateral (Exp.TxTotalCollateral $ Ledger.Coin balanceNeeded)
+                & Exp.setTxReturnCollateral (returnCollateral @era changeAddr $ collateralTotalValue `valueMinus` valueFromLovelace balanceNeeded)
 
-  let
-    -- This sums up the ExUnits for all embedded Plutus Scripts anywhere in the transaction:
-    AlonzoScripts.ExUnits
-      { AlonzoScripts.exUnitsSteps = steps
-      , AlonzoScripts.exUnitsMem = mem
-      } = AlonzoTx.totExUnits ltx
-    txSize :: Natural =
-      let
-        -- This low level code is taken verbatim from here: https://github.com/IntersectMBO/cardano-ledger/blob/6db84a7b77e19af58feb2f45dfc50aa70435967b/eras/shelley/impl/src/Cardano/Ledger/Shelley/API/Wallet.hs#L475-L494, as this is what is referred by @cardano-api@ under the hood.
-        -- This does not take into account the bootstrap (byron) witnesses.
-        version = eraProtVerLow @(LedgerEra era)
-        sigSize = fromIntegral $ sizeSigDSIGN (Proxy @DSIGN)
-        dummySig =
-          fromRight
-            (error "corrupt dummy signature")
-            ( CBOR.decodeFullDecoder
-                version
-                "dummy signature"
-                CBOR.decodeSignedDSIGN
-                (CBOR.serialize version $ LBS.replicate sigSize 0)
-            )
-        vkeySize = fromIntegral $ sizeVerKeyDSIGN (Proxy @DSIGN)
-        dummyVKey w =
-          let padding = LBS.replicate paddingSize 0
-              paddingSize = vkeySize - LBS.length sw
-              sw = CBOR.serialize version w
-              keyBytes = CBOR.serialize version $ padding <> sw
-           in fromRight (error "corrupt dummy vkey") (CBOR.decodeFull version keyBytes)
-       in
-        fromIntegral $ view sizeTxF $ Shelley.addKeyWitnesses ltx (Set.fromList [WitVKey (dummyVKey x) dummySig | x <- [1 .. nkeys]])
-  -- See: Cardano.Ledger.Alonzo.Rules.validateExUnitsTooBigUTxO
-  unless (steps <= maxSteps && mem <= maxMemory) $
-    Left $
-      GYBuildTxExUnitsTooBig (maxSteps, maxMemory) (steps, mem)
-  -- See: Cardano.Ledger.Shelley.Rules.validateMaxTxSizeUTxO
-  unless (txSize <= maxTxSize) $
-    Left (GYBuildTxSizeTooBig maxTxSize txSize)
+  maybe (Right ()) Left $ exceededLimit ltx
   pure $
     if isFeeUtxo
       then balancedContent

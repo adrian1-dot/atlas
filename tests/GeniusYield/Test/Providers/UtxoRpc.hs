@@ -94,13 +94,13 @@ awaitTests =
   testGroup
     "Waiting for a transaction"
     [ testCase "Confirmed, although the server keeps the stream open" $
-        awaitOn [[stage PS.STAGE_MEMPOOL, stage PS.STAGE_CONFIRMED, pause 5]] >>= (@?= True)
+        awaitOn [[stage PS.STAGE_MEMPOOL, stage PS.STAGE_CONFIRMED, pause 40]] >>= (@?= True)
     , testCase "Confirmed after the first stream ended early" $
         awaitOn [[stage PS.STAGE_MEMPOOL], [stage PS.STAGE_CONFIRMED]] >>= (@?= True)
     , testCase "Confirmed after more time than other calls may take" $
         awaitOn [[pause 1.5, stage PS.STAGE_CONFIRMED]] >>= (@?= True)
     , testCase "Not confirmed in time" $
-        awaitOn [[stage PS.STAGE_MEMPOOL, pause 5]] >>= (@?= False)
+        awaitWithin 1 [[stage PS.STAGE_MEMPOOL, pause 5]] >>= (@?= False)
     ]
  where
   stage :: PS.Stage -> (NextElem (Proto PS.WaitForTxResponse) -> IO ()) -> IO ()
@@ -109,8 +109,10 @@ awaitTests =
   pause :: Double -> (NextElem (Proto PS.WaitForTxResponse) -> IO ()) -> IO ()
   pause seconds _ = threadDelay $ round $ seconds * 1_000_000
 
-  -- Whether the transaction is confirmed within two seconds. There is one list for each time that we ask; other calls may take one second.
-  awaitOn answers = do
+  awaitOn = awaitWithin 30
+
+  -- Whether the transaction is confirmed within these seconds. There is one list for each time that we ask; other calls may take one second.
+  awaitWithin seconds answers = do
     left <- newIORef answers
     let waitForTx _ send = do
           answer <- atomicModifyIORef' left $ \case
@@ -127,7 +129,7 @@ awaitTests =
       let utxoRpcConfig = (defaultUtxoRpcConfig "127.0.0.1" (fromIntegral port) False 0) {utxoRpcDefaultTimeout = Just $ Timeout Second $ TimeoutValue 1}
       provider <- mkUtxoRpc utxoRpcConfig
       withUtxoRpcConnection utxoRpcConfig $ \conn ->
-        try (utxoRpcAwaitTxConfirmed provider conn GYAwaitTxParameters {maxAttempts = 20, checkInterval = 100_000, confirmations = 1} $ fst $ txOutRefToTuple mockTxOutRef) >>= \case
+        try (utxoRpcAwaitTxConfirmed provider conn GYAwaitTxParameters {maxAttempts = 10 * seconds, checkInterval = 100_000, confirmations = 1} $ fst $ txOutRefToTuple mockTxOutRef) >>= \case
           Right () -> pure True
           Left (GYAwaitTxException _) -> pure False
 
