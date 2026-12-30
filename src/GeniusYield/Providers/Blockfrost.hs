@@ -58,6 +58,7 @@ import Money qualified
 import Ouroboros.Consensus.HardFork.History (EraParams (eraGenesisWin))
 import Ouroboros.Consensus.HardFork.History qualified as Ouroboros
 import PlutusTx.Builtins qualified as Plutus
+import Servant.Client (parseBaseUrl)
 import Web.HttpApiData qualified as Web
 
 data BlockfrostProviderException
@@ -656,13 +657,17 @@ networkIdToProjectCustom ::
   Blockfrost.Project
 networkIdToProjectCustom url pid =
   Blockfrost.Project
-    { projectEnv = Blockfrost.CustomURL (Text.unpack baseUrl)
+    { projectEnv = customUrl
     , projectId = pid
     }
  where
   withoutSlash = Text.dropWhileEnd (== '/')
   trimmed = withoutSlash $ Text.strip url
-  baseUrl = maybe trimmed withoutSlash $ Text.stripSuffix "/api/v0" trimmed
+  baseUrl = Text.unpack . maybe trimmed withoutSlash $ Text.stripSuffix "/api/v0" trimmed
+  -- The client would show the whole URL in its error, and with it a key that is a part of it.
+  customUrl = case parseBaseUrl baseUrl of
+    Just _ -> Blockfrost.CustomURL baseUrl
+    Nothing -> error "The URL of the service with the Blockfrost API is not valid"
 
 datumHashFromBlockfrost :: Blockfrost.DatumHash -> Either SomeDeserializeError GYDatumHash
 datumHashFromBlockfrost = first (DeserializeErrorHex . Text.pack) . datumHashFromHexE . Text.unpack . Blockfrost.unDatumHash

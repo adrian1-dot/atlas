@@ -285,6 +285,12 @@ txOutputTests =
             convertUtxoData $
               mkItem mempty $
                 Just defMessage
+    , testCase "With bytes that can not be read, a simple script is an error" $
+        assertBool "It has no script" $
+          isLeft $
+            convertUtxoData $
+              mkItem "not an output" $
+                Just mockPubkeyNativeScript
     , testCase "Other scripts still come from the answer" $ do
         convertUtxoData (mkItem mempty $ Just mockPubkeyNativeScript) @?= convertTxOutput mockTxOutRef (mkTxOutput 0 [] Nothing $ Just $ native mockPubkeyNativeScript)
         let plutus = defMessage & PCF.maybe'script ?~ PC.Script'PlutusV4 mockScriptBytes

@@ -23,6 +23,7 @@ import GeniusYield.Test.Config (configTests)
 import GeniusYield.Test.GYTxBody (gyTxBodyTests)
 import GeniusYield.Test.GYTxOutRefCbor (gyTxOutRefCborTests)
 import GeniusYield.Test.GYTxSkeleton (gyTxSkeletonTests)
+import GeniusYield.Test.Hydra (hydraTests)
 import GeniusYield.Test.NestedTxs (nestedTxsTests)
 import GeniusYield.Test.Providers (providersOnlineTests, providersTests)
 import GeniusYield.Test.Secrets (secretsTests)
@@ -43,6 +44,7 @@ main = do
   onlineTests <- case configs of
     [] -> [] <$ putStrLn "Skipping tests that query live providers: config files or test wallet key missing."
     config : _ -> pure [stakeTests config, providersOnlineTests configs]
+  hasHydraConfig <- and <$> traverse doesFileExist ["secrets/hydra-config.json", "secrets/hydra-alice.skey"]
   rootDir <- findPackageRoot
   defaultMain $
     testGroup "atlas" $
@@ -94,6 +96,7 @@ main = do
       , secretsTests
       ]
         <> onlineTests
+        <> [hydraTests | hasHydraConfig]
 
 -------------------------------------------------------------------------------
 -- simple script

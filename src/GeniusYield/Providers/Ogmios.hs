@@ -24,6 +24,7 @@ module GeniusYield.Providers.Ogmios (
   ogmiosEraSummaries,
   ogmiosConstitution,
   ogmiosProposals,
+  ogmiosProposalsFromJSON,
   ogmiosMempoolTxsWs,
 ) where
 
@@ -1065,6 +1066,10 @@ ogmiosProposals env actionIds = do
   Seq.fromList <$> traverse (evaluate . govActionStateFromOgmiosProposalResponse) proposalsResp
  where
   fn = "ogmiosProposals"
+
+-- | Read the proposals from the @result@ of an answer to @queryLedgerState/governanceProposals@.
+ogmiosProposalsFromJSON :: Value -> Either String [GYGovActionState]
+ogmiosProposalsFromJSON = fmap (map govActionStateFromOgmiosProposalResponse) . Aeson.parseEither parseJSON
 
 processWSResponse :: FromJSON a => Text -> Text -> IO a
 processWSResponse fn msg = do

@@ -15,7 +15,7 @@
 - [x] Build and test with optimisation on (the check builds so far run without it)
 - [x] Move `cabal` to 3.12.1 everywhere: 3.10.1 can't build `io-classes`
 - [x] CI: turn the commented-out test steps back on, build with our GHC 9.6.5 and `cabal` 3.12.1, and make tests that need provider keys skip without them
-- [ ] CI: update its outdated secp256k1 (`ac83be3`) and blst (0.3.11) to node 12's 0.3.2 and 0.3.14. Can only be proven by a push
+- [x] CI: secp256k1 0.3.2 and blst 0.3.14, as node 12 uses. CI installed both and built everything with them
 
 ### 2. Provider cleanup
 - [x] Remove `GYBlockfrost` (blockfrost.io is shutting down), its `{ blockfrostKey }` config form and `networkIdToProject`

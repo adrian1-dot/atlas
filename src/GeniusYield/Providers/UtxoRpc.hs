@@ -1524,16 +1524,22 @@ convertUtxoData item = do
   parsedState <- maybe (Left "UTxO-RPC item has no parsed_state") Right (item ^. maybe'parsedState)
   case parsedState of
     AnyUtxoData'Cardano txOutput -> case simpleScriptFromOutput (item ^. nativeBytes) of
-      Nothing -> convertTxOutput ref txOutput
-      Just script -> (\utxo -> utxo {utxoRefScript = Just $ GYSimpleScript script}) <$> convertTxOutput ref (txOutput & maybe'script .~ Nothing)
+      Left err
+        | Just (Script'Native _) <- txOutput ^. maybe'script >>= (^. Cardano_Fields.maybe'script)
+        , not $ BS.null (item ^. nativeBytes) ->
+            Left $ "UTxO-RPC item has bytes that can not be read: " <> show err
+      Left _ -> convertTxOutput ref txOutput
+      Right Nothing -> convertTxOutput ref txOutput
+      Right (Just script) -> (\utxo -> utxo {utxoRefScript = Just $ GYSimpleScript script}) <$> convertTxOutput ref (txOutput & maybe'script .~ Nothing)
 
 -- | The simple script that a serialised output has as reference script. The Dijkstra era also reads the outputs of earlier eras.
-simpleScriptFromOutput :: ByteString -> Maybe GYSimpleScript
+simpleScriptFromOutput :: ByteString -> Either Api.DecoderError (Maybe GYSimpleScript)
 simpleScriptFromOutput bytes = do
-  out <- either (const Nothing) Just $ CBOR.decodeFull' @(Ledger.TxOut Ledger.DijkstraEra) (eraProtVerLow @Ledger.DijkstraEra) bytes
-  script <- strictMaybeToMaybe $ out ^. referenceScriptTxOutL
-  GYSimpleScript simple <- someScriptFromReferenceApi $ Api.scriptInEraToRefScript $ Api.fromShelleyBasedScript Api.ShelleyBasedEraDijkstra script
-  pure simple
+  out <- CBOR.decodeFull' @(Ledger.TxOut Ledger.DijkstraEra) (eraProtVerLow @Ledger.DijkstraEra) bytes
+  pure $ do
+    script <- strictMaybeToMaybe $ out ^. referenceScriptTxOutL
+    GYSimpleScript simple <- someScriptFromReferenceApi $ Api.scriptInEraToRefScript $ Api.fromShelleyBasedScript Api.ShelleyBasedEraDijkstra script
+    pure simple
 
 --------------------------------------------------------------------------------
 -- Datum conversion

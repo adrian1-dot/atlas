@@ -360,7 +360,9 @@ test-suite atlas-tests
     GeniusYield.Test.Hydra
     GeniusYield.Test.NestedTxs
     GeniusYield.Test.Providers
+    GeniusYield.Test.Providers.Hydra
     GeniusYield.Test.Providers.Mashup
+    GeniusYield.Test.Providers.Ogmios
     GeniusYield.Test.Providers.UtxoRpc
     GeniusYield.Test.Secrets
     GeniusYield.Test.SimpleScript

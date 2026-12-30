@@ -22,7 +22,6 @@ configTests =
     [ testCase "core-local" $ testParseResult isNodeKupo "core-local.json"
     , testCase "core-blockfrost" $ testParseResult isBlockfrost "core-blockfrost.json"
     , testCase "core-blockfrost without a key" $ testParseResult isBlockfrost "core-blockfrost-no-key.json"
-    , testCase "core-blockfrost-custom" $ testParseResult isBlockfrost "core-blockfrost-custom.json"
     , testCase "core-blockfrost with blockfrostKey" $
         case eitherDecodeStrict @GYCoreProviderInfo "{\"blockfrostUrl\": \"http://localhost:3000\", \"blockfrostKey\": \"QED\"}" of
           Right (GYCoreLayer1ProviderInfo (GYBlockfrostCustom url key)) -> (url, key) @?= (Confidential "http://localhost:3000", Just $ Confidential "QED")
@@ -36,6 +35,10 @@ configTests =
         case eitherDecodeStrict @GYCoreProviderInfo "{\"blockfrostKey\": \"QED\"}" of
           Left err -> assertBool err $ "\"blockfrostUrl\"" `isInfixOf` err
           Right _ -> assertFailure "Expected the config to be rejected"
+    , testCase "Keys of removed providers next to another provider are ignored" $
+        case eitherDecodeStrict @GYCoreProviderInfo "{\"ogmiosUrl\": \"a\", \"kupoUrl\": \"b\", \"maestroToken\": \"QED\", \"blockfrostKey\": \"QED\"}" of
+          Right cfg -> assertBool "It is a different provider" $ isOgmiosKupo cfg
+          Left err -> assertFailure err
     , testCase "A config for Maestro says that it is gone" $
         case eitherDecodeStrict @GYCoreProviderInfo "{\"maestroToken\": \"QED\", \"turboSubmit\": false}" of
           Left err -> assertBool err $ "has shut down" `isInfixOf` err

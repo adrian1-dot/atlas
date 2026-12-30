@@ -276,30 +276,34 @@ data GYLayer1ProviderInfo
 $(pure [])
 
 instance FromJSON GYLayer1ProviderInfo where
-  parseJSON (Object o)
-    | Just key <- KeyMap.lookup "blockfrostKey" o =
-        if KeyMap.member "blockfrostUrl" o
-          then parseJSON . Object . KeyMap.insert "maybeBlockfrostKey" key $ KeyMap.delete "blockfrostKey" o
-          else
-            fail
-              "\"blockfrostKey\" is no longer supported on its own, because the hosted service at blockfrost.io is shutting down. \
-              \Add the \"blockfrostUrl\" of another service with the Blockfrost API, or use a different provider"
-    | KeyMap.member "maestroToken" o =
-        fail "\"maestroToken\" is no longer supported, because Maestro has shut down its API. Use a different provider"
-  parseJSON v =
-    $( mkParseJSON
-         defaultOptions
-           { fieldLabelModifier = \fldName -> case drop 3 fldName of x : xs -> toLower x : xs; [] -> []
-           , sumEncoding = UntaggedValue
-           }
-         ''GYLayer1ProviderInfo
-     )
-      v
+  parseJSON = \case
+    Object o
+      | not (hasSupported o) && KeyMap.member "blockfrostKey" o ->
+          fail
+            "\"blockfrostKey\" is no longer supported on its own, because the hosted service at blockfrost.io is shutting down. \
+            \Add the \"blockfrostUrl\" of another service with the Blockfrost API, or use a different provider"
+      | not (hasSupported o) && KeyMap.member "maestroToken" o ->
+          fail "\"maestroToken\" is no longer supported, because Maestro has shut down its API. Use a different provider"
+      | Just key <- KeyMap.lookup "blockfrostKey" o
+      , not $ KeyMap.member "maybeBlockfrostKey" o ->
+          parseFields . Object $ KeyMap.insert "maybeBlockfrostKey" key o
+    v -> parseFields v
+   where
+    hasSupported o = any (`KeyMap.member` o) ["socketPath", "ogmiosUrl", "blockfrostUrl", "utxoRpcHost"]
+    parseFields =
+      $( mkParseJSON
+           defaultOptions
+             { fieldLabelModifier = \fldName -> case drop 3 fldName of x : xs -> toLower x : xs; [] -> []
+             , sumEncoding = UntaggedValue
+             }
+           ''GYLayer1ProviderInfo
+       )
 
 {- |
 The supported providers for layer 2. There is one:
 
-- Hydra head node along with a Kupo that follows the head. What these do not provide comes from the layer 1 provider.
+- Hydra head node along with a Kupo that follows the head. What these do not provide comes from the layer 1 provider,
+  except for the mempool. The caches in the settings of the layer 1 provider are not used in the head.
 
 In JSON format, this essentially corresponds to:
 
@@ -398,7 +402,9 @@ withCfgProviders config ns f = case cfgCoreProvider config of
             , gyQueryUTxO = KupoApi.kupoQueryUtxo kEnv
             , gyLookupDatum = KupoApi.kupoLookupDatum kEnv
             , gySubmitTx = HydraApi.hydraSubmitTx hEnv
-            , gyAwaitTxConfirmed = KupoApi.kupoAwaitTxConfirmed kEnv
+            , -- A head has no blocks to wait for: what Kupo shows is confirmed.
+              gyAwaitTxConfirmed = \params -> KupoApi.kupoAwaitTxConfirmed kEnv params {confirmations = 0}
+            , gyGetMempoolTxs = throwIO $ GYProviderUnsupportedOperation "Hydra" "fetching the mempool"
             }
     withLayer1Providers l1 inHead config ns f
 

@@ -164,11 +164,11 @@ silenceHeadersClientError (Servant.ConnectionError e)
       Servant.ConnectionError $ toException $ HttpClient.HttpExceptionRequest req {HttpClient.requestHeaders = mempty} content
 silenceHeadersClientError other = other
 
--- | Hide the host in a connection error, for services that take the API key as a part of it.
+-- | Hide the host and the path in a connection error, for services that take the API key as a part of their address.
 hideHostClientError :: Servant.ClientError -> Servant.ClientError
 hideHostClientError (Servant.ConnectionError e)
   | Just (HttpClient.HttpExceptionRequest req content) <- fromException e =
-      Servant.ConnectionError . toException . HttpClient.HttpExceptionRequest req {HttpClient.host = "<hidden>"} $ hideIn (HttpClient.host req) content
+      Servant.ConnectionError . toException . HttpClient.HttpExceptionRequest req {HttpClient.host = "<hidden>", HttpClient.path = "<hidden>"} $ hideIn (HttpClient.host req) content
  where
   hideIn host = \case
     HttpClient.ConnectionFailure inner -> HttpClient.ConnectionFailure $ hidden host inner

@@ -7,8 +7,9 @@ import GeniusYield.Imports ((&))
 import GeniusYield.TxBuilder
 import GeniusYield.Types
 import Test.Tasty (TestTree, testGroup)
-import Test.Tasty.HUnit (testCase)
+import Test.Tasty.HUnit (testCase, (@?=))
 
+-- | Needs a running head, with its config and the key of a wallet in it at the paths below.
 hydraTests :: TestTree
 hydraTests =
   testGroup
@@ -30,5 +31,5 @@ hydraTests =
           txId <- runGYTxMonadIO nid provider (AGYPaymentSigningKey aliceKey) Nothing [aliceAddress] aliceAddress Nothing $ do
             signedTx <- signTxBody txBody
             submitTx signedTx
-          print txId
+          txId @?= txBodyTxId txBody
     ]

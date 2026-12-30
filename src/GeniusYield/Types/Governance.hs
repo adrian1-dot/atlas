@@ -65,7 +65,7 @@ import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Data.Text qualified as Text
 import Data.Word (Word16)
-import GeniusYield.Imports (Map, Natural, Set, (&))
+import GeniusYield.Imports (Generic, Map, Natural, Set, (&))
 import GeniusYield.Types.Address (GYStakeAddress, stakeAddressFromLedger, stakeAddressToLedger)
 import GeniusYield.Types.Anchor
 import GeniusYield.Types.BuildWitness
@@ -82,7 +82,7 @@ import PlutusTx.Builtins qualified as PlutusTx
 
 -- | Vote on a governance proposal.
 data GYVote = Yes | No | Abstain
-  deriving (Eq, Show, Ord, Enum, Bounded)
+  deriving (Eq, Show, Ord, Enum, Bounded, Generic)
 
 instance FromJSON GYVote where
   parseJSON = withText "GYVote" $ \case
@@ -135,7 +135,7 @@ voterFromLedger (Ledger.StakePoolVoter k) = StakePoolVoter (keyHashFromLedger k)
 
 data GYGovActionId = GYGovActionId
   {gaidTxId :: !GYTxId, gaidIx :: !Word16}
-  deriving (Eq, Show, Ord)
+  deriving (Eq, Show, Ord, Generic)
 
 instance FromJSON GYGovActionId where
   parseJSON = withObject "GYGovActionId" $ \v -> GYGovActionId <$> v .: "txId" <*> v .: "ix"
