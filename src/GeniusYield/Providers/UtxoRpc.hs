@@ -55,7 +55,7 @@ import Control.Concurrent (MVar, modifyMVarMasked_, newMVar, readMVar, threadDel
 import Control.Concurrent.Async (race)
 import Control.Concurrent.STM (TVar, atomically, newTVarIO, readTVarIO)
 import Control.Concurrent.STM qualified as STM
-import Control.Exception (SomeAsyncException, SomeException, catch, finally, fromException, handle, throwIO, tryJust)
+import Control.Exception (SomeAsyncException, SomeException, catch, finally, fromException, handle, throwIO, try, tryJust)
 import Control.Monad (unless, when)
 import Data.Bifunctor (first)
 import Data.Functor ((<&>))
@@ -1944,7 +1944,13 @@ utxoRpcAwaitTxConfirmed _provider uc params@GYAwaitTxParameters {..} txId = do
         now <- getMonotonicTime
         when (now >= end) $ throwIO $ GYAwaitTxException params
         let seconds = min (end - now) $ max 5 $ fromIntegral checkInterval / 1_000_000
-            isConfirmed conn = isOnChain seconds conn >>= \onChain -> if onChain then pure True else waitFor seconds conn
+            isConfirmed conn =
+              try (isOnChain seconds conn) >>= \case
+                Right True -> pure True
+                Right False -> waitFor seconds conn
+                -- The server may only be slow to look up transactions. If the stream brings nothing either, the connection may be dead, and
+                -- this error has it replaced.
+                Left e -> waitFor seconds conn >>= \confirmed -> if confirmed then pure True else throwIO (e :: GrpcException)
         confirmed <- utxoRpcCallWithReconnect uc isConfirmed `catch` \e -> if isInterruption e then pure False else throwIO e
         unless confirmed $ threadDelay checkInterval >> go
   go
@@ -1955,10 +1961,11 @@ utxoRpcAwaitTxConfirmed _provider uc params@GYAwaitTxParameters {..} txId = do
       & Submit_Fields.ref
       .~ [Api.serialiseToRawBytes (txIdToApi txId)]
 
-  -- Whether the server has the transaction in a block. Without an answer to that, there is still the stream.
+  -- Whether the server has the transaction in a block. Throws if there is no answer. If the server refuses to say, there is still the
+  -- stream.
   isOnChain :: Double -> Connection -> IO Bool
   isOnChain seconds conn =
-    handle (\e -> if grpcError e == GrpcUnavailable then throwIO e else pure False) $ do
+    handle (\e -> if meansNoAnswer e then throwIO e else pure False) $ do
       response <-
         nonStreaming
           conn
@@ -1991,12 +1998,15 @@ utxoRpcAwaitTxConfirmed _provider uc params@GYAwaitTxParameters {..} txId = do
             saysConfirmed response = getProto response ^. Submit_Fields.stage == ProtoSubmit.STAGE_CONFIRMED
         untilConfirmed
 
-  -- The connection broke. Other answers of the server, such as that it does not know the method, stay the same if we ask again.
+  -- The connection broke, or may have. Other answers of the server, such as that it does not know the method, stay the same if we ask again.
   isInterruption :: SomeException -> Bool
   isInterruption e
     | Just (_ :: SomeAsyncException) <- fromException e = False
-    | Just e' <- fromException e = grpcError e' == GrpcUnavailable
+    | Just e' <- fromException e = meansNoAnswer e'
     | otherwise = True
+
+  meansNoAnswer :: GrpcException -> Bool
+  meansNoAnswer e = grpcError e `elem` [GrpcUnavailable, GrpcDeadlineExceeded]
 
 --------------------------------------------------------------------------------
 -- Mempool

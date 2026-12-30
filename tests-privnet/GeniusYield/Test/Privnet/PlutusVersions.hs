@@ -23,13 +23,13 @@ import GeniusYield.Types
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (Assertion, assertBool, assertFailure, testCaseSteps)
 
-plutusVersionsTests :: Setup -> TestTree
-plutusVersionsTests setup =
-  testGroup
+-- | Takes the era that the network was started in.
+plutusVersionsTests :: GYEra -> Setup -> TestTree
+plutusVersionsTests networkEra setup =
+  group
     "Plutus versions in one transaction"
-    [ testCaseSteps "V1, V2 and V3" $ \info -> withSetup info setup $ \ctx -> do
-        dijkstra <- isDijkstra ctx
-        forM_ (GYConway : [GYDijkstra | dijkstra]) $ \format -> do
+    [ always "V1, V2 and V3" $ \info ctx -> do
+        forM_ (GYConway : [GYDijkstra | networkEra == GYDijkstra]) $ \format -> do
           txId <- submit ctx def {gytxecEra = format} $ mintV1 <> mintV2 @'PlutusV1 <> mintV3
           info $ show format <> " format: " <> show txId
     , onDijkstra "V1, V2, V3 and V4" $ \info ctx -> do
@@ -55,14 +55,11 @@ plutusVersionsTests setup =
         refusedFor "UnsupportedScriptInSubTx" $ submit ctx config $ mustHaveRefInput ref <> mintV4
     ]
  where
-  isDijkstra ctx =
-    ctxRunQuery ctx protocolParams >>= \case
-      ConwayProtocolParameters _ -> pure False
-      DijkstraProtocolParameters _ -> pure True
+  group name = testGroup name . concat
 
-  onDijkstra name test = testCaseSteps name $ \info -> withSetup info setup $ \ctx -> do
-    dijkstra <- isDijkstra ctx
-    if dijkstra then test info ctx else info "Skipped: the network is in the Conway era"
+  always name test = [testCaseSteps name $ \info -> withSetup info setup $ test info]
+
+  onDijkstra name test = if networkEra == GYDijkstra then always name test else []
 
   submit ctx config skeleton = do
     body <- ctxRunBuilder ctx (ctxUserF ctx) $ buildTxBodyWithExtraConfiguration config skeleton

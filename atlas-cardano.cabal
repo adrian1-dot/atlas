@@ -249,7 +249,7 @@ library
 
   -- Cardano libraries which are not on hackage. Their version is pinned in @cabal.project@ file or derived from other related dependencies.
   build-depends:
-    cardano-addresses,
+    cardano-addresses >=4.0.8,
     cardano-api ^>=12.0,
     cardano-base,
     cardano-crypto,

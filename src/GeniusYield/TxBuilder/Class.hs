@@ -952,7 +952,7 @@ mustHaveStartingAccountBalance addr range = mustHaveDijkstraFeatures mempty {gyt
 
 {- | Carries another transaction, whose owner has signed it already: the network accepts both or none, see [CIP-0118](https://github.com/cardano-foundation/CIPs/tree/master/CIP-0118). The builder adds what the other transaction lacks and takes what it leaves over. The inner transactions run in the order of the skeleton, before this one.
 
-__You pay whatever the inner transaction lacks__, without a warning, and the fee for its size, its scripts and their budgets. If it comes from someone else, look at 'subTxBalance' before you build, and at 'txBodyFee' before you sign.
+__You pay whatever the inner transaction lacks__, without a warning, and the fee for its size, its scripts and their budgets. If it comes from someone else, look at 'subTxBalance' and at 'txBodyFee' after you build and before you sign. A look before you build is not enough: when a pool retires in between, an inner transaction that registers it lacks the deposit all of a sudden.
 
 If the same inner transaction is there twice, it is carried once, with the signatures of both. So look at a copy from someone else before you combine it with yours: a wrong signature makes the whole bundle invalid. Its witnesses lose the scripts that another part of the bundle carries. This does not change what its owner signed.
 
@@ -1158,7 +1158,7 @@ poolsFor skeletons
 
 {- | What an inner transaction leaves over for the others of its bundle. Negative amounts are what it lacks, and gets from them. This includes deposits, refunds, withdrawals, donations and minted tokens.
 
-Whoever carries the transaction pays what it lacks, so check this before you sign.
+Whoever carries the transaction pays what it lacks, so check this after you build and before you sign, see 'mustHaveSubTx'.
 -}
 subTxBalance :: GYTxSpecialQueryMonad m => GYSubTx -> m GYValue
 subTxBalance tx = do

@@ -12,7 +12,7 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Base16 qualified as BS16
 import Data.ByteString.Short qualified as SBS
 import Data.Either (isLeft)
-import Data.IORef (atomicModifyIORef', newIORef, readIORef)
+import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.Maybe (fromJust)
 import Data.Ratio (denominator, numerator, (%))
 import Data.Text (Text)
@@ -111,6 +111,8 @@ awaitTests =
         awaitOnChain (const True) 30 [[stage PS.STAGE_UNSPECIFIED, pause 40]] >>= (@?= True)
     , testCase "On chain only after a while" $
         awaitOnChain (> 1) 30 [[stage PS.STAGE_UNSPECIFIED], [stage PS.STAGE_UNSPECIFIED]] >>= (@?= True)
+    , testCase "On chain, after the connection went silent" $
+        awaitThrough silentAtFirst (const True) 30 [] >>= (@?= True)
     ]
  where
   stage :: PS.Stage -> (NextElem (Proto PS.WaitForTxResponse) -> IO ()) -> IO ()
@@ -123,9 +125,20 @@ awaitTests =
 
   awaitWithin = awaitOnChain $ const False
 
-  -- Whether the transaction is confirmed within these seconds. The first argument says whether it is on chain, from how often we asked
-  -- for that before. There is one list for each time that we ask; other calls may take one second.
-  awaitOnChain onChain seconds answers = do
+  awaitOnChain = awaitThrough $ \serverPort act -> act serverPort $ pure ()
+
+  -- The first connection goes silent before we ask. The second one works.
+  silentAtFirst serverPort act =
+    withProxy serverPort $ \port _ silence connections -> do
+      confirmed <- act port silence
+      connections >>= (@?= 2)
+      pure confirmed
+
+  -- Whether the transaction is confirmed within these seconds. The first argument gets the port of the server, and gives the one to
+  -- connect to and what to do once connected. The second one says whether the transaction is on chain, from how often we asked for that
+  -- before. There is one list for each time that we ask; other calls may take one second.
+  awaitThrough :: (Socket.PortNumber -> (Socket.PortNumber -> IO () -> IO Bool) -> IO Bool) -> (Int -> Bool) -> Int -> [[(NextElem (Proto PS.WaitForTxResponse) -> IO ()) -> IO ()]] -> IO Bool
+  awaitThrough through onChain seconds answers = do
     left <- newIORef answers
     asked <- newIORef (0 :: Int)
     let waitForTx _ send = do
@@ -146,13 +159,15 @@ awaitTests =
         config = ServerConfig {serverInsecure = Just $ InsecureConfig (Just "127.0.0.1") 0, serverSecure = Nothing}
     server <- mkGrpcServer def $ fromMethods queries <> fromMethods methods
     forkServer def config server $ \running -> do
-      port <- getServerPort running
-      let utxoRpcConfig = (defaultUtxoRpcConfig "127.0.0.1" (fromIntegral port) False 0) {utxoRpcDefaultTimeout = Just $ Timeout Second $ TimeoutValue 1}
-      provider <- mkUtxoRpc utxoRpcConfig
-      withUtxoRpcConnection utxoRpcConfig $ \conn ->
-        try (utxoRpcAwaitTxConfirmed provider conn GYAwaitTxParameters {maxAttempts = 10 * seconds, checkInterval = 100_000, confirmations = 1} $ fst $ txOutRefToTuple mockTxOutRef) >>= \case
-          Right () -> pure True
-          Left (GYAwaitTxException _) -> pure False
+      serverPort <- getServerPort running
+      through serverPort $ \port onceConnected -> do
+        let utxoRpcConfig = (defaultUtxoRpcConfig "127.0.0.1" (fromIntegral port) False 0) {utxoRpcDefaultTimeout = Just $ Timeout Second $ TimeoutValue 1}
+        provider <- mkUtxoRpc utxoRpcConfig
+        withUtxoRpcConnection utxoRpcConfig $ \conn -> do
+          onceConnected
+          try (utxoRpcAwaitTxConfirmed provider conn GYAwaitTxParameters {maxAttempts = 10 * seconds, checkInterval = 100_000, confirmations = 1} $ fst $ txOutRefToTuple mockTxOutRef) >>= \case
+            Right () -> pure True
+            Left (GYAwaitTxException _) -> pure False
 
 --------------------------------------------------------------------------------
 -- Reconnecting
@@ -211,43 +226,55 @@ reconnectTests =
     server <- mkGrpcServer def $ fromMethods methods
     forkServer def config server $ \running -> do
       serverPort <- getServerPort running
-      withProxy serverPort $ \port goodbye connections -> do
+      withProxy serverPort $ \port goodbye _ connections -> do
         let utxoRpcConfig = (defaultUtxoRpcConfig "127.0.0.1" (fromIntegral port) False 0) {utxoRpcReconnectPolicy = policy}
         withUtxoRpcConnection utxoRpcConfig $ \conn ->
           act (utxoRpcGetSlotOfCurrentBlock (Just $ Timeout Second $ TimeoutValue 1) conn) goodbye connections
 
-  -- Stands between the client and the server, to end connections like a server that shuts down gracefully: with a GOAWAY frame without
-  -- an error. The server of grapesy can not do that.
-  withProxy :: Socket.PortNumber -> (Socket.PortNumber -> IO () -> IO Int -> IO a) -> IO a
-  withProxy serverPort act =
-    bracket newSocket Socket.close $ \listener -> do
-      Socket.bind listener $ localhost 0
-      Socket.listen listener 16
-      port <- Socket.socketPort listener
-      open <- newIORef []
-      count <- newIORef 0
-      let serve = forever $ do
-            (client, _) <- Socket.accept listener
-            atomicModifyIORef' open $ \cs -> (client : cs, ())
-            atomicModifyIORef' count $ \n -> (n + 1, ())
-            void $ flip forkFinally (\_ -> Socket.close client) $ bracket newSocket Socket.close $ \upstream -> do
-              Socket.connect upstream $ localhost serverPort
-              race_ (copy client upstream) (copy upstream client)
-          goodbye = do
-            -- What belongs to the last call has to be through, or the frame would end up in the middle of another one.
-            threadDelay 200_000
-            clients <- atomicModifyIORef' open ([],)
-            forM_ clients $ \client -> Socket.sendAll client goAway `finally` Socket.shutdown client Socket.ShutdownBoth
-            threadDelay 200_000
-      withAsync serve $ \_ -> act port goodbye $ readIORef count
-   where
-    newSocket = Socket.socket Socket.AF_INET Socket.Stream Socket.defaultProtocol
-    localhost port = Socket.SockAddrInet port $ Socket.tupleToHostAddress (127, 0, 0, 1)
-    copy from to = do
-      bytes <- Socket.recv from 65_536
-      unless (BS.null bytes) $ Socket.sendAll to bytes >> copy from to
-    -- 8 bytes of content, type 7, no flags, stream 0. The content is the last stream, here the highest number, and the error code 0.
-    goAway = BS.pack $ [0, 0, 8, 7, 0, 0, 0, 0, 0] <> [0x7f, 0xff, 0xff, 0xff] <> [0, 0, 0, 0]
+{- | Stands between the client and the server, to break connections in ways that the server of grapesy can not. Gives
+
+* its port,
+* what ends all connections like a server that shuts down gracefully: with a GOAWAY frame without an error,
+* what makes all connections go silent: they stay open, but nothing gets through any more,
+* how many connections there have been.
+-}
+withProxy :: Socket.PortNumber -> (Socket.PortNumber -> IO () -> IO () -> IO Int -> IO a) -> IO a
+withProxy serverPort act =
+  bracket newSocket Socket.close $ \listener -> do
+    Socket.bind listener $ localhost 0
+    Socket.listen listener 16
+    port <- Socket.socketPort listener
+    open <- newIORef []
+    count <- newIORef (0 :: Int)
+    silenced <- newIORef 0
+    let serve = forever $ do
+          (client, _) <- Socket.accept listener
+          atomicModifyIORef' open $ \cs -> (client : cs, ())
+          number <- atomicModifyIORef' count $ \n -> (n + 1, n + 1)
+          void $ flip forkFinally (\_ -> Socket.close client) $ bracket newSocket Socket.close $ \upstream -> do
+            Socket.connect upstream $ localhost serverPort
+            let copy from to = do
+                  bytes <- Socket.recv from 65_536
+                  unless (BS.null bytes) $ do
+                    silent <- (number <=) <$> readIORef silenced
+                    unless silent $ Socket.sendAll to bytes
+                    copy from to
+            race_ (copy client upstream) (copy upstream client)
+        goodbye = do
+          -- What belongs to the last call has to be through, or the frame would end up in the middle of another one.
+          threadDelay 200_000
+          clients <- atomicModifyIORef' open ([],)
+          forM_ clients $ \client -> Socket.sendAll client goAway `finally` Socket.shutdown client Socket.ShutdownBoth
+          threadDelay 200_000
+        silence = do
+          threadDelay 200_000
+          readIORef count >>= writeIORef silenced
+    withAsync serve $ \_ -> act port goodbye silence $ readIORef count
+ where
+  newSocket = Socket.socket Socket.AF_INET Socket.Stream Socket.defaultProtocol
+  localhost port = Socket.SockAddrInet port $ Socket.tupleToHostAddress (127, 0, 0, 1)
+  -- 8 bytes of content, type 7, no flags, stream 0. The content is the last stream, here the highest number, and the error code 0.
+  goAway = BS.pack $ [0, 0, 8, 7, 0, 0, 0, 0, 0] <> [0x7f, 0xff, 0xff, 0xff] <> [0, 0, 0, 0]
 
 --------------------------------------------------------------------------------
 -- BigInt

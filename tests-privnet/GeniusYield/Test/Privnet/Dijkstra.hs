@@ -23,14 +23,14 @@ import Test.Tasty.HUnit (assertEqual, assertFailure, testCaseSteps, (@?=))
 -- | Takes the era that the network was started in.
 dijkstraTests :: GYEra -> Setup -> TestTree
 dijkstraTests networkEra setup =
-  testGroup
+  group
     "Dijkstra format"
-    [ testCaseSteps "the network is in the era it was started in" $ \info -> withSetup info setup $ \ctx -> do
+    [ always "the network is in the era it was started in" $ \_ ctx -> do
         params <- ctxRunQuery ctx protocolParams
         networkEra @?= case params of
           ConwayProtocolParameters _ -> GYConway
           DijkstraProtocolParameters _ -> GYDijkstra
-    , testCaseSteps "a script that is used and also stored in an output" $ \info -> withSetup info setup $ \ctx -> do
+    , always "a script that is used and also stored in an output" $ \info ctx -> do
         let user = ctxUserF ctx
             skeleton =
               mustMint @'PlutusV3 (GYBuildPlutusScript $ GYBuildPlutusScriptInlined alwaysSucceedsV3) unitRedeemer "V3" 1
@@ -39,7 +39,7 @@ dijkstraTests networkEra setup =
           info $ "Format: " <> show format
           body <- ctxRunBuilder ctx user $ buildTxBodyWithExtraConfiguration def {gytxecEra = format} skeleton
           ctxRun ctx user $ signAndSubmitConfirmed_ body
-    , testCaseSteps "the mempool is listed once" $ \info -> withSetup info setup $ \ctx -> do
+    , always "the mempool is listed once" $ \info ctx -> do
         let user = ctxUserF ctx
             -- The transaction can get into a block before we look.
             attempt :: Int -> IO ()
@@ -114,18 +114,18 @@ dijkstraTests networkEra setup =
         info "Refused with another balance"
         wrongBalance <- build ctx user $ mustHaveAccountBalance account $ accountBalanceBelow 3_000_000
         refusedFor "BalancesOutsideAccountBalanceIntervals" $ ctxRun ctx user $ signAndSubmitConfirmed_ wrongBalance
-    , testCaseSteps "refused before the hard fork" $ \info -> withSetup info setup $ \ctx ->
-        ctxRunQuery ctx protocolParams >>= \case
-          DijkstraProtocolParameters _ -> info "Skipped: the network is past the hard fork"
-          ConwayProtocolParameters _ ->
-            assertThrown (\case GYBuildTxException GYBuildTxDijkstraParametersMissing -> True; _ -> False) $
-              build ctx (ctxUserF ctx) mempty
+    , onConway "refused before the hard fork" $ \_ ctx ->
+        assertThrown (\case GYBuildTxException GYBuildTxDijkstraParametersMissing -> True; _ -> False) $
+          build ctx (ctxUserF ctx) mempty
     ]
  where
-  onDijkstra name test = testCaseSteps name $ \info -> withSetup info setup $ \ctx ->
-    ctxRunQuery ctx protocolParams >>= \case
-      ConwayProtocolParameters _ -> info "Skipped: the network is in the Conway era"
-      DijkstraProtocolParameters _ -> test info ctx
+  group name = testGroup name . concat
+
+  always name test = [testCaseSteps name $ \info -> withSetup info setup $ test info]
+
+  onConway name test = if networkEra == GYConway then always name test else []
+
+  onDijkstra name test = if networkEra == GYDijkstra then always name test else []
 
   build :: Ctx -> User -> GYTxSkeleton 'PlutusV4 -> IO GYTxBody
   build ctx user = ctxRunBuilder ctx user . buildTxBodyWithExtraConfiguration def {gytxecEra = GYDijkstra}

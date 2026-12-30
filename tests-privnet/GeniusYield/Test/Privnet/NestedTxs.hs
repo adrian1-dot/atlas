@@ -23,7 +23,7 @@ nestedTxsTests :: Setup -> TestTree
 nestedTxsTests setup =
   testGroup
     "Nested transactions"
-    [ onDijkstra "an offer of a token for ada, taken by another user" $ \info ctx -> do
+    [ test "an offer of a token for ada, taken by another user" $ \info ctx -> do
         let maker = ctxUser2 ctx
             taker = ctxUserF ctx
             price = valueFromLovelace 20_000_000
@@ -41,14 +41,14 @@ nestedTxsTests setup =
         takerAfter `valueMinus` takerBefore @?= offered `valueMinus` price `valueMinus` txBodyFeeValue body
         info "It can not be taken twice"
         assertThrown (\case GYQueryUTxOException (GYNoUtxoAtRef _) -> True; _ -> False) $ build ctx taker $ mustHaveSubTx offer
-    , onDijkstra "a user without ada for the fee" $ \info ctx -> do
+    , test "a user without ada for the fee" $ \info ctx -> do
         user <- newTempUserCtx ctx (ctxUserF ctx) (valueFromLovelace 5_000_000) CreateUserConfig {cucGenerateCollateral = False, cucGenerateStakeKey = False}
         payment <- buildInner ctx user (valueFromLovelace 5_000_000) mempty mempty
         subTxUTxOs payment @?= mempty
         body <- submit ctx (ctxUserF ctx) $ mustHaveSubTx payment
         info $ "Everything was paid with the transaction " <> show (txBodyTxId body)
         balance ctx user >>= (@?= mempty)
-    , onDijkstra "V4 scripts inside: mint, spend and guard, with calculated budgets" $ \info ctx -> do
+    , test "V4 scripts inside: mint, spend and guard, with calculated budgets" $ \info ctx -> do
         let maker = ctxUser2 ctx
             scriptAddr = addressFromValidatorHash (ctxNetworkId ctx) $ scriptHash alwaysSucceedsV4
         locked <- submit ctx maker $ mustHaveOutput (mkGYTxOutNoDatum scriptAddr $ valueFromLovelace 15_000_000) {gyTxOutRefS = Just $ GYPlutusScript alwaysSucceedsV4}
@@ -65,7 +65,7 @@ nestedTxsTests setup =
         assertThrown (\case GYBuildTxException (GYBuildTxBodyErrorAutoBalance e) -> "TxBodyScriptExecutionError" `isInfixOf` show e; _ -> False) $
           buildInner ctx maker mempty mempty $
             mustBeGuardedBy (inlined alwaysFailsV4) unitRedeemer
-    , onDijkstra "two inner transactions that need each other" $ \info ctx -> do
+    , test "two inner transactions that need each other" $ \info ctx -> do
         let a = ctxUser2 ctx
             b = ctxUser3 ctx
         _ <- submit ctx a $ mintV4 "swap" 1
@@ -82,7 +82,7 @@ nestedTxsTests setup =
         txBodySubTxs body @?= [sell, buy]
         balance ctx b >>= \owned -> assertBool "The token arrived" $ valueAssetClass owned (tokenV4 "swap") == 1
         info $ "Swapped by the transaction " <> show (txBodyTxId body)
-    , onDijkstra "guards that the outer transaction must have" $ \info ctx -> do
+    , test "guards that the outer transaction must have" $ \info ctx -> do
         let maker = ctxUser2 ctx
             taker = ctxUserF ctx
             simple = RequireSignature $ userPaymentPkh taker
@@ -98,13 +98,13 @@ nestedTxsTests setup =
           refusedFor "MissingRequiredGuards" $ ctxRun ctx taker $ signAndSubmitConfirmed_ incomplete
         body <- submit ctx taker $ mustHaveSubTx tx <> foldMap snd guards
         info $ "Accepted: " <> show (txBodyTxId body)
-    , onDijkstra "a script carried by another part of the bundle" $ \info ctx -> do
+    , test "a script carried by another part of the bundle" $ \info ctx -> do
         let maker = ctxUser2 ctx
         created <- submit ctx maker $ mustHaveOutput (mkGYTxOutNoDatum (userAddr maker) $ valueFromLovelace 15_000_000) {gyTxOutRefS = Just $ GYPlutusScript alwaysSucceedsV4}
         tx <- buildInner ctx maker mempty mempty $ mintV4 "carried" 1
         body <- submit ctx (ctxUserF ctx) $ mustHaveSubTx tx <> mustHaveRefInput (txOutRefFromTuple (txBodyTxId created, 0))
         info $ "The outer transaction has it as reference script: " <> show (txBodyTxId body)
-    , onDijkstra "account balances before and between the transactions" $ \info ctx -> do
+    , test "account balances before and between the transactions" $ \info ctx -> do
         let user = ctxUserF ctx
         owner <- newTempUserCtx ctx user (valueFromLovelace 100_000_000) CreateUserConfig {cucGenerateCollateral = False, cucGenerateStakeKey = True}
         registerStakeCredentialSteps GYRandomImproveMultiAsset owner Nothing info ctx
@@ -119,10 +119,7 @@ nestedTxsTests setup =
         refusedFor "AccountBalanceIntervals" $ ctxRun ctx user $ signAndSubmitConfirmed_ wrong
     ]
  where
-  onDijkstra name test = testCaseSteps name $ \info -> withSetup info setup $ \ctx ->
-    ctxRunQuery ctx protocolParams >>= \case
-      ConwayProtocolParameters _ -> info "Skipped: the network is in the Conway era"
-      DijkstraProtocolParameters _ -> test info ctx
+  test name act = testCaseSteps name $ \info -> withSetup info setup $ act info
 
   build :: Ctx -> User -> GYTxSkeleton v -> IO GYTxBody
   build ctx user = ctxRunBuilder ctx user . buildTxBodyWithExtraConfiguration def {gytxecEra = GYDijkstra}

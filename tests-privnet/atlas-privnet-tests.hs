@@ -43,10 +43,10 @@ main = do
       Just "dijkstra" -> pure (GYDijkstra, cardanoDefaultTestnetOptionsDijkstra)
       Just other -> fail $ "PRIVNET_ERA must be conway or dijkstra, but it is " <> other
   withPrivnet testnetOptions $ \setup ->
-    defaultMain $
-      testGroup
+    defaultMain
+      $ testGroup
         "atlas-privnet-tests"
-        [ testCaseSteps "Balances" $ \info -> withSetup info setup $ \ctx -> do
+      $ [ testCaseSteps "Balances" $ \info -> withSetup info setup $ \ctx -> do
             forM_
               (zip [(1 :: Integer) ..] (ctxUserF ctx : ctxUsers ctx))
               ( \(i, ctxUser) -> do
@@ -92,6 +92,6 @@ main = do
         , GeniusYield.Test.Privnet.Committee.committeeTests setup
         , GeniusYield.Test.Privnet.Gov.govTests setup
         , GeniusYield.Test.Privnet.Dijkstra.dijkstraTests networkEra setup
-        , GeniusYield.Test.Privnet.PlutusVersions.plutusVersionsTests setup
-        , nestedTxsTests setup
+        , GeniusYield.Test.Privnet.PlutusVersions.plutusVersionsTests networkEra setup
         ]
+        <> [nestedTxsTests setup | networkEra == GYDijkstra]
