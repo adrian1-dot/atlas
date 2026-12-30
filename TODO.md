@@ -38,7 +38,7 @@
 ### 4. Plutus V4, output format selectable
 - [ ] Support the Dijkstra era next to Conway, with its new parameters and fee rules
 - [x] First: read V4 reference scripts from UTxO-RPC, because one such UTxO failed the lookup for its whole address
-- [ ] Follow the ledger's era: the local node provider does not work on a network that has forked (queries, chain sync), whatever format we write
+- [ ] Follow the ledger's era: the local node provider does not work on a network that has forked (queries, chain sync), whatever format we write. Coded; left: audit, `gyGetGovState` in the Dijkstra era, then run the private-testnet suite in both eras in CI (`PRIVNET_ERA=dijkstra`)
 - [ ] Format of the output: `GYEra` as a setting of the builder, Conway by default, see `DIJKSTRA_DESIGN.md`
 - [ ] V4 scripts in Dijkstra transactions: cost models, redeemers (types, reference scripts and blueprints are done)
 - [ ] Test on a private testnet; submitting through Dolos waits until it accepts Dijkstra-format transactions

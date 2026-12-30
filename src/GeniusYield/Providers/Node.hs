@@ -28,6 +28,7 @@ module GeniusYield.Providers.Node (
 import Cardano.Api qualified as Api
 import Cardano.Api.Ledger qualified as Ledger
 import Cardano.Ledger.Api.State.Query qualified as Ledger
+import Cardano.Ledger.Core qualified as Ledger (downgradePParams)
 import Cardano.Slotting.Time (SystemStart)
 import Control.Exception (throwIO)
 import Data.Map.Strict qualified as Map
@@ -36,7 +37,7 @@ import Data.Sequence qualified as Seq
 import Data.Set qualified as Set
 import Data.Text qualified as Txt
 import GeniusYield.CardanoApi.Query
-import GeniusYield.Providers.Common (SubmitTxException (SubmitTxException), makeLastEraEndUnbounded)
+import GeniusYield.Providers.Common (GYProviderException (..), SubmitTxException (SubmitTxException), makeLastEraEndUnbounded)
 import GeniusYield.Types
 
 -------------------------------------------------------------------------------
@@ -45,7 +46,7 @@ import GeniusYield.Types
 
 nodeSubmitTx :: Api.LocalNodeConnectInfo -> GYSubmitTx
 nodeSubmitTx info tx = do
-  -- We may submit transaction in older eras as well, it seems.
+  -- The node also accepts transactions of the era before its own.
   res <- Api.submitTxToNodeLocal info $ Api.TxInMode Api.ShelleyBasedEraConway (txToApi tx)
   case res of
     Api.TxSubmitSuccess -> return $ txIdFromApi $ Api.getTxId $ Api.getTxBody $ txToApi tx
@@ -78,38 +79,42 @@ nodeSlotActions info =
 nodeGetParameters :: Api.LocalNodeConnectInfo -> IO GYGetParameters
 nodeGetParameters info = makeGetParameters (nodeGetProtocolParameters info) (systemStart info) (eraHistory info) (nodeGetSlotOfCurrentBlock info)
 
+-- | In the Dijkstra era, the parameters that the Conway era does not have are left out.
 nodeGetProtocolParameters :: Api.LocalNodeConnectInfo -> IO ApiProtocolParameters
-nodeGetProtocolParameters info = queryConwayEra info Api.QueryProtocolParameters
+nodeGetProtocolParameters info = either id (Ledger.downgradePParams ()) <$> queryInEra info Api.QueryProtocolParameters Api.QueryProtocolParameters
 
 nodeGetGovState :: Api.LocalNodeConnectInfo -> IO (Maybe GYGovState)
-nodeGetGovState info = Just . govStateFromLedger <$> queryConwayEra info Api.QueryGovState
+nodeGetGovState info =
+  queryInEra info Api.QueryGovState Api.QueryGovState >>= \case
+    Left govState' -> pure $ Just $ govStateFromLedger govState'
+    Right _ -> throwIO $ GYProviderUnsupportedOperation "Node" "gyGetGovState in the Dijkstra era"
 
 nodeGetDRepState :: Api.LocalNodeConnectInfo -> GYCredential 'GYKeyRoleDRep -> IO (Maybe GYDRepState)
 nodeGetDRepState info drep = do
-  mcredState <- queryConwayEra info $ Api.QueryDRepState (Set.singleton $ credentialToLedger drep)
+  mcredState <- queryInAnyEra info $ Api.QueryDRepState (Set.singleton $ credentialToLedger drep)
   pure $ listToMaybe $ map snd $ Map.toList $ Map.map drepStateFromLedger mcredState
 
 nodeGetDRepsState :: Api.LocalNodeConnectInfo -> Set.Set (GYCredential 'GYKeyRoleDRep) -> IO (Map.Map (GYCredential 'GYKeyRoleDRep) (Maybe GYDRepState))
 nodeGetDRepsState info dreps = do
-  mcredState <- queryConwayEra info $ Api.QueryDRepState (Set.map credentialToLedger dreps)
+  mcredState <- queryInAnyEra info $ Api.QueryDRepState (Set.map credentialToLedger dreps)
   let gymcredState = Map.foldlWithKey' (\m k v -> Map.insert (credentialFromLedger k) (Just $ drepStateFromLedger v) m) Map.empty mcredState
   pure $ Set.foldl' (\mapAcc drep -> if Map.member drep mapAcc then mapAcc else Map.insert drep Nothing mapAcc) gymcredState dreps
 
 nodeConstitution :: Api.LocalNodeConnectInfo -> IO GYConstitution
-nodeConstitution info = constitutionFromLedger <$> queryConwayEra info Api.QueryConstitution
+nodeConstitution info = either constitutionFromLedger constitutionFromLedger <$> queryInEra info Api.QueryConstitution Api.QueryConstitution
 
 nodeProposals :: Api.LocalNodeConnectInfo -> Set.Set GYGovActionId -> IO (Seq.Seq GYGovActionState)
 nodeProposals info (Set.map govActionIdToLedger -> proposals) = do
-  fmap govActionStateFromLedger <$> queryConwayEra info (Api.QueryProposals proposals)
+  either (fmap govActionStateFromLedger) (fmap govActionStateFromDijkstraLedger) <$> queryInEra info (Api.QueryProposals proposals) (Api.QueryProposals proposals)
 
 nodeCommitteeMembersState :: Api.LocalNodeConnectInfo -> IO Ledger.CommitteeMembersState
-nodeCommitteeMembersState info = queryConwayEra info $ Api.QueryCommitteeMembersState mempty mempty mempty
+nodeCommitteeMembersState info = queryInAnyEra info $ Api.QueryCommitteeMembersState mempty mempty mempty
 
 nodeStakePools :: Api.LocalNodeConnectInfo -> IO (Set.Set (Api.Hash Api.StakePoolKey))
-nodeStakePools info = queryConwayEra info Api.QueryStakePools
+nodeStakePools info = queryInAnyEra info Api.QueryStakePools
 
 nodeStakeAddressInfo :: Api.LocalNodeConnectInfo -> GYStakeAddress -> IO (Maybe GYStakeAddressInfo)
-nodeStakeAddressInfo info saddr = resolveStakeAddressInfoFromApi saddr <$> queryConwayEra info (Api.QueryStakeAddresses (Set.singleton $ stakeCredentialToApi $ stakeAddressToCredential saddr) (Api.localNodeNetworkId info))
+nodeStakeAddressInfo info saddr = resolveStakeAddressInfoFromApi saddr <$> queryInAnyEra info (Api.QueryStakeAddresses (Set.singleton $ stakeCredentialToApi $ stakeAddressToCredential saddr) (Api.localNodeNetworkId info))
 
 resolveStakeAddressInfoFromApi :: GYStakeAddress -> (Map.Map Api.StakeAddress Ledger.Coin, Map.Map Api.StakeAddress (Api.Hash Api.StakePoolKey)) -> Maybe GYStakeAddressInfo
 resolveStakeAddressInfoFromApi (stakeAddressToApi -> stakeAddr) (rewards, delegations) =

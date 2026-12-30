@@ -31,6 +31,8 @@
     * `BlockfrostProviderException`, `KupoProviderException` and `MaestroProviderException` are exported.
     * Maestro: looking up the UTxOs of an empty list of addresses or payment credentials returns none, instead of failing.
 * The era histories we parse may have eight eras, including Dijkstra.
+* The local node provider works on a network that is past the Dijkstra hard fork: it asks the node for its era and sends its queries in that era. `queryEra`, `queryInEra` and `queryInAnyEra` replace `queryConwayEra`, and `GYEra` is back. Protocol parameters and proposals leave out what only the Dijkstra era has, `gyGetGovState` throws `GYProviderUnsupportedOperation` there, and transactions in the Dijkstra format are left out of the mempool.
+* `cardanoDefaultTestnetOptionsDijkstra` starts a private testnet that is past the Dijkstra hard fork.
 * Added `PlutusV4`. Its scripts can be read, hashed, written to files, used in blueprints and looked up as reference scripts, except with Maestro and Blockfrost, whose clients do not know them yet. Transactions are still built in the Conway format, which cannot carry them, so building one with such a script returns the new `GYBuildTxPlutusV4NotSupported`, and `scriptToApiPlutusScriptWitness`, `referenceScriptToApiPlutusScriptWitness` and `anyScriptToApiScriptInEra` throw for one. `SingPlutusVersion` has the new constructor `SingPlutusV4`.
 * UTxO-RPC: one UTxO with a Plutus V4 reference script no longer fails the lookup for its whole address.
 * Kupo: a reference script that can not be read is now an error. Before, its UTxO was returned without a script, and spending it cost too low a fee.

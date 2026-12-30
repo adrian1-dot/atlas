@@ -24,12 +24,22 @@ import GeniusYield.Test.Privnet.Stake qualified
 import GeniusYield.Test.Privnet.StakePool qualified
 import GeniusYield.TxBuilder
 import GeniusYield.Types
+import System.Environment (lookupEnv)
 import Test.Tasty (defaultMain, testGroup)
 import Test.Tasty.HUnit (testCaseSteps)
 
+{- | The network is in the Conway era, or past the Dijkstra hard fork if the environment variable @PRIVNET_ERA@ is
+@dijkstra@.
+-}
 main :: IO ()
 main = do
-  withPrivnet cardanoDefaultTestnetOptionsConway $ \setup ->
+  testnetOptions <-
+    lookupEnv "PRIVNET_ERA" >>= \case
+      Nothing -> pure cardanoDefaultTestnetOptionsConway
+      Just "conway" -> pure cardanoDefaultTestnetOptionsConway
+      Just "dijkstra" -> pure cardanoDefaultTestnetOptionsDijkstra
+      Just other -> fail $ "PRIVNET_ERA must be conway or dijkstra, but it is " <> other
+  withPrivnet testnetOptions $ \setup ->
     defaultMain $
       testGroup
         "atlas-privnet-tests"

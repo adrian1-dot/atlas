@@ -16,6 +16,7 @@ module GeniusYield.Test.Privnet.Setup (
 
   -- * "Cardano.Testnet" re-exports
   cardanoDefaultTestnetOptionsConway,
+  cardanoDefaultTestnetOptionsDijkstra,
   cardanoDefaultTestnetNodesWithOptions,
   TestnetCreationOptions (..),
   TestnetNodesWithOptions (..),
@@ -92,6 +93,10 @@ cardanoDefaultTestnetOptionsConway =
     { creationEra = Api.AnyShelleyBasedEra Api.ShelleyBasedEraConway
     , creationGenesisOptions = def {genesisEpochLength = 2000}
     }
+
+-- | A network that is past the Dijkstra hard fork.
+cardanoDefaultTestnetOptionsDijkstra :: TestnetCreationOptions
+cardanoDefaultTestnetOptionsDijkstra = cardanoDefaultTestnetOptionsConway {creationEra = Api.AnyShelleyBasedEra Api.ShelleyBasedEraDijkstra}
 
 data PrivnetRuntime = PrivnetRuntime
   { runtimeNodeSocket :: !FilePath
@@ -196,9 +201,9 @@ conwayGenesis cg ctxCommittee =
 {- | Spawn a resource managed privnet and do things with it (closing it in the end).
 
 Privnet can be configured using "Cardano.Testnet.TestnetCreationOptions". Pass 'cardanoDefaultTestnetOptionsConway'
-for default configuration.
+or 'cardanoDefaultTestnetOptionsDijkstra' for default configuration.
 
-Note that passed @TestnetCreationOptions@ must imply Conway era.
+Note that passed @TestnetCreationOptions@ must imply the Conway or the Dijkstra era.
 
 Returns continuation on `Setup`, which is essentially a function that performs an action
 given a logging -- function and the action itself (which receives the Privnet Ctx).
