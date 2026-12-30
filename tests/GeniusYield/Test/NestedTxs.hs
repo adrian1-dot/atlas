@@ -23,7 +23,7 @@ import GeniusYield.Test.GYTxBody
 import GeniusYield.Test.TxBuilder (mockProviders, withParams)
 import GeniusYield.Transaction
 import GeniusYield.Transaction.BodyContent (utxosToExp)
-import GeniusYield.Transaction.Common (GYTxExtraConfiguration (..))
+import GeniusYield.Transaction.Common (GYTxExtraConfiguration (..), utxoToTxInDetailed)
 import GeniusYield.Transaction.SubTx (subTxExecutionUnits)
 import GeniusYield.TxBuilder
 import GeniusYield.Types
@@ -172,6 +172,35 @@ nestedTxsTests =
                     mempty
                     mempty
             subTxValidityRange tx @?= (Just $ slotFromApi 7, Just $ slotFromApi 77)
+         , testCase "A mapper can not give value away" $ do
+            let wallet = bobs [ada 5, ada 6]
+                build config = fmap unsignedSubTx $ runBuilder bobAddress wallet $ buildSubTxBodyWithExtraConfiguration @'PlutusV4 config (ada 1) mempty $ mustHaveInput $ GYTxIn (head $ utxosRefs $ bobs [ada 5]) GYTxInWitnessKey
+                noOutputs :: Exp.TxBodyContent era -> Exp.TxBodyContent era
+                noOutputs = Exp.modTxOuts $ const []
+                addInput ref content = Exp.setTxIns (Exp.txIns content <> [(txOutRefToApi ref, Exp.AnyKeyWitnessPlaceholder)]) content
+                unknown = txOutRefFromTuple (mockTxId, 55)
+            -- Before balancing, it is made up for.
+            tx <- build def {gytxecPreBodyContentMapper = const $ Exp.setTxExtraKeyWits $ Exp.TxExtraKeyWitnesses [pubKeyHashToApi key]}
+            runBuilder bobAddress wallet (subTxBalance tx) >>= (@?= ada 1)
+            length (Exp.bvGuards $ Exp.tvBody $ Exp.viewSignedSubTx $ subTxToApi tx) @?= 1
+            expectError (\case GYBuildTxSubTxBalanceChanged v -> v == ada 4; _ -> False) $ build def {gytxecPostBodyContentMapper = const noOutputs}
+            forM_ [def {gytxecPreBodyContentMapper = const $ addInput unknown}, def {gytxecPostBodyContentMapper = const $ addInput unknown}] $
+              expectError (\case GYBuildTxSubTxUnknownInput ref -> ref == unknown; _ -> False) . build
+            let startingBalance :: Exp.TxBodyContent era -> Exp.TxBodyContent era
+                startingBalance = Exp.setTxStartingAccountBalanceIntervals $ Ledger.AccountBalanceIntervals $ Map.singleton (stakeAddressToLedger account) $ accountBalanceRangeToLedger $ accountBalanceAtLeast 1
+            expectError (\case GYBuildTxOnlyForOutermostTx -> True; _ -> False) $ build def {gytxecPreBodyContentMapper = const startingBalance}
+         , testCase "Copies of an inner transaction: one still has its script" $ do
+            tx <- inner def (bobs [ada 5]) mempty mempty $ mustBeGuardedBy scriptV4 unitRedeemer
+            let Exp.SignedSubTx ltx = subTxToApi tx
+                bare = subTxFromApi $ Exp.SignedSubTx $ ltx & Ledger.witsTxL . Ledger.scriptTxWitsL .~ mempty
+            mergeSubTxs [bare, tx] @?= [tx]
+            mergeSubTxs [tx, bare] @?= [tx]
+         , testCase "The input mapper is used for the inputs of an inner transaction" $ do
+            let wallet = utxosFromUTxO referenceUtxo {utxoAddress = v4Address, utxoRefScript = Nothing}
+                mapper utxo = utxoToTxInDetailed utxo $ GYTxInWitnessScript (GYBuildPlutusScriptInlined alwaysSucceedsV4) Nothing unitRedeemer
+            tx <- unsignedSubTx <$> runBuilder v4Address wallet (buildSubTxBodyWithExtraConfiguration @'PlutusV4 def {gytxecUtxoInputMapper = mapper} (ada 1) mempty mempty)
+            redeemerCount tx @?= 1
+            runBuilder v4Address wallet (subTxBalance tx) >>= (@?= ada 1)
          , testCase "The limits for budgets and size" $ do
             let scripts = mintV4 1 <> mustBeGuardedBy scriptV4 unitRedeemer
                 wallet = bobs [ada 5] <> bobsFrom 10 [ada 6]
@@ -333,9 +362,10 @@ bobsFrom n values = utxosFromList [GYUTxO (txOutRefFromTuple (bobsTxId, i)) bobA
   bobsTxId = "4293386fef391299c9886dc0ef3e8676cbdbc2c9f2773507f1f838e00043a180"
 
 referenceUtxo :: GYUTxO
-referenceUtxo = GYUTxO (txOutRefFromTuple (mockTxId, 99)) mockScriptAddress (ada 20) GYOutDatumNone $ Just $ GYPlutusScript alwaysSucceedsV4
- where
-  mockScriptAddress = addressFromValidatorHash GYTestnetPreprod $ scriptHash alwaysSucceedsV4
+referenceUtxo = GYUTxO (txOutRefFromTuple (mockTxId, 99)) v4Address (ada 20) GYOutDatumNone $ Just $ GYPlutusScript alwaysSucceedsV4
+
+v4Address :: GYAddress
+v4Address = addressFromValidatorHash GYTestnetPreprod $ scriptHash alwaysSucceedsV4
 
 ada :: Integer -> GYValue
 ada = valueFromLovelace . (* 1_000_000)

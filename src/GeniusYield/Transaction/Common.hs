@@ -55,6 +55,7 @@ import GeniusYield.Types.TxCert.Internal
 import GeniusYield.Types.TxIn
 import GeniusYield.Types.TxMetadata
 import GeniusYield.Types.TxOut
+import GeniusYield.Types.TxOutRef (GYTxOutRef)
 import GeniusYield.Types.TxWdrl
 import GeniusYield.Types.UTxO
 import GeniusYield.Types.Value
@@ -233,6 +234,10 @@ data GYBuildTxError
     GYBuildTxOnlyForOutermostTx
   | -- | The transaction requires the same top-level guard with two different datums. It can name each guard only once.
     GYBuildTxTopLevelGuardConflict !GYTopLevelGuard !GYTopLevelGuard
+  | -- | A mapper of the extra configuration changed what an inner transaction leaves over, by this value. Whoever carries the transaction would get it.
+    GYBuildTxSubTxBalanceChanged !GYValue
+  | -- | A mapper of the extra configuration added this input to an inner transaction. The builder does not know its value, so it can not balance the transaction.
+    GYBuildTxSubTxUnknownInput !GYTxOutRef
   | GYBuildTxCborSimplificationError !CborSimplificationError
 
 deriving stock instance Show GYBuildTxError

@@ -211,7 +211,7 @@ class (Default (TxBuilderStrategy m), GYTxSpecialQueryMonad m, GYTxUserQueryMona
   --
   --     Inputs are added and change is returned as in 'buildTxBodyWithStrategy'. Scripts that it needs must come from the skeleton, even if another transaction of the bundle has them too.
   --
-  --     The budgets of its scripts are calculated as if it were the first transaction of the bundle. The mappers of the extra configuration are used, but not its era and its UTxO for fees.
+  --     The budgets of its scripts are calculated as if it were the first transaction of the bundle. The mappers of the extra configuration are used, but not its era and its UTxO for fees. The last mapper may not change what the transaction leaves over.
   --
   --     __Whoever gets hold of the signed transaction can use it__, until one of its inputs is spent or its validity ends. So set an end with 'isInvalidAfter', and use 'mustHaveTopLevelGuard' to limit who can carry it.
   buildSubTxBodyWithStrategyAndExtraConfiguration :: forall v. VersionIsGreaterOrEqual v 'PlutusV4 => TxBuilderStrategy m -> GYTxExtraConfiguration v -> GYValue -> GYValue -> GYTxSkeleton v -> m GYSubTxBody
@@ -945,7 +945,7 @@ mustHaveStartingAccountBalance addr range = mustHaveDijkstraFeatures mempty {gyt
 
 __You pay whatever the inner transaction lacks__, without a warning, and the fee for its size, its scripts and their budgets. If it comes from someone else, look at 'subTxBalance' before you build, and at 'txBodyFee' before you sign.
 
-If the same inner transaction is there twice, it is carried once, with the signatures of both. Its witnesses lose the scripts that another part of the bundle carries. This does not change what its owner signed.
+If the same inner transaction is there twice, it is carried once, with the signatures of both. So look at a copy from someone else before you combine it with yours: a wrong signature makes the whole bundle invalid. Its witnesses lose the scripts that another part of the bundle carries. This does not change what its owner signed.
 
 This transaction must also have the guards that the inner one asks for, see 'subTxTopLevelGuards'. Add a key with 'mustBeSignedBy' and a script with 'mustBeGuardedBy'.
 

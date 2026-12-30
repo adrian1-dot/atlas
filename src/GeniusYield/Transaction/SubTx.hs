@@ -45,7 +45,7 @@ import GeniusYield.Types
 
 type Dijkstra = LedgerEra Exp.DijkstraEra
 
--- | Drops what only the outermost transaction can have: fee, collateral and inner transactions. Its required signers must be guards already.
+-- | Drops what only the outermost transaction can have: fee and collateral. Keys that must sign become guards, as in an outer transaction.
 toSubTxContent :: Exp.TxBodyContent era -> Exp.SubTxBodyContent era
 toSubTxContent content =
   Exp.defaultSubTxBodyContent
@@ -65,11 +65,16 @@ toSubTxContent content =
     , Exp.subTxCurrentTreasuryValue = Exp.txCurrentTreasuryValue content
     , Exp.subTxTreasuryDonation = Exp.txTreasuryDonation content
     , Exp.subTxSupplementalDatums = Exp.txSupplementalDatums content
-    , Exp.subTxGuards = Exp.txGuards content
+    , Exp.subTxGuards = guards
     , Exp.subTxRequiredTopLevelGuards = Exp.txRequiredTopLevelGuards content
     , Exp.subTxDirectDeposits = Exp.txDirectDeposits content
     , Exp.subTxAccountBalanceIntervals = Exp.txAccountBalanceIntervals content
     }
+ where
+  existing = toList $ Exp.txGuards content
+  Exp.TxExtraKeyWitnesses signers = Exp.txExtraKeyWits content
+  -- They come last, so that redeemers keep their positions.
+  guards = fromList $ existing <> [(key, Nothing) | key <- Set.toList $ Set.fromList $ Ledger.KeyHashObj . pubKeyHashToLedger . pubKeyHashFromApi <$> signers, key `notElem` map fst existing]
 
 makeSubTxBody :: Exp.TxBodyContent Dijkstra -> Either (Exp.TxBodyErrorAutoBalance Dijkstra) Exp.UnsignedSubTx
 makeSubTxBody = first Exp.TxBodyErrorMakeUnsignedTx . Exp.makeUnsignedSubTx . toSubTxContent

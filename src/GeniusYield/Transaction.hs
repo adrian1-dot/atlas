@@ -96,7 +96,7 @@ import Data.Foldable (
  )
 import Data.List (tails)
 import Data.Map qualified as Map
-import Data.Maybe (listToMaybe)
+import Data.Maybe (isNothing, listToMaybe)
 import Data.Ratio ((%))
 import Data.Semigroup (Sum (..))
 import Data.Set qualified as Set
@@ -781,13 +781,17 @@ finalizeSubTx ::
 finalizeSubTx env surplus tx numSkeletonOuts = do
   pp <- dijkstraParameters env
   utxosApi <- maybe (Left GYBuildTxPlutusV4NotSupported) Right $ utxosToExp @Exp.DijkstraEra utxos
-  let content outs = gytxecPreBodyContentMapper ec Exp.DijkstraEra <$> txBodyContent Exp.DijkstraEra env tx {gybtxOuts = outs} pp
+  let content outs = checked . gytxecPreBodyContentMapper ec Exp.DijkstraEra =<< txBodyContent Exp.DijkstraEra env tx {gybtxOuts = outs} pp
       make = first GYBuildTxBodyErrorAutoBalance . makeSubTxBody
   Exp.UnsignedSubTx unbalanced <- make =<< content (gybtxOuts tx)
   outs <- addChange $ subTxsBalance pp (gyBTxEnvPools env) utxosApi [unbalanced] `valueMinus` surplus
   balanced <- content outs
   budgets <- first GYBuildTxBodyErrorAutoBalance . subTxExecutionUnits (gyBTxEnvSystemStart env) (gyBTxEnvEraHistory env) pp utxosApi =<< make balanced
-  Exp.UnsignedSubTx ltx <- make . gytxecPostBodyContentMapper ec Exp.DijkstraEra =<< first GYBuildTxBodyErrorAutoBalance (Exp.substituteExecutionUnits budgets balanced)
+  Exp.UnsignedSubTx ltx <- make =<< checked . gytxecPostBodyContentMapper ec Exp.DijkstraEra =<< first GYBuildTxBodyErrorAutoBalance (Exp.substituteExecutionUnits budgets balanced)
+
+  -- The ledger only checks the balance of the bundle, so it would not notice what the last mapper did.
+  let changedBy = subTxsBalance pp (gyBTxEnvPools env) utxosApi [ltx] `valueMinus` surplus
+  unless (isEmptyValue changedBy) $ Left $ GYBuildTxSubTxBalanceChanged changedBy
 
   -- No transaction could carry one above these limits. Its scripts do not count for the size, because the rest of the bundle may carry them.
   let maxUnits = pp ^. Ledger.ppMaxTxExUnitsL
@@ -801,6 +805,13 @@ finalizeSubTx env surplus tx numSkeletonOuts = do
   Right $ subTxBodyFromApi $ Exp.UnsignedSubTx $ withoutScripts Exp.DijkstraEra (carriedScripts Exp.DijkstraEra True utxos ltx) ltx
  where
   ec = gyBTxEnvExtraConfiguration env
+
+  -- What the mappers may not do.
+  checked :: Exp.TxBodyContent (LedgerEra Exp.DijkstraEra) -> Either GYBuildTxError (Exp.TxBodyContent (LedgerEra Exp.DijkstraEra))
+  checked content = do
+    unless (null (Exp.txSubTransactions content) && null (Ledger.unAccountBalanceIntervals $ Exp.txStartingAccountBalanceIntervals content)) $ Left GYBuildTxOnlyForOutermostTx
+    for_ (Exp.txIns content) $ \(txOutRefFromApi -> ref, _) -> when (isNothing $ utxosLookup ref utxos) $ Left $ GYBuildTxSubTxUnknownInput ref
+    pure content
   utxos = utxosFromList (utxoFromTxInDetailed <$> gybtxIns tx) <> gybtxRefIns tx
 
   addChange rest
