@@ -41,6 +41,7 @@ module GeniusYield.Providers.UtxoRpc (
 
 import Cardano.Api qualified as Api
 import Cardano.Slotting.Time (SystemStart)
+import Control.Lens ((?~))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Short qualified as SBS
@@ -75,6 +76,7 @@ import Proto.Utxorpc.V1alpha.Cardano.Cardano (
   BigInt,
   BigInt'BigInt (..),
   Datum,
+  Genesis,
   Multiasset,
   NativeScript,
   NativeScript'NativeScript (..),
@@ -99,6 +101,7 @@ import Proto.Utxorpc.V1alpha.Cardano.Cardano_Fields (
   outputCoin,
   policyId,
   scripts,
+  startTime,
   url,
  )
 import Proto.Utxorpc.V1alpha.Sync.Sync
@@ -129,8 +132,6 @@ import Cardano.Ledger.Plutus qualified as LedgerPlutus
 import Cardano.Slotting.Time qualified as CTime
 import Data.Time.Clock.POSIX (posixSecondsToUTCTime)
 
-import Proto.Utxorpc.V1alpha.Cardano.Cardano (Genesis)
-import Proto.Utxorpc.V1alpha.Cardano.Cardano_Fields (startTime)
 import Proto.Utxorpc.V1alpha.Query.Query_Fields qualified as Query_Fields
 
 type instance RequestMetadata (Protobuf SyncService "readTip") = NoMetadata
@@ -216,14 +217,15 @@ data UtxoRpcConn = UtxoRpcConn
   , ucConnParams :: !ConnParams
   , ucServer :: !Server
   , ucConnected :: !(TVar Bool)
-  -- ^ Our own view of connectivity, kept in sync via 'trackConnectivity'
-  -- below hooking grapesy's public 'ReconnectPolicy'\/'onReconnect'\/
-  -- 'connOnConnection' callbacks. grapesy's 'Connection' is opaque and its
-  -- internal readiness 'TVar' (@getConnectionToServer@,
-  -- @Network.GRPC.Client.Connection@) is not part of the public API (it is
-  -- @other-modules@ in grapesy's own @.cabal@), so we cannot read it
-  -- directly -- this flag is the substitute, driven by the same disconnect
-  -- events grapesy's own reconnect loop reacts to.
+  {- ^ Our own view of connectivity, kept in sync via 'trackConnectivity'
+  below hooking grapesy's public 'ReconnectPolicy'\/'onReconnect'\/
+  'connOnConnection' callbacks. grapesy's 'Connection' is opaque and its
+  internal readiness 'TVar' (@getConnectionToServer@,
+  @Network.GRPC.Client.Connection@) is not part of the public API (it is
+  @other-modules@ in grapesy's own @.cabal@), so we cannot read it
+  directly -- this flag is the substitute, driven by the same disconnect
+  events grapesy's own reconnect loop reacts to.
+  -}
   }
 
 {- | Run a UTxO-RPC call against the current connection, rebuilding it if the
@@ -416,19 +418,23 @@ data UtxoRpcConfig = UtxoRpcConfig
   , utxoRpcUseTls :: !Bool
   , utxoRpcSlotCacheTime :: !NominalDiffTime
   , utxoRpcReconnectPolicy :: !ReconnectPolicy
-  -- ^ Reconnect behaviour on a lost/failed connection. Use
-  -- 'exponentialBackoff' for retries, or build a custom 'ReconnectPolicy'
-  -- via @grapesy@ (@Network.GRPC.Client@) directly -- not re-exported here.
+  {- ^ Reconnect behaviour on a lost/failed connection. Use
+  'exponentialBackoff' for retries, or build a custom 'ReconnectPolicy'
+  via @grapesy@ (@Network.GRPC.Client@) directly -- not re-exported here.
+  -}
   , utxoRpcDefaultTimeout :: !(Maybe Timeout)
-  -- ^ Per-call timeout. 'Nothing' means calls can hang forever on a wedged
-  -- connection, which also blocks 'utxoRpcReconnectPolicy' from ever
-  -- triggering. Build a 'Timeout' via @grapesy@ directly.
+  {- ^ Per-call timeout. 'Nothing' means calls can hang forever on a wedged
+  connection, which also blocks 'utxoRpcReconnectPolicy' from ever
+  triggering. Build a 'Timeout' via @grapesy@ directly.
+  -}
   , utxoRpcHTTP2Settings :: !HTTP2Settings
-  -- ^ HTTP/2 tuning (window sizes, @TCP_NODELAY@, frame rate limits).
-  -- Build via @grapesy@ (@Network.GRPC.Common@) directly.
+  {- ^ HTTP/2 tuning (window sizes, @TCP_NODELAY@, frame rate limits).
+  Build via @grapesy@ (@Network.GRPC.Common@) directly.
+  -}
   , utxoRpcKeepAlive :: !(Maybe KeepAlive)
-  -- ^ HTTP\/2 keep-alive pings. 'Nothing' disables them, so a connection
-  -- that dies silently is only noticed when a call times out.
+  {- ^ HTTP\/2 keep-alive pings. 'Nothing' disables them, so a connection
+  that dies silently is only noticed when a call times out.
+  -}
   }
 
 {- | 'UtxoRpcConfig' with grapesy's defaults: no reconnect, no timeout,
@@ -459,8 +465,8 @@ defaultUtxoRpcConfig host port useTls slotCacheTime =
 The actual gRPC client is kept behind this type so the rest of Atlas does
 not depend on the transport implementation.
 -}
-data UtxoRpc = UtxoRpc
-  { utxoRpcConfig :: !UtxoRpcConfig
+newtype UtxoRpc = UtxoRpc
+  { utxoRpcConfig :: UtxoRpcConfig
   }
 
 mkUtxoRpc :: UtxoRpcConfig -> IO UtxoRpc
@@ -1292,13 +1298,7 @@ utxoRpcQueryUtxo provider conn =
     , gyQueryUtxosAtAddressWithDatums' =
         Nothing
     , gyQueryUtxosAtAddresses' =
-        \addresses ->
-          mconcat
-            <$> traverse
-              ( \address' ->
-                  utxoRpcQueryAddress provider conn address' Nothing
-              )
-              addresses
+        foldMap (\address' -> utxoRpcQueryAddress provider conn address' Nothing)
     , gyQueryUtxosAtAddressesWithDatums' =
         Nothing
     , gyQueryUtxosAtPaymentCredential' =
@@ -1306,13 +1306,7 @@ utxoRpcQueryUtxo provider conn =
     , gyQueryUtxosAtPaymentCredWithDatums' =
         Nothing
     , gyQueryUtxosAtPaymentCredentials' =
-        \credentials ->
-          mconcat
-            <$> traverse
-              ( \credential ->
-                  utxoRpcQueryPaymentCredential provider conn credential Nothing
-              )
-              credentials
+        foldMap (\credential -> utxoRpcQueryPaymentCredential provider conn credential Nothing)
     , gyQueryUtxosAtPaymentCredsWithDatums' =
         Nothing
     }
@@ -1405,7 +1399,7 @@ convertMultiasset ::
   Multiasset ->
   Either String [(GYAssetClass, Integer)]
 convertMultiasset multiasset = do
-  policyIdBytes <- pure $ multiasset ^. policyId
+  let policyIdBytes = multiasset ^. policyId
 
   policyId' <-
     first show $
@@ -1700,16 +1694,13 @@ utxoRpcSearchUtxos provider uc pattern' = do
   request =
     defMessage
       & Query_Fields.maybe'predicate
-      .~ Just
-        ( defMessage
-            & Query_Fields.maybe'match
-            .~ Just
-              ( defMessage
-                  & Query_Fields.maybe'utxoPattern
-                  .~ Just
-                    (AnyUtxoPattern'Cardano pattern')
-              )
-        )
+      ?~ ( defMessage
+             & Query_Fields.maybe'match
+             ?~ ( defMessage
+                    & Query_Fields.maybe'utxoPattern
+                    ?~ AnyUtxoPattern'Cardano pattern'
+                )
+         )
 
 utxoRpcQueryAddress ::
   UtxoRpc ->
@@ -1724,22 +1715,20 @@ utxoRpcQueryAddress provider conn address' assetClass = do
         pure $
           defMessage
             & Cardano_Fields.maybe'address
-            .~ Just
-              ( defMessage
-                  & Cardano_Fields.exactAddress
-                  .~ convertAddressToBytes address'
-              )
+            ?~ ( defMessage
+                   & Cardano_Fields.exactAddress
+                   .~ convertAddressToBytes address'
+               )
       Just assetClass' ->
         pure $
           defMessage
             & Cardano_Fields.maybe'address
-            .~ Just
-              ( defMessage
-                  & Cardano_Fields.exactAddress
-                  .~ convertAddressToBytes address'
-              )
-            & Cardano_Fields.maybe'asset
-            .~ convertAssetPattern assetClass'
+            ?~ ( defMessage
+                   & Cardano_Fields.exactAddress
+                   .~ convertAddressToBytes address'
+               )
+              & Cardano_Fields.maybe'asset
+              .~ convertAssetPattern assetClass'
 
   utxoRpcSearchUtxos provider conn pattern'
 
@@ -1750,13 +1739,12 @@ utxoRpcQueryAsset provider conn (GYNonAdaToken policyId' tokenName) =
     conn
     ( defMessage
         & Cardano_Fields.maybe'asset
-        .~ Just
-          ( defMessage
-              & Cardano_Fields.policyId
-              .~ Api.serialiseToRawBytes (mintingPolicyIdToApi policyId')
-              & Cardano_Fields.assetName
-              .~ Api.serialiseToRawBytes (tokenNameToApi tokenName)
-          )
+        ?~ ( defMessage
+               & Cardano_Fields.policyId
+               .~ Api.serialiseToRawBytes (mintingPolicyIdToApi policyId')
+               & Cardano_Fields.assetName
+               .~ Api.serialiseToRawBytes (tokenNameToApi tokenName)
+           )
     )
 
 utxoRpcQueryPaymentCredential ::
@@ -1783,13 +1771,13 @@ utxoRpcQueryPaymentCredential provider conn credential assetClass = do
           Nothing ->
             defMessage
               & Cardano_Fields.maybe'address
-              .~ Just addressPattern
+              ?~ addressPattern
           Just assetClass' ->
             defMessage
               & Cardano_Fields.maybe'address
-              .~ Just addressPattern
-              & Cardano_Fields.maybe'asset
-              .~ convertAssetPattern assetClass'
+              ?~ addressPattern
+                & Cardano_Fields.maybe'asset
+                .~ convertAssetPattern assetClass'
 
   utxoRpcSearchUtxos provider conn pattern'
 
@@ -1808,9 +1796,8 @@ convertAssetPattern assetClass =
           .~ Api.serialiseToRawBytes
             (mintingPolicyIdToApi policyId')
           & Cardano_Fields.assetName
-          .~ ( Api.serialiseToRawBytes
-                (tokenNameToApi tokenName)
-             )
+          .~ Api.serialiseToRawBytes
+            (tokenNameToApi tokenName)
 
 convertPaymentCredential ::
   GYPaymentCredential ->
@@ -1887,8 +1874,8 @@ utxoRpcSubmitTx provider uc tx = do
     defMessage
       & Submit_Fields.tx
       .~ ( defMessage
-            & Submit_Fields.raw
-            .~ txToCBOR tx
+             & Submit_Fields.raw
+             .~ txToCBOR tx
          )
 
 --------------------------------------------------------------------------------

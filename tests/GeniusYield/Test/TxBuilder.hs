@@ -8,10 +8,13 @@ module GeniusYield.Test.TxBuilder (
 import Cardano.Api qualified as Api
 import Cardano.Api.Experimental qualified as Exp
 import Cardano.Api.Experimental.Tx qualified as Exp
+import Cardano.Api.Ledger (Prices (..))
+import Cardano.Ledger.Api (ppTxFeeFixedL, ppTxFeePerByteL)
 import Cardano.Ledger.Credential qualified as Ledger
 import Cardano.Slotting.Time (SystemStart (..))
 import Control.Concurrent (threadDelay)
 import Control.Exception (try)
+import Control.Lens ((.~))
 import Data.Bifunctor (first)
 import Data.Default (def)
 import Data.Function ((&))
@@ -30,9 +33,11 @@ import GeniusYield.Test.GYTxBody (
   alwaysSucceedsV3,
   alwaysSucceedsV4,
   buildOwnUtxos,
+  feeConwayParams,
   feeDijkstraParams,
   feeProtocolParams,
   mockChangeAddress,
+  mockOutAddress,
   mockTxId,
   mockTxOutFromLovelace,
  )
@@ -53,6 +58,24 @@ txBuilderTests =
         case res of
           Left (GYBuildTxException GYBuildTxNoSuitableCollateral) -> pure ()
           other -> assertFailure $ "Expected GYBuildTxNoSuitableCollateral, but got " <> show other
+    , testCase "Without fees, a wallet can pay everything that it has" $ do
+        let free =
+              feeConwayParams
+                & ppTxFeePerByteL .~ CoinPerByte mempty
+                & ppTxFeeFixedL .~ mempty
+                & ppPricesL .~ Prices minBound minBound
+            everything = foldMap utxoValue wallet
+            payWith params =
+              runGYTxBuilderMonadIO GYTestnetPreprod (withParams (ConwayProtocolParameters params) $ mockProviders id $ utxosFromList wallet) [mockChangeAddress] mockChangeAddress Nothing $
+                buildTxBody $
+                  mustHaveOutput @'PlutusV2 $
+                    mkGYTxOutNoDatum mockOutAddress everything
+        body <- payWith free
+        txBodyFee body @?= 0
+        map utxoValue (utxosToList $ txBodyUTxOs body) @?= [everything]
+        try (payWith feeConwayParams) >>= \case
+          Left (GYBuildTxException _) -> pure ()
+          other -> assertFailure $ "Expected an error, but got " <> show other
     , testCase "A transaction is rebuilt with its own order of inputs" $ do
         body <- spendWallet
         let providers = mockProviders reverse $ utxosFromList wallet

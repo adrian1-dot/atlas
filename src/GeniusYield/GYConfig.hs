@@ -11,6 +11,8 @@ module GeniusYield.GYConfig (
   GYCoreConfig (..),
   Confidential (..),
   GYCoreProviderInfo (..),
+  GYLayer1ProviderInfo (..),
+  GYLayer2ProviderInfo (..),
   GYUtxoRpcRetryConfig (..),
   withCfgProviders,
   coreConfigIO,
@@ -51,6 +53,7 @@ import Data.Sequence qualified as Seq
 import GeniusYield.Providers.CacheLocal
 import GeniusYield.Providers.CacheMempool (augmentQueryUTxOWithMempool)
 import GeniusYield.Providers.Common (GYProviderException (..), mainnetEraHist, mainnetPlutusV3CostModel, preprodEraHist, preprodPlutusV3CostModel, previewEraHist)
+import GeniusYield.Providers.Hydra qualified as HydraApi
 import GeniusYield.Providers.Kupo qualified as KupoApi
 import GeniusYield.Providers.Maestro qualified as MaestroApi
 import GeniusYield.Providers.Node (nodeGetDRepState, nodeGetDRepsState, nodeStakeAddressInfo)
@@ -142,11 +145,11 @@ newtype MempoolCacheSettings = MempoolCacheSettings
   deriving stock Show
 
 $( deriveFromJSON
-    defaultOptions
-      { fieldLabelModifier = \fldName -> case drop 3 fldName of x : xs -> toLower x : xs; [] -> []
-      , sumEncoding = UntaggedValue
-      }
-    ''MempoolCacheSettings
+     defaultOptions
+       { fieldLabelModifier = \fldName -> case drop 3 fldName of x : xs -> toLower x : xs; [] -> []
+       , sumEncoding = UntaggedValue
+       }
+     ''MempoolCacheSettings
  )
 
 newtype LocalTxSubmissionCacheSettings = LocalTxSubmissionCacheSettings
@@ -155,11 +158,11 @@ newtype LocalTxSubmissionCacheSettings = LocalTxSubmissionCacheSettings
   deriving stock Show
 
 $( deriveFromJSON
-    defaultOptions
-      { fieldLabelModifier = \fldName -> case drop 3 fldName of x : xs -> toLower x : xs; [] -> []
-      , sumEncoding = UntaggedValue
-      }
-    ''LocalTxSubmissionCacheSettings
+     defaultOptions
+       { fieldLabelModifier = \fldName -> case drop 3 fldName of x : xs -> toLower x : xs; [] -> []
+       , sumEncoding = UntaggedValue
+       }
+     ''LocalTxSubmissionCacheSettings
  )
 
 {- | Reconnect/timeout tuning for the 'GYUtxoRpc' connection. Plain numeric
@@ -188,18 +191,19 @@ data GYUtxoRpcRetryConfig = GYUtxoRpcRetryConfig
   , urrcKeepAlivePingIntervalSec :: !(Maybe Double)
   -- ^ HTTP/2 keepalive PING interval, rounded up to whole seconds.
   , urrcIdleTimeoutSec :: !(Maybe Double)
-  -- ^ How long a connection may stay silent, pings included, before it is
-  -- closed. Healthy idle connections answer the pings and stay open.
-  -- Without this and the ping interval, keep-alive is off.
+  {- ^ How long a connection may stay silent, pings included, before it is
+  closed. Healthy idle connections answer the pings and stay open.
+  Without this and the ping interval, keep-alive is off.
+  -}
   }
   deriving stock Show
 
 $( deriveFromJSON
-    defaultOptions
-      { fieldLabelModifier = \fldName -> case drop 4 fldName of x : xs -> toLower x : xs; [] -> []
-      , sumEncoding = UntaggedValue
-      }
-    ''GYUtxoRpcRetryConfig
+     defaultOptions
+       { fieldLabelModifier = \fldName -> case drop 4 fldName of x : xs -> toLower x : xs; [] -> []
+       , sumEncoding = UntaggedValue
+       }
+     ''GYUtxoRpcRetryConfig
  )
 
 {- | Exponential backoff that grows from @(lo, hi)@ by @exponent@ each
@@ -248,7 +252,7 @@ keepAliveSettings mInterval mLimit = case (mInterval, mLimit) of
   wholeSeconds = max 1 . ceiling
 
 {- |
-The supported providers. The options are:
+The supported providers for layer 1. The options are:
 
 - Local node.socket along with Kupo
 - Ogmios node instance along with Kupo
@@ -266,7 +270,7 @@ In JSON format, this essentially corresponds to:
 
 The constructor tags don't need to appear in the JSON.
 -}
-data GYCoreProviderInfo
+data GYLayer1ProviderInfo
   = GYNodeKupo {cpiSocketPath :: !FilePath, cpiKupoUrl :: !Text, cpiMempoolCache :: !(Maybe MempoolCacheSettings), cpiLocalTxSubmissionCache :: !(Maybe LocalTxSubmissionCacheSettings)}
   | GYOgmiosKupo {cpiOgmiosUrl :: !Text, cpiKupoUrl :: !Text, cpiMempoolCache :: !(Maybe MempoolCacheSettings), cpiLocalTxSubmissionCache :: !(Maybe LocalTxSubmissionCacheSettings)}
   | GYMaestro {cpiMaestroToken :: !(Confidential Text), cpiTurboSubmit :: !(Maybe Bool)}
@@ -277,7 +281,7 @@ data GYCoreProviderInfo
 -- Ends the declaration group, so that the splice below can see the type.
 $(pure [])
 
-instance FromJSON GYCoreProviderInfo where
+instance FromJSON GYLayer1ProviderInfo where
   parseJSON (Object o)
     | KeyMap.member "blockfrostKey" o =
         fail
@@ -286,35 +290,69 @@ instance FromJSON GYCoreProviderInfo where
           \or a different provider"
   parseJSON v =
     $( mkParseJSON
-        defaultOptions
-          { fieldLabelModifier = \fldName -> case drop 3 fldName of x : xs -> toLower x : xs; [] -> []
-          , sumEncoding = UntaggedValue
-          }
-        ''GYCoreProviderInfo
+         defaultOptions
+           { fieldLabelModifier = \fldName -> case drop 3 fldName of x : xs -> toLower x : xs; [] -> []
+           , sumEncoding = UntaggedValue
+           }
+         ''GYLayer1ProviderInfo
      )
       v
+
+{- |
+The supported providers for layer 2. There is one:
+
+- Hydra head node along with a Kupo that follows the head. What these do not provide comes from the layer 1 provider.
+
+In JSON format, this essentially corresponds to:
+
+= { hydraHeadNodeUrl: string, hydraKupoUrl: string, layer1ProviderInfo: GYLayer1ProviderInfo }
+
+The constructor tags don't need to appear in the JSON.
+-}
+data GYLayer2ProviderInfo
+  = GYHydraNodeKupo {l2piHydraHeadNodeUrl :: !Text, l2piHydraKupoUrl :: !Text, l2piLayer1ProviderInfo :: !GYLayer1ProviderInfo}
+  deriving stock Show
+
+$( deriveFromJSON
+     defaultOptions
+       { fieldLabelModifier = \fldName -> case drop 4 fldName of x : xs -> toLower x : xs; [] -> []
+       , sumEncoding = UntaggedValue
+       }
+     ''GYLayer2ProviderInfo
+ )
+
+-- | The provider to use, for layer 1 or for layer 2. In JSON, it looks like the provider itself.
+data GYCoreProviderInfo
+  = GYCoreLayer1ProviderInfo GYLayer1ProviderInfo
+  | GYCoreLayer2ProviderInfo GYLayer2ProviderInfo
+  deriving stock Show
+
+instance FromJSON GYCoreProviderInfo where
+  parseJSON v = case v of
+    Object o | KeyMap.member "hydraHeadNodeUrl" o -> GYCoreLayer2ProviderInfo <$> parseJSON v
+    _anyOther -> GYCoreLayer1ProviderInfo <$> parseJSON v
 
 coreProviderIO :: FilePath -> IO GYCoreProviderInfo
 coreProviderIO = readJSON
 
 isNodeKupo :: GYCoreProviderInfo -> Bool
-isNodeKupo GYNodeKupo {} = True
+isNodeKupo (GYCoreLayer1ProviderInfo GYNodeKupo {}) = True
 isNodeKupo _ = False
 
 isOgmiosKupo :: GYCoreProviderInfo -> Bool
-isOgmiosKupo GYOgmiosKupo {} = True
+isOgmiosKupo (GYCoreLayer1ProviderInfo GYOgmiosKupo {}) = True
 isOgmiosKupo _ = False
 
 isMaestro :: GYCoreProviderInfo -> Bool
-isMaestro GYMaestro {} = True
+isMaestro (GYCoreLayer1ProviderInfo GYMaestro {}) = True
 isMaestro _ = False
 
 isBlockfrost :: GYCoreProviderInfo -> Bool
-isBlockfrost GYBlockfrostCustom {} = True
+isBlockfrost (GYCoreLayer1ProviderInfo GYBlockfrostCustom {}) = True
 isBlockfrost _ = False
 
 isUtxoRpc :: GYCoreProviderInfo -> Bool
-isUtxoRpc GYUtxoRpc {} = True
+isUtxoRpc (GYCoreLayer1ProviderInfo GYUtxoRpc {}) = True
 isUtxoRpc _ = False
 
 findMaestroTokenAndNetId :: [GYCoreConfig] -> IO (Text, GYNetworkId)
@@ -325,7 +363,7 @@ findMaestroTokenAndNetId configs = do
     Just conf -> do
       let netId = cfgNetworkId conf
       case cfgCoreProvider conf of
-        GYMaestro (Confidential token) _ -> return (token, netId)
+        GYCoreLayer1ProviderInfo (GYMaestro (Confidential token) _) -> return (token, netId)
         _ -> throwIO $ userError "Missing Maestro Token"
 
 {- |
@@ -349,10 +387,10 @@ data GYCoreConfig = GYCoreConfig
   deriving stock Show
 
 $( deriveFromJSON
-    defaultOptions
-      { fieldLabelModifier = \fldName -> case drop 3 fldName of x : xs -> toLower x : xs; [] -> []
-      }
-    ''GYCoreConfig
+     defaultOptions
+       { fieldLabelModifier = \fldName -> case drop 3 fldName of x : xs -> toLower x : xs; [] -> []
+       }
+     ''GYCoreConfig
  )
 
 coreConfigIO :: FilePath -> IO GYCoreConfig
@@ -366,16 +404,40 @@ nodeConnectInfo :: FilePath -> GYNetworkId -> Api.LocalNodeConnectInfo
 nodeConnectInfo path netId = Node.networkIdToLocalNodeConnectInfo netId path
 
 withCfgProviders :: GYCoreConfig -> GYLogNamespace -> (GYProviders -> IO a) -> IO a
-withCfgProviders
+withCfgProviders config ns f = case cfgCoreProvider config of
+  GYCoreLayer1ProviderInfo l1 -> withLayer1Providers l1 id config ns f
+  GYCoreLayer2ProviderInfo (GYHydraNodeKupo headNodeUrl kupoUrl l1) -> do
+    hEnv <- HydraApi.newHydraApiEnv $ Text.unpack headNodeUrl
+    kEnv <- KupoApi.newKupoApiEnv $ Text.unpack kupoUrl
+    let inHead providers =
+          providers
+            { gyGetParameters = (gyGetParameters providers) {gyGetProtocolParameters' = HydraApi.hydraProtocolParameters hEnv}
+            , gyQueryUTxO = KupoApi.kupoQueryUtxo kEnv
+            , gyLookupDatum = KupoApi.kupoLookupDatum kEnv
+            , gySubmitTx = HydraApi.hydraSubmitTx hEnv
+            , gyAwaitTxConfirmed = KupoApi.kupoAwaitTxConfirmed kEnv
+            }
+    withLayer1Providers l1 inHead config ns f
+
+withLayer1Providers ::
+  GYLayer1ProviderInfo ->
+  -- | What to replace in the providers.
+  (GYProviders -> GYProviders) ->
+  GYCoreConfig ->
+  GYLogNamespace ->
+  (GYProviders -> IO a) ->
+  IO a
+withLayer1Providers
+  layer1Provider
+  adapt
   GYCoreConfig
-    { cfgCoreProvider
-    , cfgNetworkId
+    { cfgNetworkId
     , cfgLogging
     , cfgLogTiming
     }
   ns
   f =
-    case cfgCoreProvider of
+    case layer1Provider of
       GYNodeKupo path kupoUrl mmempoolCache mlocalTxSubCache -> do
         let info = nodeConnectInfo path cfgNetworkId
         kEnv <- KupoApi.newKupoApiEnv $ Text.unpack kupoUrl
@@ -503,7 +565,7 @@ withCfgProviders
             , gyLog'
             }
       GYBlockfrostCustom url mkey -> do
-        let key = maybe "" id $ coerce mkey
+        let key = fromMaybe "" $ coerce mkey
             proj = Blockfrost.networkIdToProjectCustom url key
         blockfrostSlotActions <- makeSlotActions slotCachingTime $ Blockfrost.blockfrostGetSlotOfCurrentBlock proj
         blockfrostGetParams <-
@@ -599,7 +661,7 @@ withCfgProviders
                 }
             f' = if cfgLogTiming == Just True then f . logTiming else f
 
-        e <- try $ f' $ mkProviders gyLog'
+        e <- try $ f' $ adapt $ mkProviders gyLog'
 
         case e of
           Right a ->

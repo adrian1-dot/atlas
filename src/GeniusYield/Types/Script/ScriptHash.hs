@@ -11,6 +11,7 @@ module GeniusYield.Types.Script.ScriptHash (
   scriptHashToApi,
   scriptHashToLedger,
   scriptHashFromLedger,
+  apiHashFromPlutus,
   apiHashToPlutus,
   scriptHashFromPlutus,
   scriptHashToPlutus,
@@ -84,6 +85,9 @@ scriptHashFromLedger = Api.fromShelleyScriptHash >>> scriptHashFromApi
 
 apiHashToPlutus :: Api.ScriptHash -> PlutusV1.ScriptHash
 apiHashToPlutus h = PlutusV1.ScriptHash $ PlutusTx.toBuiltin $ Api.serialiseToRawBytes h
+
+apiHashFromPlutus :: PlutusV1.ScriptHash -> Either Api.SerialiseAsRawBytesError Api.ScriptHash
+apiHashFromPlutus (PlutusV1.ScriptHash hash) = Api.deserialiseFromRawBytes Api.AsScriptHash $ PlutusTx.fromBuiltin hash
 
 scriptHashToPlutus :: GYScriptHash -> PlutusV1.ScriptHash
 scriptHashToPlutus = scriptHashToApi >>> apiHashToPlutus

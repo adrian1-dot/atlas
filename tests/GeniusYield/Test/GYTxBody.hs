@@ -3,6 +3,7 @@ module GeniusYield.Test.GYTxBody (
   buildOwnUtxos,
   alwaysSucceedsV3,
   alwaysSucceedsV4,
+  feeConwayParams,
   feeDijkstraParams,
   feeProtocolParams,
   gyTxBodyTests,
@@ -403,47 +404,47 @@ dijkstraLedgerTests =
         <> [("simple script with a guard", GYSimpleScript $ RequireAllOf [RequireGuard $ GYPaymentCredentialByScript mockScriptHash]) | era == GYDijkstra]
   ]
     <> [ testCase ("A script that an output carries is not in the witnesses: " <> show era) $ do
-          body <- buildOn feeDijkstraParams era mintAndCreate
-          witnessScripts body @?= 0
+           body <- buildOn feeDijkstraParams era mintAndCreate
+           witnessScripts body @?= 0
        | era <- [GYConway, GYDijkstra]
        ]
     <> [ testCase ("A script that " <> place <> " carries: " <> name) $ do
-          body <- build params era parts
-          witnessScripts body @?= expected
+           body <- build params era parts
+           witnessScripts body @?= expected
        | (name, params, era) <-
-          [ ("Conway ledger", feeProtocolParams, GYConway)
-          , ("Dijkstra ledger, Conway format", DijkstraProtocolParameters feeDijkstraParams, GYConway)
-          , ("Dijkstra ledger, Dijkstra format", DijkstraProtocolParameters feeDijkstraParams, GYDijkstra)
-          ]
+           [ ("Conway ledger", feeProtocolParams, GYConway)
+           , ("Dijkstra ledger, Conway format", DijkstraProtocolParameters feeDijkstraParams, GYConway)
+           , ("Dijkstra ledger, Dijkstra format", DijkstraProtocolParameters feeDijkstraParams, GYDijkstra)
+           ]
        , (place, parts, expected) <-
-          [ ("a reference input", mintOnly {partsRefIns = utxosFromList [scriptUtxo]}, 0)
-          , ("a spent input", mintOnly {partsIns = [utxoToTxInDetailed scriptUtxo GYTxInWitnessKey]}, 0)
-          , ("the fee UTxO", mintOnly {partsConfig = def {gytxecFeeUtxo = Just scriptUtxo}}, 0)
-          , ("no input", mintOnly, 1)
-          , ("a reference input that a mapper removes", mintOnly {partsRefIns = utxosFromList [scriptUtxo], partsConfig = def {gytxecPreBodyContentMapper = const $ Exp.setTxInsReference $ Exp.TxInsReference [] Set.empty}}, 1)
-          ]
+           [ ("a reference input", mintOnly {partsRefIns = utxosFromList [scriptUtxo]}, 0)
+           , ("a spent input", mintOnly {partsIns = [utxoToTxInDetailed scriptUtxo GYTxInWitnessKey]}, 0)
+           , ("the fee UTxO", mintOnly {partsConfig = def {gytxecFeeUtxo = Just scriptUtxo}}, 0)
+           , ("no input", mintOnly, 1)
+           , ("a reference input that a mapper removes", mintOnly {partsRefIns = utxosFromList [scriptUtxo], partsConfig = def {gytxecPreBodyContentMapper = const $ Exp.setTxInsReference $ Exp.TxInsReference [] Set.empty}}, 1)
+           ]
        ]
     <> [ testCase "A script that an output carries is not in the witnesses: provider without Dijkstra parameters" $ do
-          let params = ConwayProtocolParameters $ feeConwayParams & Ledger.ppProtocolVersionL .~ Ledger.ProtVer (natVersion @12) 0
-          body <- either (assertFailure . show) pure =<< buildPartsWith params mintAndCreate
-          witnessScripts body @?= 0
+           let params = ConwayProtocolParameters $ feeConwayParams & Ledger.ppProtocolVersionL .~ Ledger.ProtVer (natVersion @12) 0
+           body <- either (assertFailure . show) pure =<< buildPartsWith params mintAndCreate
+           witnessScripts body @?= 0
        , testCase "A Conway ledger needs that script in the witnesses" $ do
-          body <- either (assertFailure . show) pure =<< buildParts mintAndCreate
-          witnessScripts body @?= 1
+           body <- either (assertFailure . show) pure =<< buildParts mintAndCreate
+           witnessScripts body @?= 1
        , testCase "The bytes of a sub-transaction stay the same" $ do
-          (tx, subTx) <- withSubTransaction . unsignedTx <$> buildDijkstra emptyParts
-          simplified <- either (assertFailure . show) pure $ simplifyTxCbor tx
-          assertBool (txToHex simplified) $ subTx `BS.isInfixOf` txToCBOR simplified
+           (tx, subTx) <- withSubTransaction . unsignedTx <$> buildDijkstra emptyParts
+           simplified <- either (assertFailure . show) pure $ simplifyTxCbor tx
+           assertBool (txToHex simplified) $ subTx `BS.isInfixOf` txToCBOR simplified
        , testCase "The signatures of a witness set with a Plutus V4 script are read" $ do
-          let signature = "8258206400a17ee58ce12a54c6edb7b964f0eb217e00dac75f2a47eccb6eedd02809a4584048bfa2dbf21514cafd1425b0072c67dd09cce82f5688169cff4761ca47e6557371ecc1ccbadde231dee179cf17d9dac29a61ac64ff9ef2dbd94968ec26301801"
-          expected <- either assertFailure pure $ txWitFromHexBS $ "a100d9010281" <> signature
-          txWitFromHexBS ("a200d9010281" <> signature <> "08d901028146450101002499") @?= Right expected
+           let signature = "8258206400a17ee58ce12a54c6edb7b964f0eb217e00dac75f2a47eccb6eedd02809a4584048bfa2dbf21514cafd1425b0072c67dd09cce82f5688169cff4761ca47e6557371ecc1ccbadde231dee179cf17d9dac29a61ac64ff9ef2dbd94968ec26301801"
+           expected <- either assertFailure pure $ txWitFromHexBS $ "a100d9010281" <> signature
+           txWitFromHexBS ("a200d9010281" <> signature <> "08d901028146450101002499") @?= Right expected
        , testCase "The size of a simple script is that of its Conway encoding" $
-          scriptSize (GYSimpleScript plain) @?= BS.length (Api.serialiseToCBOR $ Api.SimpleScript $ simpleScriptToApi plain)
+           scriptSize (GYSimpleScript plain) @?= BS.length (Api.serialiseToCBOR $ Api.SimpleScript $ simpleScriptToApi plain)
        , testCase "Something that is no transaction in either format" $
-          case txFromCBOR "\x80" of
-            Left _ -> pure ()
-            Right tx -> assertFailure $ txToHex tx
+           case txFromCBOR "\x80" of
+             Left _ -> pure ()
+             Right tx -> assertFailure $ txToHex tx
        ]
  where
   plain = RequireAllOf [RequireTimeAfter $ slotFromWord64 1_000, RequireMOf 1 [RequireSignature $ fromPubKeyHash $ fromJust $ addressToPubKeyHash mockOutAddress, RequireAnyOf []]]
@@ -483,58 +484,58 @@ dijkstraFeatureTests :: [TestTree]
 dijkstraFeatureTests =
   concat [[refused name parts, testCase ("Accepted in the Dijkstra format: " <> name) $ buildsDijkstraTx parts] | (name, parts) <- dijkstraFeatureExamples]
     <> [ testCase "A direct deposit is paid by the wallet" $ do
-          without <- buildDijkstra emptyParts
-          with <- buildDijkstra emptyParts {partsFeatures = mempty {gytxdfDirectDeposits = Map.singleton v4StakeAddress 3_000_000}}
-          spent with - spent without @?= 3_000_000
+           without <- buildDijkstra emptyParts
+           with <- buildDijkstra emptyParts {partsFeatures = mempty {gytxdfDirectDeposits = Map.singleton v4StakeAddress 3_000_000}}
+           spent with - spent without @?= 3_000_000
        , testCase "A Plutus guard needs collateral" $ do
-          body <- buildDijkstra emptyParts {partsFeatures = guardedBy $ GYBuildPlutusScript v4Script}
-          txBodyCollateral body @?= Set.singleton (utxoRef collateralUtxo)
+           body <- buildDijkstra emptyParts {partsFeatures = guardedBy $ GYBuildPlutusScript v4Script}
+           txBodyCollateral body @?= Set.singleton (utxoRef collateralUtxo)
        , testCase "A simple guard needs no collateral" $ do
-          body <- buildDijkstra emptyParts {partsFeatures = guardedBy $ GYBuildSimpleScript $ GYBuildSimpleScriptInlined $ RequireAllOf []}
-          txBodyCollateral body @?= mempty
+           body <- buildDijkstra emptyParts {partsFeatures = guardedBy $ GYBuildSimpleScript $ GYBuildSimpleScriptInlined $ RequireAllOf []}
+           txBodyCollateral body @?= mempty
        , testCase "Combined features" $ do
-          let feature amount redeemer range =
-                mempty
-                  { gytxdfGuards = [(GYBuildPlutusScript v4Script, redeemerFromPlutusData (redeemer :: Integer))]
-                  , gytxdfDirectDeposits = Map.singleton v4StakeAddress amount
-                  , gytxdfAccountBalances = Map.singleton v4StakeAddress range
-                  }
-          -- The first redeemer counts, deposits add up, and a balance must be in both ranges.
-          feature 1 1 (accountBalanceAtLeast 5 <> accountBalanceBelow 20)
-            <> feature 2 2 (accountBalanceAtLeast 10)
-            @?= feature 3 1 (GYAccountBalanceRange (Just 10) (Just 20))
+           let feature amount redeemer range =
+                 mempty
+                   { gytxdfGuards = [(GYBuildPlutusScript v4Script, redeemerFromPlutusData (redeemer :: Integer))]
+                   , gytxdfDirectDeposits = Map.singleton v4StakeAddress amount
+                   , gytxdfAccountBalances = Map.singleton v4StakeAddress range
+                   }
+           -- The first redeemer counts, deposits add up, and a balance must be in both ranges.
+           feature 1 1 (accountBalanceAtLeast 5 <> accountBalanceBelow 20)
+             <> feature 2 2 (accountBalanceAtLeast 10)
+             @?= feature 3 1 (GYAccountBalanceRange (Just 10) (Just 20))
        , testCase "Account balances and those of the ledger" $
-          forM_ [accountBalanceAtLeast 5, accountBalanceBelow 5, accountBalanceExactly 5, accountBalanceExactly 0, accountBalanceAtLeast 5 <> accountBalanceBelow 9] $ \range ->
-            accountBalanceRangeFromLedger (accountBalanceRangeToLedger range) @?= range
+           forM_ [accountBalanceAtLeast 5, accountBalanceBelow 5, accountBalanceExactly 5, accountBalanceExactly 0, accountBalanceAtLeast 5 <> accountBalanceBelow 9] $ \range ->
+             accountBalanceRangeFromLedger (accountBalanceRangeToLedger range) @?= range
        , testCase "An account balance without bounds still asks for a registered account" $
-          accountBalanceRangeFromLedger (accountBalanceRangeToLedger $ GYAccountBalanceRange Nothing Nothing) @?= accountBalanceAtLeast 0
+           accountBalanceRangeFromLedger (accountBalanceRangeToLedger $ GYAccountBalanceRange Nothing Nothing) @?= accountBalanceAtLeast 0
        , testCase "Coin selection covers a direct deposit" $ do
-          Right (ins, _, _) <-
-            balanceTxStep
-              (mockBuildTxEnv @'PlutusV2 [valueFromLovelace 4_000_000, valueFromLovelace 4_000_000])
-              Nothing
-              []
-              []
-              mempty
-              mempty
-              0
-              mempty {gytxdfDirectDeposits = Map.singleton v4StakeAddress 5_000_000}
-              mempty
-              []
-              []
-              GYLargestFirstMultiAsset
-              1_000_000
-          length ins @?= 2
+           Right (ins, _, _) <-
+             balanceTxStep
+               (mockBuildTxEnv @'PlutusV2 [valueFromLovelace 4_000_000, valueFromLovelace 4_000_000])
+               Nothing
+               []
+               []
+               mempty
+               mempty
+               0
+               mempty {gytxdfDirectDeposits = Map.singleton v4StakeAddress 5_000_000}
+               mempty
+               []
+               []
+               GYLargestFirstMultiAsset
+               1_000_000
+           length ins @?= 2
        , testCase "The wallet pays a direct deposit, not the fee UTxO" $ do
-          let feeUtxo = collateralUtxo {utxoRef = txOutRefFromTuple (mockTxId, 7), utxoAddress = mockOutAddress, utxoValue = valueFromLovelace 10_000_000}
-          body <- buildDijkstra emptyParts {partsConfig = def {gytxecFeeUtxo = Just feeUtxo}, partsFeatures = mempty {gytxdfDirectDeposits = Map.singleton v4StakeAddress 3_000_000}}
-          sum [valueAda $ utxoValue utxo | utxo <- utxosToList $ txBodyUTxOs body, utxoAddress utxo == mockOutAddress] @?= 10_000_000 - txBodyFee body
+           let feeUtxo = collateralUtxo {utxoRef = txOutRefFromTuple (mockTxId, 7), utxoAddress = mockOutAddress, utxoValue = valueFromLovelace 10_000_000}
+           body <- buildDijkstra emptyParts {partsConfig = def {gytxecFeeUtxo = Just feeUtxo}, partsFeatures = mempty {gytxdfDirectDeposits = Map.singleton v4StakeAddress 3_000_000}}
+           sum [valueAda $ utxoValue utxo | utxo <- utxosToList $ txBodyUTxOs body, utxoAddress utxo == mockOutAddress] @?= 10_000_000 - txBodyFee body
        , testCase "A guard that is given twice runs once, with the first redeemer" $ do
-          let guard redeemer = (GYBuildPlutusScript v4Script, redeemerFromPlutusData (redeemer :: Integer))
-              guarded guards = txToHex . unsignedTx <$> buildDijkstra emptyParts {partsFeatures = mempty {gytxdfGuards = guards}}
-          twice <- guarded [guard 1, guard 2]
-          once <- guarded [guard 1]
-          twice @?= once
+           let guard redeemer = (GYBuildPlutusScript v4Script, redeemerFromPlutusData (redeemer :: Integer))
+               guarded guards = txToHex . unsignedTx <$> buildDijkstra emptyParts {partsFeatures = mempty {gytxdfGuards = guards}}
+           twice <- guarded [guard 1, guard 2]
+           once <- guarded [guard 1]
+           twice @?= once
        ]
  where
   refused name parts =
@@ -694,7 +695,7 @@ buildParts :: TxParts -> IO (Either GYBuildTxError GYTxBody)
 buildParts = buildPartsWith feeProtocolParams
 
 buildPartsWith :: ApiProtocolParameters -> TxParts -> IO (Either GYBuildTxError GYTxBody)
-buildPartsWith params TxParts {..} =
+buildPartsWith params TxParts {partsValidity = (validFrom, validUntil), ..} =
   buildUnsignedTxBody
     (mockBuildTxEnv [valueFromLovelace 100_000_000]) {gyBTxEnvProtocolParams = params, gyBTxEnvExtraConfiguration = partsConfig, gyBTxEnvCollateral = collateralUtxo {utxoValue = valueFromLovelace 5_000_000}}
     GYLargestFirstMultiAsset
@@ -704,8 +705,8 @@ buildPartsWith params TxParts {..} =
     partsMint
     partsWdrls
     partsCerts
-    (fst partsValidity)
-    (snd partsValidity)
+    validFrom
+    validUntil
     partsSigners
     partsMetadata
     partsVotes

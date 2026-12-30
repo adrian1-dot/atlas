@@ -176,7 +176,7 @@ buildUnsignedTxBody ::
 buildUnsignedTxBody env cstrat insOld outsOld refIns mmint wdrls certs lb ub signers mbTxMetadata vps pps donation features subTxs subTxUtxos =
   case innerBalance of
     Left err -> pure $ Left err
-    Right balance -> withRetries extraLovelaceStart cstrat $ \stepStrat pessimisticFee -> do
+    Right balance -> withRetries (if noFees then 0 else extraLovelaceStart) cstrat $ \stepStrat pessimisticFee -> do
       stepRes <- balanceTxStep selectionEnv mmint wdrls certsFinalised vps pps donation features balance insOld outsOld stepStrat pessimisticFee
       pure $
         first GYBuildTxBalancingError stepRes >>= \(ins, collaterals, outs) ->
@@ -205,6 +205,12 @@ buildUnsignedTxBody env cstrat insOld outsOld refIns mmint wdrls certs lb ub sig
             (length outsOld)
  where
   certsFinalised = finaliseTxCert (gyBTxEnvProtocolParams env) <$> certs
+
+  -- A Hydra head can work without fees. Then there is no need to look for more than what is missing at first.
+  noFees =
+    let pp = conwayProtocolParameters $ gyBTxEnvProtocolParams env
+        AlonzoScripts.Prices {prMem, prSteps} = pp ^. Ledger.ppPricesL
+     in pp ^. ppMinFeeAL == mempty && pp ^. ppMinFeeBL == mempty && Ledger.unboundRational prMem == 0 && Ledger.unboundRational prSteps == 0
 
   -- Each UTxO can be spent only once in the whole bundle.
   env' = env {gyBTxEnvOwnUtxos = utxosRemoveTxOutRefs (Set.fromList $ concatMap subTxTxIns subTxs) $ gyBTxEnvOwnUtxos env}
@@ -862,7 +868,7 @@ makeTransactionBodyAutoBalanceWrapper collaterals ss eh pp poolids utxos body ch
         , exUnitsMem = maxMemory
         } = pp ^. Ledger.ppMaxTxExUnitsL
       maxTxSize = fromIntegral $ pp ^. Ledger.ppMaxTxSizeL
-      units (Api.ExecutionUnits {executionSteps, executionMemory}) = (executionSteps, executionMemory)
+      units Api.ExecutionUnits {executionSteps, executionMemory} = (executionSteps, executionMemory)
       balance content =
         Exp.makeTransactionBodyAutoBalance @era
           ss

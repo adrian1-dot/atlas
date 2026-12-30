@@ -211,7 +211,7 @@ instance (SingGYKeyRoleI kr, Api.SerialiseAsCBOR (GYSigningKeyToApi kr)) => Csv.
   parseField k =
     case Aeson.decode $ LBS.fromStrict k of
       Just v -> pure v
-      Nothing -> fail $ "Error Parsing signingKey from CSV"
+      Nothing -> fail "Error Parsing signingKey from CSV"
 
 {- |
 

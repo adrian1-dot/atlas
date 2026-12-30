@@ -214,9 +214,9 @@ outputToLedger addr value datum mscript = Exp.obtainCommonConstraints (Exp.useEr
     Ledger.mkBasicTxOut (Api.toShelleyAddr $ addressToApi' addr) (Api.toMaryValue $ valueToApi value)
       & Ledger.datumTxOutL
       .~ ( case datum of
-            GYOutDatumNone -> Ledger.NoDatum
-            GYOutDatumHash h -> let Api.ScriptDataHash h' = datumHashToApi h in Ledger.DatumHash h'
-            GYOutDatumInline d -> Ledger.Datum $ Ledger.dataToBinaryData $ Api.toAlonzoData $ datumToApi' d
+             GYOutDatumNone -> Ledger.NoDatum
+             GYOutDatumHash h -> let Api.ScriptDataHash h' = datumHashToApi h in Ledger.DatumHash h'
+             GYOutDatumInline d -> Ledger.Datum $ Ledger.dataToBinaryData $ Api.toAlonzoData $ datumToApi' d
          )
         & Ledger.referenceScriptTxOutL
       .~ maybeToStrictMaybe script

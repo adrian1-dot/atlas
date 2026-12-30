@@ -43,9 +43,9 @@ simpleScriptTests configs =
           simpleScriptHasGuard (RequireAllOf [before, RequireAnyOf [before], RequireMOf 1 [before]]) @?= False
       ]
       <> [ testCase "able to read on-chain simple script" $ do
-            forM_ configs $ \config -> withCfgProviders config mempty $ \provider -> do
-              utxo <- fromJust <$> gyQueryUtxoAtTxOutRef provider "bce517a8353c663e9f19feb3aaf28e7d1ce8579c988a7e86ca60b5527b1bd4e4#0"
-              let sscript = RequireAnyOf [RequireSignature "07fb2b78b3917d3f6bfa3a59de61f3c225cbf0d5564a1cbc6f96d6eb"]
-              assertEqual "Simple script not equal" (Just $ GYSimpleScript sscript) (utxoRefScript utxo)
+             forM_ configs $ \config -> withCfgProviders config mempty $ \provider -> do
+               utxo <- fromJust <$> gyQueryUtxoAtTxOutRef provider "bce517a8353c663e9f19feb3aaf28e7d1ce8579c988a7e86ca60b5527b1bd4e4#0"
+               let sscript = RequireAnyOf [RequireSignature "07fb2b78b3917d3f6bfa3a59de61f3c225cbf0d5564a1cbc6f96d6eb"]
+               assertEqual "Simple script not equal" (Just $ GYSimpleScript sscript) (utxoRefScript utxo)
          | not (null configs)
          ]

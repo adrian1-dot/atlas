@@ -20,6 +20,8 @@ configTests =
     , testCase "core-maestro" $ testParseResult isMaestro "core-maestro.json"
     , testCase "core-blockfrost" $ testParseResult isBlockfrost "core-blockfrost.json"
     , testCase "core-blockfrost without a key" $ testParseResult isBlockfrost "core-blockfrost-no-key.json"
+    , testCase "core-blockfrost-custom" $ testParseResult isBlockfrost "core-blockfrost-custom.json"
+    , testCase "core-hydra" $ testParseResult (\case GYCoreLayer2ProviderInfo (GYHydraNodeKupo "http://localhost:4001" "http://localhost:1442" GYOgmiosKupo {}) -> True; _ -> False) "core-hydra.json"
     , testCase "core-utxorpc" $ testParseResult isUtxoRpc "core-utxorpc.json"
     , testCase "A config for the hosted Blockfrost service says what to use instead" $
         case eitherDecodeStrict @GYCoreProviderInfo "{\"blockfrostKey\": \"QED\"}" of

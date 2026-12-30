@@ -3,6 +3,7 @@ module GeniusYield.Test.Providers.UtxoRpc (
 ) where
 
 import Control.Exception (try)
+import Control.Lens ((?~))
 import Control.Monad (forM_)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
@@ -92,7 +93,7 @@ bigIntTests =
     ]
  where
   mkBigInt :: PC.BigInt'BigInt -> PC.BigInt
-  mkBigInt v = defMessage & PCF.maybe'bigInt .~ Just v
+  mkBigInt v = defMessage & PCF.maybe'bigInt ?~ v
 
 --------------------------------------------------------------------------------
 -- Address
@@ -157,9 +158,9 @@ datumTests =
         convertDatum
           ( defMessage
               & PCF.maybe'payload
-              .~ Just defMessage
-              & PCF.originalCbor
-              .~ mockDatumCbor
+              ?~ defMessage
+                & PCF.originalCbor
+                .~ mockDatumCbor
           )
           @?= Right (GYOutDatumInline mockDatum)
     ]
@@ -190,7 +191,7 @@ scriptTests =
     ]
  where
   mkScript :: PC.Script'Script -> PC.Script
-  mkScript v = defMessage & PCF.maybe'script .~ Just v
+  mkScript v = defMessage & PCF.maybe'script ?~ v
 
 --------------------------------------------------------------------------------
 -- Native script
@@ -221,7 +222,7 @@ nativeScriptTests =
     ]
  where
   mkNative :: PC.NativeScript'NativeScript -> PC.NativeScript
-  mkNative v = defMessage & PCF.maybe'nativeScript .~ Just v
+  mkNative v = defMessage & PCF.maybe'nativeScript ?~ v
 
 --------------------------------------------------------------------------------
 -- TxOutput
@@ -262,7 +263,7 @@ txOutputTests =
               , utxoRefScript = Nothing
               }
     , testCase "With ref script" $
-        convertTxOutput mockTxOutRef (mkTxOutput 0 [] Nothing (Just $ defMessage & PCF.maybe'script .~ Just (PC.Script'PlutusV2 mockScriptBytes)))
+        convertTxOutput mockTxOutRef (mkTxOutput 0 [] Nothing (Just $ defMessage & PCF.maybe'script ?~ PC.Script'PlutusV2 mockScriptBytes))
           @?= Right
             GYUTxO
               { utxoRef = mockTxOutRef
@@ -286,15 +287,15 @@ txOutputTests =
                 Just defMessage
     , testCase "Other scripts still come from the answer" $ do
         convertUtxoData (mkItem mempty $ Just mockPubkeyNativeScript) @?= convertTxOutput mockTxOutRef (mkTxOutput 0 [] Nothing $ Just $ native mockPubkeyNativeScript)
-        let plutus = defMessage & PCF.maybe'script .~ Just (PC.Script'PlutusV4 mockScriptBytes)
+        let plutus = defMessage & PCF.maybe'script ?~ PC.Script'PlutusV4 mockScriptBytes
         (utxoRefScript <$> convertUtxoData (mkItemWith (serialised $ GYPlutusScript $ scriptFromSerialisedScript @'PlutusV4 $ SBS.toShort mockScriptBytes) $ Just plutus))
           @?= Right (Just $ GYPlutusScript $ scriptFromSerialisedScript @'PlutusV4 $ SBS.toShort mockScriptBytes)
     ]
  where
   guarded = RequireAllOf [RequireGuard $ GYPaymentCredentialByKey "966e394a544f242081e41d1965137b1bb412ac230d40ed5407821c37", RequireTimeAfter $ slotFromApi 7]
 
-  mkNative v = defMessage & PCF.maybe'nativeScript .~ Just v
-  native v = defMessage & PCF.maybe'script .~ Just (PC.Script'Native v)
+  mkNative v = defMessage & PCF.maybe'nativeScript ?~ v
+  native v = defMessage & PCF.maybe'script ?~ PC.Script'Native v
 
   mkItem bytes = mkItemWith bytes . fmap native
 
@@ -306,7 +307,7 @@ txOutputTests =
       & PQF.txoRef
       .~ convertTxOutRef mockTxOutRef
       & PQF.maybe'parsedState
-      .~ Just (PQ.AnyUtxoData'Cardano $ mkTxOutput 0 [] Nothing script)
+      ?~ PQ.AnyUtxoData'Cardano (mkTxOutput 0 [] Nothing script)
 
   serialised :: GYAnyScript -> ByteString
   serialised script =
@@ -320,7 +321,7 @@ txOutputTests =
       & PCF.address
       .~ convertAddressToBytes mockAddress
       & PCF.coin
-      .~ (defMessage & PCF.maybe'bigInt .~ Just (PC.BigInt'Int $ fromIntegral lovelace))
+      .~ (defMessage & PCF.maybe'bigInt ?~ PC.BigInt'Int (fromIntegral lovelace))
       & PCF.assets
       .~ multiassets
       & PCF.maybe'datum
@@ -442,10 +443,10 @@ mockMultiassetNamed tokenName =
     .~ mockPolicyIdBytes
     & PCF.assets
     .~ [ defMessage
-          & PCF.name
-          .~ tokenName
-          & PCF.outputCoin
-          .~ (defMessage & PCF.maybe'bigInt .~ Just (PC.BigInt'Int 1000))
+           & PCF.name
+           .~ tokenName
+           & PCF.outputCoin
+           .~ (defMessage & PCF.maybe'bigInt ?~ PC.BigInt'Int 1000)
        ]
 
 mockDatumHashBytes :: ByteString
@@ -479,7 +480,7 @@ mockPubkeyNativeScript :: PC.NativeScript
 mockPubkeyNativeScript =
   defMessage
     & PCF.maybe'nativeScript
-    .~ Just (PC.NativeScript'ScriptPubkey mockKeyHashBytes)
+    ?~ PC.NativeScript'ScriptPubkey mockKeyHashBytes
 
 mockNativeScriptList :: PC.NativeScriptList
 mockNativeScriptList =

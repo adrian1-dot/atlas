@@ -29,6 +29,10 @@
     * Support for the stake address information of Ogmios 6.14. Older versions of Ogmios no longer work for this query.
     * `BlockfrostProviderException`, `KupoProviderException` and `MaestroProviderException` are exported.
     * Maestro: looking up the UTxOs of an empty list of addresses or payment credentials returns none, instead of failing.
+    * A provider for Hydra heads, `GeniusYield.Providers.Hydra`. Configure it with `hydraHeadNodeUrl`, `hydraKupoUrl` and `layer1ProviderInfo`. It has not been tested against a head with this version of the ledger yet.
+    * `GYCoreProviderInfo` is now either `GYCoreLayer1ProviderInfo` or `GYCoreLayer2ProviderInfo`. The former constructors moved to `GYLayer1ProviderInfo`, so wrap them in `GYCoreLayer1ProviderInfo`. The JSON configs stay the same.
+    * When the protocol parameters have no fees, the builder no longer looks for extra ada at first.
+    * `apiHashFromPlutus`.
 * `obtainTxBodyContentBuildTx` throws the new `GYUnsupportedTxBodyContent` for a transaction with Plutus scripts in its auxiliary data, because it would lose them.
 * A script is left out of the witnesses if an input or a reference input of the transaction carries it too. Before, the network rejected such a transaction, for example one that mints with the script itself and spends with it by reference. The fee still counts it.
 * `makeGetParameters` keeps new protocol parameters only from the first block of an epoch on. Before, it could keep those of the last epoch for a whole epoch.
