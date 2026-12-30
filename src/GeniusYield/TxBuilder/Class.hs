@@ -89,6 +89,9 @@ module GeniusYield.TxBuilder.Class (
   mustHaveVotingProcedures,
   mustHaveProposalProcedure,
   mustHaveProposalProcedures,
+  mustBeGuardedBy,
+  mustHaveDirectDeposit,
+  mustHaveAccountBalance,
   mustMint,
   mustHaveWithdrawal,
   mustHaveCertificate,
@@ -113,7 +116,6 @@ import Cardano.Api.Experimental qualified as Exp
 import Cardano.Api.Experimental.Tx qualified as Exp
 import Cardano.Api.Ledger qualified as Ledger
 import Cardano.Ledger.Api qualified as Ledger
-import Cardano.Ledger.Keys qualified as Ledger (coerceKeyRole)
 import Control.Lens ((^.))
 import Control.Monad.Except (MonadError (..), liftEither)
 import Control.Monad.IO.Class (MonadIO (..))
@@ -140,7 +142,7 @@ import GHC.Stack (withFrozenCallStack)
 import GeniusYield.Imports hiding (toList)
 import GeniusYield.Transaction
 import GeniusYield.Transaction.BodyContent
-import GeniusYield.Transaction.Common (GYTxExtraConfiguration)
+import GeniusYield.Transaction.Common (GYTxDijkstraFeatures (..), GYTxExtraConfiguration)
 import GeniusYield.TxBuilder.Common
 import GeniusYield.TxBuilder.Errors
 import GeniusYield.TxBuilder.Query.Class
@@ -868,6 +870,28 @@ mustHaveProposalProcedure pp w = mustHaveProposalProcedures [(pp, w)]
 mustHaveProposalProcedures :: VersionIsGreaterOrEqual v 'PlutusV3 => [(GYProposalProcedurePB, GYTxBuildWitness v)] -> GYTxSkeleton v
 mustHaveProposalProcedures pps = emptyGYTxSkeleton {gytxProposalProcedures = GYTxSkeletonProposalProcedures pps}
 
+{- | The script must approve the transaction, although it neither spends nor mints anything. The redeemer is not used for a simple script.
+
+Needs the Dijkstra format, see 'GeniusYield.Transaction.Common.gytxecEra'. In that format, 'mustBeSignedBy' makes a key a guard.
+-}
+mustBeGuardedBy :: VersionIsGreaterOrEqual v 'PlutusV4 => GYBuildScript v -> GYRedeemer -> GYTxSkeleton v
+mustBeGuardedBy script redeemer = mustHaveDijkstraFeatures mempty {gytxdfGuards = [(script, redeemer)]}
+
+-- | Puts lovelace into the account of a stake address, which must be registered, at the latest by this transaction. Needs the Dijkstra format, see 'GeniusYield.Transaction.Common.gytxecEra'.
+mustHaveDirectDeposit :: VersionIsGreaterOrEqual v 'PlutusV4 => GYStakeAddress -> Natural -> GYTxSkeleton v
+mustHaveDirectDeposit _ 0 = mempty
+mustHaveDirectDeposit addr amount = mustHaveDijkstraFeatures mempty {gytxdfDirectDeposits = Map.singleton addr amount}
+
+{- | The network only accepts the transaction if the account of the stake address holds an amount in this range, before the withdrawals, certificates and deposits of the transaction. The stake address must be registered already, whatever the range.
+
+Needs the Dijkstra format, see 'GeniusYield.Transaction.Common.gytxecEra'.
+-}
+mustHaveAccountBalance :: VersionIsGreaterOrEqual v 'PlutusV4 => GYStakeAddress -> GYAccountBalanceRange -> GYTxSkeleton v
+mustHaveAccountBalance addr range = mustHaveDijkstraFeatures mempty {gytxdfAccountBalances = Map.singleton addr range}
+
+mustHaveDijkstraFeatures :: VersionIsGreaterOrEqual v 'PlutusV4 => GYTxDijkstraFeatures v -> GYTxSkeleton v
+mustHaveDijkstraFeatures features = emptyGYTxSkeleton {gytxDijkstraFeatures = GYTxSkeletonDijkstraFeatures features}
+
 mustMint :: GYBuildScript v -> GYRedeemer -> GYTokenName -> Integer -> GYTxSkeleton v
 mustMint _ _ _ 0 = mempty
 mustMint p r tn n = emptyGYTxSkeleton {gytxMint = Map.singleton p (Map.singleton tn n, r)}
@@ -1071,7 +1095,7 @@ obtainTxBodyContentBuildTx txBody = fst <$> obtainTxBodyContentBuildTx' txBody
 
 __CAUTION__: This does not account for voting procedures and proposal procedures present inside the original transaction, nor for its network id.
 
-Throws 'GYUnsupportedTxBodyContent' if the transaction has Plutus scripts in its auxiliary data, or something from the Dijkstra era that is not supported yet: script guards, required top-level guards, direct deposits, conditions on account balances, or sub-transactions.
+Throws 'GYUnsupportedTxBodyContent' if the transaction has Plutus scripts in its auxiliary data, or something from the Dijkstra era that is not supported yet: required top-level guards, sub-transactions, or conditions on account balances before the sub-transactions.
 A transaction that runs a script which only its own outputs carry throws 'GYNoScriptForHash'.
 -}
 obtainTxBodyContentBuildTx' :: forall m. GYTxSpecialQueryMonad m => GYTxBody -> m (GYTxBodyContent, GYUTxOs)
@@ -1094,13 +1118,10 @@ rebuildTxBodyContent era pp tx@(Exp.UnsignedTx ltx) = Exp.obtainCommonConstraint
       refRefs = map txOutRefFromApi bvInsReference
       noUtxoAt = throwError . GYQueryUTxOException . GYNoUtxoAtRef
       unsupported = throwError . GYObtainTxBodyContentException . GYUnsupportedTxBodyContent
-      keyGuards = [CApi.PaymentKeyHash $ Ledger.coerceKeyRole kh | Ledger.KeyHashObj kh <- bvGuards]
 
   unless (null bvAuxPlutusScripts) $ unsupported "Plutus scripts in the auxiliary data"
-  when (length keyGuards < length bvGuards) $ unsupported "script guards"
   unless (Map.null bvRequiredTopLevelGuards) $ unsupported "required top-level guards"
-  unless (bvDirectDeposits == mempty) $ unsupported "direct deposits"
-  unless (null (Ledger.unAccountBalanceIntervals bvAccountBalanceIntervals) && null (Ledger.unAccountBalanceIntervals ttvStartingAccountBalanceIntervals)) $ unsupported "conditions on account balances"
+  unless (null $ Ledger.unAccountBalanceIntervals ttvStartingAccountBalanceIntervals) $ unsupported "conditions on account balances before the sub-transactions"
   unless (null ttvSubTransactions) $ unsupported "sub-transactions"
 
   -- Redeemers point to inputs by their position in the transaction, so none may be missing and the provider's order does not count.
@@ -1160,6 +1181,17 @@ rebuildTxBodyContent era pp tx@(Exp.UnsignedTx ltx) = Exp.obtainCommonConstraint
       GYBuildPlutusScript _ -> redeemerFor $ CApi.ScriptWitnessIndexMint ix
     (policy,) . (assets,) <$> supported (mintingWitnessToExp @era script redeemer)
 
+  -- Key guards need no witness, but they count for the positions that redeemers point to.
+  guardEntries <- forM (zip [0 ..] bvGuards) $ \(ix, cred) -> case cred of
+    Ledger.KeyHashObj _ -> pure (cred, Nothing)
+    Ledger.ScriptHashObj sh -> do
+      script <- scriptFor $ scriptHashFromLedger sh
+      redeemer <- case script of
+        GYBuildSimpleScript _ -> pure unitRedeemer
+        GYBuildPlutusScript _ -> redeemerFor $ CApi.ScriptWitnessIndexGuarding ix
+      (cred,) . Just <$> supported (guardWitnessToExp @era script redeemer)
+  guards <- either (unsupported . Txt.pack . show) pure $ Exp.mkTxGuards guardEntries
+
   let outDatumHashes = Set.fromList [h | Exp.TxOut out <- bvOuts, Ledger.DatumHash h <- [out ^. Ledger.datumTxOutL]]
       content =
         Exp.defaultTxBodyContent
@@ -1175,7 +1207,10 @@ rebuildTxBodyContent era pp tx@(Exp.UnsignedTx ltx) = Exp.obtainCommonConstraint
           & maybe id Exp.setTxValidityUpperBound bvValidityUpperBound
           & Exp.setTxMetadata bvMetadata
           & Exp.setTxAuxScripts bvAuxScripts
-          & Exp.setTxExtraKeyWits (if null keyGuards then ttvExtraKeyWits else Exp.TxExtraKeyWitnesses keyGuards)
+          & Exp.setTxExtraKeyWits ttvExtraKeyWits
+          & Exp.setTxGuards guards
+          & Exp.setTxDirectDeposits bvDirectDeposits
+          & Exp.setTxAccountBalanceIntervals bvAccountBalanceIntervals
           & Exp.setTxProtocolParams pp
           & Exp.setTxWithdrawals (Exp.TxWithdrawals withdrawals)
           & Exp.setTxCertificates (Exp.mkTxCertificates era certificates)

@@ -23,6 +23,7 @@ import GeniusYield.Providers.Common (mainnetEraHist)
 import GeniusYield.Test.GYTxBody (
   alwaysSucceeds,
   alwaysSucceedsV3,
+  alwaysSucceedsV4,
   buildOwnUtxos,
   feeDijkstraParams,
   feeProtocolParams,
@@ -61,8 +62,9 @@ txBuilderTests =
           Left (GYQueryUTxOException (GYNoUtxoAtRef ref)) -> ref @?= missing
           Left e -> assertFailure $ "Unexpected error: " <> show e
           Right (GYTxBodyContent _ content) -> assertFailure $ "Expected an error, but got " <> show (Exp.txIns content)
-    , rebuildsTheSameBytes "Conway" feeProtocolParams GYConway
-    , rebuildsTheSameBytes "Dijkstra" (DijkstraProtocolParameters feeDijkstraParams) GYDijkstra
+    , rebuildsTheSameBytes "Conway" feeProtocolParams GYConway v3Skeleton
+    , rebuildsTheSameBytes "Dijkstra" (DijkstraProtocolParameters feeDijkstraParams) GYDijkstra v3Skeleton
+    , rebuildsTheSameBytes "guards, a direct deposit and an account balance" (DijkstraProtocolParameters feeDijkstraParams) GYDijkstra dijkstraSkeleton
     , testCase "Parameters from before the first block of an epoch are not kept" $ do
         now <- getCurrentTime
         let eraHist = Api.EraHistory mainnetEraHist
@@ -100,19 +102,35 @@ txBuilderTests =
 
   withParams params providers = providers {gyGetParameters = (gyGetParameters providers) {gyGetProtocolParameters' = pure params}}
 
-  rebuildsTheSameBytes name params format =
+  signer = fromJust $ addressToPubKeyHash mockChangeAddress
+
+  v3Skeleton :: GYTxSkeleton 'PlutusV3
+  v3Skeleton =
+    mustMint (GYBuildPlutusScript $ GYBuildPlutusScriptInlined alwaysSucceedsV3) unitRedeemer "A" 1
+      <> mustHaveOutput (mkGYTxOut lockedAddress (valueFromLovelace 5_000_000) datum)
+      <> mustHaveOutput (mkGYTxOut lockedAddress (valueFromLovelace 5_000_000) datum) {gyTxOutDatum = Just (datum, GYTxOutUseInlineDatum)}
+      <> isInvalidAfter (slotFromApi 1_000)
+      <> mustBeSignedBy signer
+   where
+    datum = datumFromPlutusData (42 :: Integer)
+    lockedAddress = addressFromValidatorHash GYTestnetPreprod $ scriptHash alwaysSucceedsV3
+
+  dijkstraSkeleton :: GYTxSkeleton 'PlutusV4
+  dijkstraSkeleton =
+    mustBeGuardedBy (GYBuildSimpleScript $ GYBuildSimpleScriptInlined $ RequireSignature $ fromPubKeyHash signer) unitRedeemer
+      <> mustBeGuardedBy (GYBuildPlutusScript $ GYBuildPlutusScriptInlined alwaysSucceedsV4) (redeemerFromPlutusData (42 :: Integer))
+      <> mustBeSignedBy signer
+      <> mustHaveDirectDeposit account 3_000_000
+      <> mustHaveAccountBalance account (accountBalanceBelow 5_000_000)
+   where
+    account = stakeAddressFromCredential GYTestnetPreprod $ GYStakeCredentialByScript $ scriptHash alwaysSucceedsV4
+
+  rebuildsTheSameBytes name params format skeleton =
     testCase ("A rebuilt transaction has the same bytes: " <> name) $ do
       let providers = withParams params $ mockProviders reverse $ utxosFromList wallet
-          datum = datumFromPlutusData (42 :: Integer)
-          lockedAddress = addressFromValidatorHash GYTestnetPreprod $ scriptHash alwaysSucceedsV3
       body <-
         runGYTxBuilderMonadIO GYTestnetPreprod providers [mockChangeAddress] mockChangeAddress Nothing $
-          buildTxBodyWithExtraConfiguration @'PlutusV3 def {gytxecEra = format} $
-            mustMint (GYBuildPlutusScript $ GYBuildPlutusScriptInlined alwaysSucceedsV3) unitRedeemer "A" 1
-              <> mustHaveOutput (mkGYTxOut lockedAddress (valueFromLovelace 5_000_000) datum)
-              <> mustHaveOutput (mkGYTxOut lockedAddress (valueFromLovelace 5_000_000) datum) {gyTxOutDatum = Just (datum, GYTxOutUseInlineDatum)}
-              <> isInvalidAfter (slotFromApi 1_000)
-              <> mustBeSignedBy (fromJust $ addressToPubKeyHash mockChangeAddress)
+          buildTxBodyWithExtraConfiguration def {gytxecEra = format} skeleton
       GYTxBodyContent era content <- runGYTxQueryMonadIO GYTestnetPreprod providers $ obtainTxBodyContentBuildTx body
       case Exp.makeUnsignedTx era content of
         Left e -> assertFailure $ show e

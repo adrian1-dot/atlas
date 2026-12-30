@@ -14,7 +14,9 @@ module GeniusYield.Types.Script.SimpleScript (
   GYSimpleScript (..),
   simpleScriptToApi,
   simpleScriptFromApi,
-  simpleScriptFromApiMaybe,
+  simpleScriptHasGuard,
+  guardToLedger,
+  guardFromLedger,
   readSimpleScript,
   getTotalKeysInSimpleScript,
   hashSimpleScript,
@@ -25,7 +27,8 @@ module GeniusYield.Types.Script.SimpleScript (
 ) where
 
 import Cardano.Api qualified as Api
-import Control.Monad ((>=>))
+import Cardano.Ledger.Credential qualified as Ledger
+import Cardano.Ledger.Keys qualified as Ledger
 import Data.Aeson qualified as Aeson
 import Data.Aeson.Types qualified as Aeson
 import Data.ByteString (ByteString)
@@ -34,6 +37,13 @@ import Data.Foldable (foldMap')
 import Data.Set qualified as Set
 import GeniusYield.Imports
 import GeniusYield.ReadJSON (readJSON)
+import GeniusYield.Types.Credential (
+  GYPaymentCredential,
+  credentialFromLedger,
+  credentialToLedger,
+  pattern GYPaymentCredentialByKey,
+  pattern GYPaymentCredentialByScript,
+ )
 import GeniusYield.Types.PaymentKeyHash (
   GYPaymentKeyHash,
   paymentKeyHashFromApi,
@@ -65,6 +75,8 @@ data GYSimpleScript
   | RequireAllOf ![GYSimpleScript]
   | RequireAnyOf ![GYSimpleScript]
   | RequireMOf !Int ![GYSimpleScript]
+  | -- | The transaction must have this guard. Needs the format of the Dijkstra era.
+    RequireGuard !GYPaymentCredential
   deriving (Eq, Ord, Show)
 
 simpleScriptToApi :: GYSimpleScript -> Api.SimpleScript
@@ -75,32 +87,41 @@ simpleScriptToApi s = case s of
   RequireAllOf ss -> Api.RequireAllOf $ map simpleScriptToApi ss
   RequireAnyOf ss -> Api.RequireAnyOf $ map simpleScriptToApi ss
   RequireMOf m ss -> Api.RequireMOf m $ map simpleScriptToApi ss
+  RequireGuard cred -> Api.RequireGuard $ guardToLedger cred
 
-{- | Throws for a script with a guard, which only exists from the Dijkstra era onwards and is not supported yet. See
-'simpleScriptFromApiMaybe'.
--}
 simpleScriptFromApi :: Api.SimpleScript -> GYSimpleScript
-simpleScriptFromApi = fromMaybe (error $ "simpleScriptFromApi: " <> guardUnsupported) . simpleScriptFromApiMaybe
+simpleScriptFromApi s = case s of
+  Api.RequireSignature pkh -> RequireSignature $ paymentKeyHashFromApi pkh
+  Api.RequireTimeBefore slot -> RequireTimeBefore $ slotFromApi slot
+  Api.RequireTimeAfter slot -> RequireTimeAfter $ slotFromApi slot
+  Api.RequireAllOf ss -> RequireAllOf $ map simpleScriptFromApi ss
+  Api.RequireAnyOf ss -> RequireAnyOf $ map simpleScriptFromApi ss
+  Api.RequireMOf m ss -> RequireMOf m $ map simpleScriptFromApi ss
+  Api.RequireGuard cred -> RequireGuard $ guardFromLedger cred
 
--- | 'Nothing' for a script with a guard, which only exists from the Dijkstra era onwards and is not supported yet.
-simpleScriptFromApiMaybe :: Api.SimpleScript -> Maybe GYSimpleScript
-simpleScriptFromApiMaybe s = case s of
-  Api.RequireSignature pkh -> Just $ RequireSignature $ paymentKeyHashFromApi pkh
-  Api.RequireTimeBefore slot -> Just $ RequireTimeBefore $ slotFromApi slot
-  Api.RequireTimeAfter slot -> Just $ RequireTimeAfter $ slotFromApi slot
-  Api.RequireAllOf ss -> RequireAllOf <$> traverse simpleScriptFromApiMaybe ss
-  Api.RequireAnyOf ss -> RequireAnyOf <$> traverse simpleScriptFromApiMaybe ss
-  Api.RequireMOf m ss -> RequireMOf m <$> traverse simpleScriptFromApiMaybe ss
-  Api.RequireGuard _ -> Nothing
+-- | The ledger gives the keys of guards their own role.
+guardToLedger :: GYPaymentCredential -> Ledger.Credential Ledger.Guard
+guardToLedger = Ledger.coerceKeyRole . credentialToLedger
 
-guardUnsupported :: String
-guardUnsupported = "simple scripts with a guard are not supported yet"
+guardFromLedger :: Ledger.Credential Ledger.Guard -> GYPaymentCredential
+guardFromLedger = credentialFromLedger . Ledger.coerceKeyRole
+
+-- | Whether the script needs the format of the Dijkstra era.
+simpleScriptHasGuard :: GYSimpleScript -> Bool
+simpleScriptHasGuard = \case
+  RequireSignature _ -> False
+  RequireTimeBefore _ -> False
+  RequireTimeAfter _ -> False
+  RequireAllOf ss -> any simpleScriptHasGuard ss
+  RequireAnyOf ss -> any simpleScriptHasGuard ss
+  RequireMOf _ ss -> any simpleScriptHasGuard ss
+  RequireGuard _ -> True
 
 instance ToJSON GYSimpleScript where
   toJSON = toJSON . simpleScriptToApi
 
 instance FromJSON GYSimpleScript where
-  parseJSON = parseJSON >=> maybe (fail guardUnsupported) pure . simpleScriptFromApiMaybe
+  parseJSON = fmap simpleScriptFromApi . parseJSON
 
 -- | Read a 'GYSimpleScript' represented as JSON from a file.
 readSimpleScript :: FilePath -> IO GYSimpleScript
@@ -126,6 +147,10 @@ getTotalKeysInSimpleScript = \case
   RequireAllOf ss -> f ss
   RequireAnyOf ss -> f ss
   RequireMOf _ ss -> f ss
+  -- A key that is a guard has to sign.
+  RequireGuard cred -> case cred of
+    GYPaymentCredentialByKey pkh -> Set.singleton pkh
+    GYPaymentCredentialByScript _ -> Set.empty
  where
   f = foldMap' getTotalKeysInSimpleScript
 
@@ -142,7 +167,7 @@ simpleScriptFromCBOR' :: ByteString -> Maybe GYSimpleScript
 simpleScriptFromCBOR' b = do
   bs <- rightToMaybe (BS16.decode b)
   Api.SimpleScript s <- rightToMaybe $ Api.deserialiseFromCBOR (Api.AsScript Api.AsSimpleScript) bs
-  simpleScriptFromApiMaybe s
+  pure $ simpleScriptFromApi s
 
 simpleScriptFromJSON :: Aeson.Value -> Maybe GYSimpleScript
 simpleScriptFromJSON = Aeson.parseMaybe parseJSON

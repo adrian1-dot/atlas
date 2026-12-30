@@ -666,6 +666,8 @@ scriptSize :: GYAnyScript -> Int
 -- Maybe we could have done it a simpler way but this is how it script size is actually determined inside ledger codebase.
 scriptSize (GYPlutusScript (GYScript SingPlutusV4 api _)) =
   Api.ScriptInEra Api.PlutusScriptV4InDijkstra (Api.PlutusScript Api.PlutusScriptV4 api) & Api.toShelleyScript & originalBytesSize
+-- A simple script has the same bytes in both eras, but Conway doesn't know guards.
+scriptSize (GYSimpleScript s) = originalBytesSize $ Api.toDijkstraNativeScript $ simpleScriptToApi s
 scriptSize s = anyScriptToApiScriptInEra s & Api.toShelleyScript & originalBytesSize
 
 -- | Writes a script to a file.

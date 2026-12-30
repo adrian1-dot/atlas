@@ -68,9 +68,11 @@ import Cardano.Crypto.DSIGN (
   sizeSigDSIGN,
   sizeVerKeyDSIGN,
  )
+import Cardano.Ledger.Address qualified as Ledger (DirectDeposits (..))
 import Cardano.Ledger.Alonzo.PParams qualified as Ledger
 import Cardano.Ledger.Alonzo.Scripts qualified as AlonzoScripts
 import Cardano.Ledger.Alonzo.Tx qualified as AlonzoTx
+import Cardano.Ledger.Api qualified as Ledger (AccountBalanceIntervals (..))
 import Cardano.Ledger.Binary qualified as CBOR
 import Cardano.Ledger.Binary.Crypto qualified as CBOR
 import Cardano.Ledger.Conway.PParams qualified as Ledger
@@ -159,13 +161,14 @@ buildUnsignedTxBody ::
   GYTxVotingProcedures v ->
   [(GYProposalProcedurePB, GYTxBuildWitness v)] ->
   Natural ->
+  GYTxDijkstraFeatures v ->
   m (Either GYBuildTxError GYTxBody)
-buildUnsignedTxBody env cstrat insOld outsOld refIns mmint wdrls certs lb ub signers mbTxMetadata vps pps donation = buildTxLoop cstrat extraLovelaceStart
+buildUnsignedTxBody env cstrat insOld outsOld refIns mmint wdrls certs lb ub signers mbTxMetadata vps pps donation features = buildTxLoop cstrat extraLovelaceStart
  where
   certsFinalised = finaliseTxCert (gyBTxEnvProtocolParams env) <$> certs
 
   step :: GYCoinSelectionStrategy -> Natural -> m (Either GYBuildTxError ([GYTxInDetailed v], GYUTxOs, [GYTxOut v]))
-  step stepStrat = fmap (first GYBuildTxBalancingError) . balanceTxStep env mmint wdrls certsFinalised vps pps donation insOld outsOld stepStrat
+  step stepStrat = fmap (first GYBuildTxBalancingError) . balanceTxStep env mmint wdrls certsFinalised vps pps donation features insOld outsOld stepStrat
 
   buildTxLoop :: GYCoinSelectionStrategy -> Natural -> m (Either GYBuildTxError GYTxBody)
   buildTxLoop stepStrat n
@@ -229,6 +232,7 @@ buildUnsignedTxBody env cstrat insOld outsOld refIns mmint wdrls certs lb ub sig
             , gybtxVotingProcedures = vps
             , gybtxProposalProcedures = pps
             , gybtxDonation = donation
+            , gybtxDijkstraFeatures = features
             }
           (length outsOld)
 
@@ -261,6 +265,7 @@ balanceTxStep ::
   [(GYProposalProcedurePB, GYTxBuildWitness v)] ->
   -- | donation
   Natural ->
+  GYTxDijkstraFeatures v ->
   -- | transaction inputs
   [GYTxInDetailed v] ->
   -- | transaction outputs
@@ -285,6 +290,7 @@ balanceTxStep
   vps
   pps
   donation
+  features
   ins
   outs
   cstrat =
@@ -292,7 +298,7 @@ balanceTxStep
         adjustedOuts = map (adjustTxOut (minimumUTxO envParams)) outs
         valueMint = maybe mempty fst mmint
         -- Simple (native) scripts don't require collateral.
-        needsCollateral allIns = or [True | GYBuildPlutusScript _ <- witnessScripts allIns mmint wdrls certs vps pps]
+        needsCollateral allIns = or [True | GYBuildPlutusScript _ <- witnessScripts allIns mmint wdrls certs vps pps features]
         (stakeCredDeregsAmt :: Natural, stakeCredRegsAmt :: Natural) =
           foldl'
             ( \acc@(!accDeregsAmt, !accRegsAmt) (gyTxCertCertificate' -> cert) -> case cert of
@@ -329,7 +335,7 @@ balanceTxStep
           let wdrlsAda = getSum $ foldMap' (coerce . gyTxWdrlAmount) wdrls
            in wdrlsAda + stakeCredDeregsAmt + drepDeregsAmt
         -- Ada lost due to stake credential registration, etc.
-        adaSink = stakeCredRegsAmt + drepRegsAmt + spRegsAmt + govActionsAmt + donation
+        adaSink = stakeCredRegsAmt + drepRegsAmt + spRegsAmt + govActionsAmt + donation + sum (gytxdfDirectDeposits features)
         collaterals allIns
           | needsCollateral allIns = utxosFromUTxO collateral
           | otherwise = mempty
@@ -376,8 +382,9 @@ witnessScripts ::
   [GYTxCert' v] ->
   GYTxVotingProcedures v ->
   [(GYProposalProcedurePB, GYTxBuildWitness v)] ->
+  GYTxDijkstraFeatures v ->
   [GYBuildScript v]
-witnessScripts ins mmint wdrls certs vps pps =
+witnessScripts ins mmint wdrls certs vps pps features =
   mapMaybe (inputScript . gyTxInWitness . gyTxInDet) ins
     <> maybe [] mintScripts mmint
     <> mapMaybe
@@ -387,6 +394,7 @@ witnessScripts ins mmint wdrls certs vps pps =
           <> map fst (Map.elems vps)
           <> map snd pps
       )
+    <> map fst (gytxdfGuards features)
  where
   inputScript = \case
     GYTxInWitnessKey -> Nothing
@@ -442,9 +450,11 @@ finalizeInEra
     , gybtxVotingProcedures = vps
     , gybtxProposalProcedures = pps
     , gybtxDonation = donation
+    , gybtxDijkstraFeatures = features
     }
   numSkeletonOuts = do
     pp <- maybe (Left GYBuildTxDijkstraParametersMissing) (Right . withLedgerRefScriptPrice) $ protocolParametersInEra era envParams
+    when (gytxecEra ec == GYConway && (features /= mempty || hasGuardedScript)) $ Left GYBuildTxDijkstraFormatNeeded
     body <- maybe (Left GYBuildTxPlutusV4NotSupported) Right $ mbody pp
     utxosApi <- maybe (Left GYBuildTxPlutusV4NotSupported) Right $ utxosToExp @era utxos
     bc <-
@@ -465,7 +475,18 @@ finalizeInEra
     Exp.UnsignedTx ltx <- first (GYBuildTxBodyErrorAutoBalance . Exp.TxBodyErrorMakeUnsignedTx) $ Exp.makeUnsignedTx era bc
     first GYBuildTxCborSimplificationError $ simplifyGYTxBodyCbor $ getTxBody $ GYTx era $ Exp.obtainCommonConstraints era $ Api.ShelleyTx (Api.convert era) $ withoutCreatedScripts ltx
    where
-    scripts = witnessScripts ins mmint wdrls certs vps pps
+    scripts = witnessScripts ins mmint wdrls certs vps pps features
+
+    -- Simple scripts with a guard, whether they run or are only reference scripts.
+    hasGuardedScript =
+      any simpleScriptHasGuard $
+        simpleScripts <> [s | Just (GYSimpleScript s) <- map gyTxOutRefS outs <> map utxoRefScript (utxosToList utxos)]
+
+    -- Simple scripts need the signatures of their keys, whatever they are used for.
+    simpleScripts = [simpleScriptOf s | GYBuildSimpleScript s <- scripts]
+
+    simpleScriptOf (GYBuildSimpleScriptInlined s) = s
+    simpleScriptOf (GYBuildSimpleScriptReference _ s) = s
 
     -- Over-estimate the number of key witnesses required for the transaction.
     -- We do not provide support for byron key witnesses in our estimate as @Api.makeTransactionBodyAutoBalance@ does not consider them, i.e., count of key witnesses returned here are considered as shelley key witnesses by cardano api.
@@ -501,12 +522,6 @@ finalizeInEra
       estimateKeyWitnessesFromInputs txInDets =
         -- Count key witnesses.
         [apkh | txInDet@GYTxInDetailed {gyTxInDet = GYTxIn {gyTxInWitness = GYTxInWitnessKey}} <- txInDets, let gyaddr = gyTxInDetAddress txInDet, Just apkh <- [extractPaymentPkhFromAddress gyaddr]]
-
-      -- Simple scripts need the signatures of their keys, whatever they are used for.
-      simpleScripts = [simpleScriptOf s | GYBuildSimpleScript s <- scripts]
-
-      simpleScriptOf (GYBuildSimpleScriptInlined s) = s
-      simpleScriptOf (GYBuildSimpleScriptReference _ s) = s
 
     -- The Dijkstra ledger charges its own price for reference scripts, also for a transaction in the Conway format, whose
     -- parameters have fixed price steps. So the price per byte is set such that the fee is right for this transaction.
@@ -598,6 +613,8 @@ finalizeInEra
         (certificateToApi @era cert,) <$> maybe (Just Exp.AnyKeyWitnessPlaceholder) (certificateWitnessToExp @era) wit
       votes' <- votes
       proposals' <- proposals pp
+      guards <- forM (gytxdfGuards features) $ \(script, redeemer) ->
+        (Ledger.ScriptHashObj @Ledger.Guard $ scriptHashToLedger $ mintingPolicyIdToScriptHash $ mintingPolicyIdFromWitness script,) . Just <$> guardWitnessToExp @era script redeemer
       Just $
         Exp.defaultTxBodyContent
           & Exp.setTxIns txIns
@@ -619,6 +636,10 @@ finalizeInEra
           -- There is one entry for each voter, so there is nothing to merge that could fail.
           & (if null votes' then id else either (error . ("absurd: " <>) . show) Exp.setTxVotingProcedures $ Exp.mkTxVotingProcedures votes')
           & (if donation == 0 then id else Exp.setTxTreasuryDonation $ fromIntegral donation)
+          -- The hashes come from the scripts themselves, and duplicates were removed.
+          & (if null guards then id else Exp.obtainCommonConstraints era $ either (error . ("absurd: " <>) . show) Exp.setTxGuards $ Exp.mkTxGuards guards)
+          & Exp.setTxDirectDeposits (Ledger.DirectDeposits $ Map.fromList [(stakeAddressToLedger addr, Ledger.Coin $ toInteger n) | (addr, n) <- Map.toList $ gytxdfDirectDeposits features])
+          & Exp.setTxAccountBalanceIntervals (Ledger.AccountBalanceIntervals $ Map.fromList [(stakeAddressToLedger addr, interval) | (addr, range) <- Map.toList $ gytxdfAccountBalances features, Just interval <- [accountBalanceRangeToLedger range]])
 
 -- | The output that gives back the collateral which isn't needed.
 returnCollateral :: forall era. Exp.IsEra era => GYAddress -> GYValue -> Exp.TxReturnCollateral (LedgerEra era)

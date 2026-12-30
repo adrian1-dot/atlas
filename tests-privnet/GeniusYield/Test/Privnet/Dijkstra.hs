@@ -5,11 +5,14 @@ module GeniusYield.Test.Privnet.Dijkstra (
 
 import Control.Monad (forM_, unless)
 import Data.Default (def)
-import Data.List (nub)
+import Data.List (isInfixOf, nub)
 import Data.Maybe (fromJust)
+import GeniusYield.Providers.Common (SubmitTxException (..))
 import GeniusYield.Test.Privnet.Asserts (assertThrown)
 import GeniusYield.Test.Privnet.Ctx
 import GeniusYield.Test.Privnet.Setup
+import GeniusYield.Test.Privnet.Stake.Utils (registerStakeCredentialSteps, resolveStakeAddress)
+import GeniusYield.Transaction (GYCoinSelectionStrategy (..))
 import GeniusYield.Transaction.Common (GYTxExtraConfiguration (..))
 import GeniusYield.TxBuilder
 import GeniusYield.Types
@@ -73,6 +76,39 @@ dijkstraTests networkEra setup =
         assertEqual "The node returns the reference script" (Just $ GYPlutusScript alwaysSucceedsV4) (utxoRefScript locked)
         (txId, _) <- submit ctx user $ mustHaveInput $ GYTxIn lockedRef $ GYTxInWitnessScript (GYBuildPlutusScriptReference lockedRef alwaysSucceedsV4) Nothing unitRedeemer
         info $ "Spent with the transaction " <> show txId
+    , onDijkstra "Plutus V4: guard" $ \info ctx -> do
+        let user = ctxUserF ctx
+        (txId, _) <- submit ctx user $ mustBeGuardedBy (inlined alwaysSucceedsV4) unitRedeemer
+        info $ "Guarded by a script in the transaction " <> show txId
+        refTx <- lock ctx user $ Just $ GYPlutusScript alwaysSucceedsV4
+        (refTxId, _) <- submit ctx user $ mustBeGuardedBy (GYBuildPlutusScript $ GYBuildPlutusScriptReference refTx alwaysSucceedsV4) unitRedeemer
+        info $ "Guarded by a reference script in the transaction " <> show refTxId
+        assertThrown (\case GYBuildTxException (GYBuildTxBodyErrorAutoBalance _) -> True; _ -> False) $
+          build ctx user $
+            mustBeGuardedBy (inlined alwaysFailsV4) unitRedeemer
+    , onDijkstra "simple scripts and guards" $ \info ctx -> do
+        let user = ctxUserF ctx
+            guardScript = RequireSignature $ userPaymentPkh user
+            policy = RequireAllOf [RequireGuard $ GYPaymentCredentialByScript $ hashSimpleScript guardScript, RequireGuard $ GYPaymentCredentialByKey $ userPaymentPkh user]
+            mint = mustMint (simple policy) unitRedeemer "guarded" 1
+        (txId, _) <- submit ctx user $ mint <> mustBeGuardedBy (simple guardScript) unitRedeemer <> mustBeSignedBy (userPaymentPkh user)
+        info $ "Minted with the transaction " <> show txId
+        info "Refused without the guards"
+        unguarded <- build ctx user mint
+        refusedFor "ScriptWitnessNotValidating" $ ctxRun ctx user $ signAndSubmitConfirmed_ unguarded
+    , onDijkstra "direct deposit and account balance" $ \info ctx -> do
+        let user = ctxUserF ctx
+        owner <- newTempUserCtx ctx user (valueFromLovelace 100_000_000) CreateUserConfig {cucGenerateCollateral = False, cucGenerateStakeKey = True}
+        registerStakeCredentialSteps GYRandomImproveMultiAsset owner Nothing info ctx
+        let account = resolveStakeAddress (ctxNetworkId ctx) owner Nothing
+            balance = fmap gyStakeAddressInfoAvailableRewards <$> ctxRunQuery ctx (stakeAddressInfo account)
+        balance >>= (@?= Just 0)
+        _ <- submit ctx user $ mustHaveDirectDeposit account 3_000_000 <> mustHaveAccountBalance account (accountBalanceExactly 0)
+        balance >>= (@?= Just 3_000_000)
+        _ <- submit ctx user $ mustHaveAccountBalance account $ accountBalanceAtLeast 3_000_000 <> accountBalanceBelow 3_000_001
+        info "Refused with another balance"
+        wrongBalance <- build ctx user $ mustHaveAccountBalance account $ accountBalanceBelow 3_000_000
+        refusedFor "BalancesOutsideAccountBalanceIntervals" $ ctxRun ctx user $ signAndSubmitConfirmed_ wrongBalance
     , testCaseSteps "refused before the hard fork" $ \info -> withSetup info setup $ \ctx ->
         ctxRunQuery ctx protocolParams >>= \case
           DijkstraProtocolParameters _ -> info "Skipped: the network is past the hard fork"
@@ -86,7 +122,7 @@ dijkstraTests networkEra setup =
       ConwayProtocolParameters _ -> info "Skipped: the network is in the Conway era"
       DijkstraProtocolParameters _ -> test info ctx
 
-  build :: Ctx -> User -> GYTxSkeleton 'PlutusV2 -> IO GYTxBody
+  build :: Ctx -> User -> GYTxSkeleton 'PlutusV4 -> IO GYTxBody
   build ctx user = ctxRunBuilder ctx user . buildTxBodyWithExtraConfiguration def {gytxecEra = GYDijkstra}
 
   submit ctx user skeleton = do
@@ -94,10 +130,18 @@ dijkstraTests networkEra setup =
     txId <- ctxRun ctx user $ signAndSubmitConfirmed body
     pure (txId, body)
 
+  refusedFor reason = assertThrown $ \(SubmitTxException e) -> reason `isInfixOf` show e
+
   lock ctx user refScript = do
     let addr = addressFromValidatorHash (ctxNetworkId ctx) $ scriptHash alwaysSucceedsV4
     (txId, _) <- submit ctx user $ mustHaveOutput (mkGYTxOutNoDatum addr $ valueFromLovelace 10_000_000) {gyTxOutRefS = refScript}
     pure $ txOutRefFromTuple (txId, 0)
+
+inlined :: GYScript 'PlutusV4 -> GYBuildScript 'PlutusV4
+inlined = GYBuildPlutusScript . GYBuildPlutusScriptInlined
+
+simple :: GYSimpleScript -> GYBuildScript 'PlutusV4
+simple = GYBuildSimpleScript . GYBuildSimpleScriptInlined
 
 alwaysSucceedsV3 :: GYScript 'PlutusV3
 alwaysSucceedsV3 = fromJust $ scriptFromCBOR "46450101002499"
@@ -105,3 +149,7 @@ alwaysSucceedsV3 = fromJust $ scriptFromCBOR "46450101002499"
 -- | @(program 1.1.0 (lam ctx (con unit ())))@
 alwaysSucceedsV4 :: GYScript 'PlutusV4
 alwaysSucceedsV4 = fromJust $ scriptFromCBOR "46450101002499"
+
+-- | @(program 1.1.0 (lam ctx (error)))@
+alwaysFailsV4 :: GYScript 'PlutusV4
+alwaysFailsV4 = fromJust $ scriptFromCBOR "46450101002601"

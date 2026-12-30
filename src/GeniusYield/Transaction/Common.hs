@@ -8,6 +8,7 @@ Stability   : develop
 -}
 module GeniusYield.Transaction.Common (
   GYBalancedTx (..),
+  GYTxDijkstraFeatures (..),
   GYTxInDetailed (..),
   utxoFromTxInDetailed,
   utxoToTxInDetailed,
@@ -32,9 +33,12 @@ import Cardano.Ledger.Conway.Tx qualified as Ledger (tierRefScriptFee)
 import Control.Applicative ((<|>))
 import Control.Lens ((^.))
 import Data.Default (Default (..))
+import Data.List (nubBy)
+import Data.Map.Strict qualified as Map
 import GeniusYield.Imports
 import GeniusYield.Transaction.BodyContent
 import GeniusYield.Transaction.CBOR
+import GeniusYield.Types.AccountBalance
 import GeniusYield.Types.Address
 import GeniusYield.Types.BuildScript
 import GeniusYield.Types.BuildWitness
@@ -53,6 +57,31 @@ import GeniusYield.Types.TxWdrl
 import GeniusYield.Types.UTxO
 import GeniusYield.Types.Value
 import Text.Printf qualified as Printf
+
+{- | What only transactions in the format of the Dijkstra era can have, see 'gytxecEra'.
+
+Start from 'mempty', so that code keeps working when there are more fields.
+-}
+data GYTxDijkstraFeatures v = GYTxDijkstraFeatures
+  { gytxdfGuards :: ![(GYBuildScript v, GYRedeemer)]
+  -- ^ Scripts that must approve the transaction.
+  , gytxdfDirectDeposits :: !(Map GYStakeAddress Natural)
+  -- ^ Lovelace to put into accounts.
+  , gytxdfAccountBalances :: !(Map GYStakeAddress GYAccountBalanceRange)
+  -- ^ What accounts must hold before the withdrawals, certificates and deposits of this transaction.
+  }
+  deriving stock (Eq, Show)
+
+instance Semigroup (GYTxDijkstraFeatures v) where
+  GYTxDijkstraFeatures g1 d1 b1 <> GYTxDijkstraFeatures g2 d2 b2 =
+    GYTxDijkstraFeatures
+      -- A guard runs once. We cannot combine redeemers, so we pick the first.
+      (nubBy ((==) `on` mintingPolicyIdFromWitness . fst) $ g1 <> g2)
+      (Map.unionWith (+) d1 d2)
+      (Map.unionWith (<>) b1 b2)
+
+instance Monoid (GYTxDijkstraFeatures v) where
+  mempty = GYTxDijkstraFeatures mempty mempty mempty
 
 {- | An *almost* finalized Tx.
 
@@ -74,6 +103,7 @@ data GYBalancedTx v = GYBalancedTx
   , gybtxVotingProcedures :: !(GYTxVotingProcedures v)
   , gybtxProposalProcedures :: ![(GYProposalProcedurePB, GYTxBuildWitness v)]
   , gybtxDonation :: !Natural
+  , gybtxDijkstraFeatures :: !(GYTxDijkstraFeatures v)
   }
 
 -- | A further detailed version of 'GYTxIn', containing all information about a UTxO.
@@ -180,6 +210,8 @@ data GYBuildTxError
     GYBuildTxPlutusV4NotSupported
   | -- | A transaction in the Dijkstra format needs the protocol parameters of that era. The provider returned those of the Conway era, because the network has not forked yet or because the provider does not support them.
     GYBuildTxDijkstraParametersMissing
+  | -- | The transaction has guards, direct deposits or conditions on account balances, or involves a simple script with a guard. The Conway format cannot represent that, see 'gytxecEra'.
+    GYBuildTxDijkstraFormatNeeded
   | GYBuildTxCborSimplificationError !CborSimplificationError
 
 deriving stock instance Show GYBuildTxError

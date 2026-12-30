@@ -20,7 +20,6 @@
 * Test helpers (`GeniusYield.Test.Utils`, `GeniusYield.Test.FakeCoin`, `GeniusYield.Test.FeeTracker`) moved to the public sub-library `atlas-cardano:testlib`, so the main library no longer depends on `tasty` or the ledger's test packages. `signingKeyToLedgerKeyPair` and `signingKeyFromLedgerKeyPair` are now in its `GeniusYield.Test.KeyPair`; their payment and stake variants are gone, because these work for every kind of key.
 * Removed the `clb` emulator and `GeniusYield.Test.Clb`. `mustFailWith` in `GeniusYield.Test.Utils` replaces its `mustFail`.
 * A transaction output reference with an index above 65535 is now rejected when it is parsed, and `txOutRefFromTuple` throws for one. The ledger does not allow such an index.
-* Added `simpleScriptFromApiMaybe`, which returns `Nothing` for a simple script with a guard (Dijkstra era, not supported yet).
 * Removed the provider for the hosted Blockfrost service, which is shutting down: `GYBlockfrost`, its `{ blockfrostKey }` config and `networkIdToProject`. Such a config is now rejected with a message that says what to use instead. `GYBlockfrostCustom` still works with any other service that has the Blockfrost API.
 * Providers no longer crash on unexpected answers or on operations that they do not support. They throw the new `GYProviderException` instead, which names the provider and the value or operation. It is exported from `GeniusYield.Providers`. Protocol parameters are checked when they are queried, not when they are first used.
 * UTxO-RPC: looking up UTxOs at an address or payment credential with ada as the asset now returns all of them, like the other providers do.
@@ -30,7 +29,7 @@
     * Support for the stake address information of Ogmios 6.14. Older versions of Ogmios no longer work for this query.
     * `BlockfrostProviderException`, `KupoProviderException` and `MaestroProviderException` are exported.
     * Maestro: looking up the UTxOs of an empty list of addresses or payment credentials returns none, instead of failing.
-* `obtainTxBodyContentBuildTx` throws the new `GYUnsupportedTxBodyContent` for a transaction with Plutus scripts in its auxiliary data, or with Dijkstra features that are not supported yet, because it would lose them.
+* `obtainTxBodyContentBuildTx` throws the new `GYUnsupportedTxBodyContent` for a transaction with Plutus scripts in its auxiliary data, or with sub-transactions, required top-level guards or conditions on account balances before the sub-transactions, because it would lose them.
 * `makeGetParameters` keeps new protocol parameters only from the first block of an epoch on. Before, it could keep those of the last epoch for a whole epoch.
 * `gyGetMempoolTxs` of the local node provider returns. Before, it read the first transaction of the mempool again and again, for as long as the mempool had one.
 * `LCIClient` also reads blocks from before the Conway era. Without a resume point, it starts at the first block and keeps the datums of every era in memory.
@@ -45,6 +44,9 @@
 * Transactions can be built in the format of the Dijkstra era: set `gytxecEra` in `GYTxExtraConfiguration` to `GYDijkstra`. The default stays `GYConway`, which networks accept after the hard fork too. Plutus V4 scripts work in the Dijkstra format only. Only the local node provider returns the protocol parameters that it needs. With the others, building returns the new `GYBuildTxDijkstraParametersMissing`.
     * `GYTx` and `GYTxBody` have the format of either era, which `txEra` and `txBodyEra` return. `txFromCBOR` and `txBodyFromCBOR` read both. `txToApi`, `txBodyToApi` and `txBodyToApiTxBodyContent` return an `InAnyShelleyBasedEra`, and `txFromApi`, `txBodyFromApi`, `makeSignedTransaction'` and `txWitToKeyWitnessApi` work for both eras.
     * `ApiProtocolParameters` is either `ConwayProtocolParameters` or `DijkstraProtocolParameters`. `conwayProtocolParameters` returns those that both eras have.
+    * Guards, direct deposits and conditions on account balances: `mustBeGuardedBy`, `mustHaveDirectDeposit` and `mustHaveAccountBalance`, with the new `GYAccountBalanceRange`. They need a skeleton for Plutus V4, because the ledger does not run older Plutus scripts in the same transaction. In the Conway format, building returns the new `GYBuildTxDijkstraFormatNeeded`.
+    * `buildUnsignedTxBody` and `balanceTxStep` take a `GYTxDijkstraFeatures` after the donation. Pass `mempty` to keep what you had. `GYTxSkeleton` has the new field `gytxDijkstraFeatures`.
+    * `GYSimpleScript` has the new constructor `RequireGuard`. Before, `simpleScriptFromApi` threw for a script with a guard.
     * `obtainTxBodyContentBuildTx` returns a `GYTxBodyContent`, which carries its era.
     * The Dijkstra ledger rejects a script that is in the witnesses and also in an output of the transaction. So with its parameters, such a script is left out of the witnesses, in both formats. The fee still counts it.
     * With the parameters of a Dijkstra ledger, a transaction in the Conway format pays that ledger's price for reference scripts.

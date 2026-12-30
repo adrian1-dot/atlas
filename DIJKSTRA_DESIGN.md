@@ -1,6 +1,6 @@
 # Design: transactions in the Conway or the Dijkstra format
 
-Status: option B with the library's existing patterns. The four steps at the end are built. Guards, direct deposits, balance checks and nested transactions are not.
+Status: option B with the library's existing patterns. The steps at the end are built. Nested transactions are not.
 
 ## Why
 
@@ -56,3 +56,4 @@ The version `v` of a skeleton can not choose the format: it is only a minimum, s
 2. `GYEra` becomes a setting of the builder, and `GYTx` and `GYTxBody` carry it.
 3. V4 witnesses, cost models and redeemers, in Dijkstra transactions only.
 4. The private-testnet suite runs on a Conway and on a Dijkstra network. The existing tests use the Conway format on both, and `Test.Privnet.Dijkstra` the Dijkstra format.
+5. Guards, direct deposits and balance checks are one value, `GYTxDijkstraFeatures`, in the skeleton and in the builder. The Conway format refuses them with `GYBuildTxDijkstraFormatNeeded`, and also every simple script with a guard, even one that is only a reference script.

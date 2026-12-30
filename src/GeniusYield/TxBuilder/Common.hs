@@ -10,6 +10,7 @@ module GeniusYield.TxBuilder.Common (
   GYTxSkeletonRefIns (..),
   GYTxSkeletonVotingProcedures (..),
   GYTxSkeletonProposalProcedures (..),
+  GYTxSkeletonDijkstraFeatures (..),
   GYTxSkeletonDonation (..),
   emptyGYTxSkeleton,
   gyTxSkeletonRefInsToList,
@@ -39,6 +40,7 @@ import Data.Set qualified as Set
 import GeniusYield.Imports
 import GeniusYield.Transaction
 import GeniusYield.Transaction.Common (
+  GYTxDijkstraFeatures (..),
   GYTxExtraConfiguration,
   minimumUTxO,
   refScriptFee,
@@ -74,6 +76,7 @@ data GYTxSkeleton (v :: PlutusVersion) = GYTxSkeleton
   , gytxVotingProcedures :: !(GYTxSkeletonVotingProcedures v)
   , gytxProposalProcedures :: !(GYTxSkeletonProposalProcedures v)
   , gytxDonation :: !(GYTxSkeletonDonation v)
+  , gytxDijkstraFeatures :: !(GYTxSkeletonDijkstraFeatures v)
   }
   deriving Show
 
@@ -115,6 +118,20 @@ instance Semigroup (GYTxSkeletonDonation v) where
   GYTxSkeletonDonation a <> GYTxSkeletonDonationNone = GYTxSkeletonDonation a
   GYTxSkeletonDonationNone <> GYTxSkeletonDonation b = GYTxSkeletonDonation b
   GYTxSkeletonDonationNone <> GYTxSkeletonDonationNone = GYTxSkeletonDonationNone
+
+-- | Guards, direct deposits and conditions on account balances. The ledger does not run a Plutus V1 to V3 script in the same transaction.
+data GYTxSkeletonDijkstraFeatures :: PlutusVersion -> Type where
+  GYTxSkeletonDijkstraFeaturesNone :: GYTxSkeletonDijkstraFeatures v
+  GYTxSkeletonDijkstraFeatures :: VersionIsGreaterOrEqual v 'PlutusV4 => !(GYTxDijkstraFeatures v) -> GYTxSkeletonDijkstraFeatures v
+
+deriving instance Show (GYTxSkeletonDijkstraFeatures v)
+deriving instance Eq (GYTxSkeletonDijkstraFeatures v)
+
+instance Semigroup (GYTxSkeletonDijkstraFeatures v) where
+  GYTxSkeletonDijkstraFeatures a <> GYTxSkeletonDijkstraFeatures b = GYTxSkeletonDijkstraFeatures (a <> b)
+  a <> GYTxSkeletonDijkstraFeaturesNone = a
+  GYTxSkeletonDijkstraFeaturesNone <> b = b
+
 data GYTxSkeletonRefIns :: PlutusVersion -> Type where
   GYTxSkeletonRefIns :: !(Set GYTxOutRef) -> GYTxSkeletonRefIns v
   GYTxSkeletonNoRefIns :: GYTxSkeletonRefIns v
@@ -151,6 +168,7 @@ emptyGYTxSkeleton =
     , gytxVotingProcedures = GYTxSkeletonVotingProceduresNone
     , gytxProposalProcedures = GYTxSkeletonProposalProceduresNone
     , gytxDonation = GYTxSkeletonDonationNone
+    , gytxDijkstraFeatures = GYTxSkeletonDijkstraFeaturesNone
     }
 
 instance Semigroup (GYTxSkeleton v) where
@@ -169,6 +187,7 @@ instance Semigroup (GYTxSkeleton v) where
       , gytxVotingProcedures = gytxVotingProcedures x <> gytxVotingProcedures y
       , gytxProposalProcedures = gytxProposalProcedures x <> gytxProposalProcedures y
       , gytxDonation = gytxDonation x <> gytxDonation y
+      , gytxDijkstraFeatures = gytxDijkstraFeatures x <> gytxDijkstraFeatures y
       }
    where
     -- we keep only one input per utxo to spend
@@ -272,6 +291,7 @@ buildTxCore ss eh pp ps cstrat ownUtxoUpdateF addrs change reservedCollateral ec
             gytxVotingProcedures' = case gytxVotingProcedures of GYTxSkeletonVotingProceduresNone -> mempty; GYTxSkeletonVotingProcedures vp -> vp
             gytxProposalProcedures' = case gytxProposalProcedures of GYTxSkeletonProposalProceduresNone -> mempty; GYTxSkeletonProposalProcedures pps -> pps
             gytxDonation' = case gytxDonation of GYTxSkeletonDonationNone -> 0; GYTxSkeletonDonation d -> d
+            gytxDijkstraFeatures' = case gytxDijkstraFeatures of GYTxSkeletonDijkstraFeaturesNone -> mempty; GYTxSkeletonDijkstraFeatures features -> features
             refIns =
               -- We want to filter out the references that are already in the txIns.
               filter (\oref -> all (\txIn -> gyTxInTxOutRef txIn /= oref) gytxIns) $
@@ -284,7 +304,7 @@ buildTxCore ss eh pp ps cstrat ownUtxoUpdateF addrs change reservedCollateral ec
                         _anyOther -> []
                      ]
                   <> [ r
-                     | wit <- Map.keys gytxMint
+                     | wit <- Map.keys gytxMint <> map fst (gytxdfGuards gytxDijkstraFeatures')
                      , r <- case wit of
                         GYBuildPlutusScript (GYBuildPlutusScriptReference r _) -> [r]
                         GYBuildSimpleScript (GYBuildSimpleScriptReference r _) -> [r]
@@ -370,6 +390,7 @@ buildTxCore ss eh pp ps cstrat ownUtxoUpdateF addrs change reservedCollateral ec
               gytxVotingProcedures'
               gytxProposalProcedures'
               gytxDonation'
+              gytxDijkstraFeatures'
       go :: GYUTxOs -> GYTxBuildResult -> [GYTxSkeleton v] -> m (Either GYBuildTxError GYTxBuildResult)
       go _ acc [] = pure $ Right $ reverseResult acc
       go ownUtxos' acc (skeleton : rest) = do

@@ -7,7 +7,7 @@ Stability   : develop
 
 Conversions to the types of "Cardano.Api.Experimental", for every era that we support.
 
-They return 'Nothing' if there is a script that the era does not support, i.e. a Plutus V4 script in the Conway era.
+They return 'Nothing' if there is a script that the era does not support, i.e. a Plutus V4 script or a simple script with a guard in the Conway era.
 -}
 module GeniusYield.Transaction.BodyContent (
   LedgerEra,
@@ -21,6 +21,7 @@ module GeniusYield.Transaction.BodyContent (
   votingWitnessToExp,
   proposalWitnessToExp,
   proposalToExp,
+  guardWitnessToExp,
 ) where
 
 import Cardano.Api qualified as Api
@@ -59,15 +60,17 @@ import GeniusYield.Types.Value
 -- Scripts
 -------------------------------------------------------------------------------
 
-simpleScriptToLedger :: forall era. Exp.IsEra era => GYSimpleScript -> Ledger.NativeScript (LedgerEra era)
+simpleScriptToLedger :: forall era. Exp.IsEra era => GYSimpleScript -> Maybe (Ledger.NativeScript (LedgerEra era))
 simpleScriptToLedger s = case Exp.useEra @era of
-  Exp.ConwayEra -> Api.toAllegraTimelock $ simpleScriptToApi s
-  Exp.DijkstraEra -> Api.toDijkstraNativeScript $ simpleScriptToApi s
+  Exp.ConwayEra
+    | simpleScriptHasGuard s -> Nothing
+    | otherwise -> Just $ Api.toAllegraTimelock $ simpleScriptToApi s
+  Exp.DijkstraEra -> Just $ Api.toDijkstraNativeScript $ simpleScriptToApi s
 
-simpleScriptWitnessToExp :: forall era v. Exp.IsEra era => GYBuildSimpleScript v -> Exp.SimpleScriptOrReferenceInput (LedgerEra era)
+simpleScriptWitnessToExp :: forall era v. Exp.IsEra era => GYBuildSimpleScript v -> Maybe (Exp.SimpleScriptOrReferenceInput (LedgerEra era))
 simpleScriptWitnessToExp = \case
-  GYBuildSimpleScriptInlined s -> Exp.obtainCommonConstraints (Exp.useEra @era) $ Exp.SScript $ Exp.SimpleScript $ simpleScriptToLedger @era s
-  GYBuildSimpleScriptReference ref _ -> Exp.SReferenceScript $ txOutRefToApi ref
+  GYBuildSimpleScriptInlined s -> Exp.obtainCommonConstraints (Exp.useEra @era) $ Exp.SScript . Exp.SimpleScript <$> simpleScriptToLedger @era s
+  GYBuildSimpleScriptReference ref _ -> Just $ Exp.SReferenceScript $ txOutRefToApi ref
 
 scriptToPlutus :: GYScript v -> Plutus.Plutus lang
 scriptToPlutus = Plutus.Plutus . Plutus.PlutusBinary . byteArrayFromShortByteString . scriptToSerialisedScript
@@ -82,7 +85,7 @@ withLanguage s k = case scriptVersion s of
 
 referenceScriptToLedger :: forall era. Exp.IsEra era => GYAnyScript -> Maybe (Ledger.Script (LedgerEra era))
 referenceScriptToLedger = Exp.obtainCommonConstraints (Exp.useEra @era) $ \case
-  GYSimpleScript s -> Just $ Ledger.fromNativeScript $ simpleScriptToLedger @era s
+  GYSimpleScript s -> Ledger.fromNativeScript <$> simpleScriptToLedger @era s
   GYPlutusScript s -> withLanguage s $ \(_ :: Plutus.SLanguage lang) ->
     Ledger.fromPlutusScript <$> Ledger.mkPlutusScript (scriptToPlutus @_ @lang s)
 
@@ -116,9 +119,23 @@ plutusScriptWitnessToExp datum k script redeemer = case script of
 -------------------------------------------------------------------------------
 
 mintingWitnessToExp :: forall era v. Exp.IsEra era => GYBuildScript v -> GYRedeemer -> Maybe (Exp.AnyScriptWitness (LedgerEra era))
-mintingWitnessToExp (GYBuildSimpleScript s) _ = Just $ Exp.AnyScriptWitnessSimple $ simpleScriptWitnessToExp @era s
+mintingWitnessToExp (GYBuildSimpleScript s) _ = Exp.AnyScriptWitnessSimple <$> simpleScriptWitnessToExp @era s
 mintingWitnessToExp (GYBuildPlutusScript s) redeemer =
   plutusScriptWitnessToExp @era (const Exp.NoScriptDatum) (const $ Exp.AnyScriptWitnessPlutus . Exp.AnyPlutusMintingScriptWitness) s redeemer
+
+-- | Guards run as Plutus V4 or as simple scripts only.
+guardWitnessToExp :: forall era v. Exp.IsEra era => GYBuildScript v -> GYRedeemer -> Maybe (Exp.ScriptGuardWitness (LedgerEra era))
+guardWitnessToExp (GYBuildSimpleScript s) _ = Exp.NativeGuardWitness <$> simpleScriptWitnessToExp @era s
+guardWitnessToExp (GYBuildPlutusScript s) redeemer =
+  join $
+    plutusScriptWitnessToExp @era @Exp.GuardingScript
+      (const Exp.NoScriptDatum)
+      ( \lang witness -> case lang of
+          Plutus.SPlutusV4 -> Just $ Exp.PlutusGuardWitness witness
+          _olderVersion -> Nothing
+      )
+      s
+      redeemer
 
 buildWitnessToExp ::
   forall era purpose v.
@@ -128,7 +145,7 @@ buildWitnessToExp ::
   Maybe (Exp.AnyWitness (LedgerEra era))
 buildWitnessToExp forPurpose = \case
   GYTxBuildWitnessKey -> Just Exp.AnyKeyWitnessPlaceholder
-  GYTxBuildWitnessSimpleScript s -> Just $ Exp.AnySimpleScriptWitness $ simpleScriptWitnessToExp @era s
+  GYTxBuildWitnessSimpleScript s -> Exp.AnySimpleScriptWitness <$> simpleScriptWitnessToExp @era s
   GYTxBuildWitnessPlutusScript s redeemer ->
     plutusScriptWitnessToExp @era (const Exp.NoScriptDatum) (const $ Exp.AnyPlutusScriptWitness . forPurpose) s redeemer
 
@@ -157,7 +174,7 @@ txInToExp ::
 txInToExp hasInlineDatum (GYTxIn ref wit) =
   (txOutRefToApi ref,) <$> case wit of
     GYTxInWitnessKey -> Just Exp.AnyKeyWitnessPlaceholder
-    GYTxInWitnessSimpleScript s -> Just $ Exp.AnySimpleScriptWitness $ simpleScriptWitnessToExp @era s
+    GYTxInWitnessSimpleScript s -> Exp.AnySimpleScriptWitness <$> simpleScriptWitnessToExp @era s
     GYTxInWitnessScript s mdatum redeemer ->
       plutusScriptWitnessToExp @era
         ( \lang ->

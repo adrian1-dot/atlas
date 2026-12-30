@@ -111,6 +111,7 @@ library
     GeniusYield.TxBuilder.Query.Class
     GeniusYield.TxBuilder.User
     GeniusYield.Types
+    GeniusYield.Types.AccountBalance
     GeniusYield.Types.Ada
     GeniusYield.Types.Address
     GeniusYield.Types.Aeson

@@ -2,6 +2,7 @@ module GeniusYield.Test.GYTxBody (
   alwaysSucceeds,
   buildOwnUtxos,
   alwaysSucceedsV3,
+  alwaysSucceedsV4,
   feeDijkstraParams,
   feeProtocolParams,
   gyTxBodyTests,
@@ -23,6 +24,7 @@ import Codec.CBOR.Read (deserialiseFromBytes)
 import Codec.CBOR.Term (Term (..), decodeTerm, encodeTerm)
 import Codec.CBOR.Write (toStrictByteString)
 import Control.Lens ((&), (.~), (^.))
+import Control.Monad (forM_)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy.Char8 qualified as LBS8
 import Data.ByteString.Short qualified as SBS
@@ -56,6 +58,7 @@ import GeniusYield.Transaction.CBOR (simplifyTxCbor)
 import GeniusYield.Transaction.Common (
   GYBalancingError (..),
   GYBuildTxError (..),
+  GYTxDijkstraFeatures (..),
   GYTxExtraConfiguration (..),
   GYTxInDetailed,
   adjustTxOut,
@@ -77,11 +80,12 @@ gyTxBodyTests =
     , testGroup "Transaction format" transactionFormatTests
     , testGroup "Plutus V4" plutusV4Tests
     , testGroup "Transactions in the Dijkstra format" dijkstraFormatTests
+    , testGroup "Guards, direct deposits and account balances" dijkstraFeatureTests
     , testGroup "Signature fees" signatureFeeTests
     , goldenVsString "Conway transactions" ("fixtures" </> "conway-transactions.txt") $ recordTransactions buildParts transactionExamples
     , goldenVsString "Dijkstra transactions" ("fixtures" </> "dijkstra-transactions.txt") $
         recordTransactions (fmap Right . buildDijkstra) $
-          transactionExamples <> [("Plutus V4 " <> name, parts) | (name, parts) <- plutusV4Examples]
+          transactionExamples <> [("Plutus V4 " <> name, parts) | (name, parts) <- plutusV4Examples] <> dijkstraFeatureExamples
     , testGroup "Dijkstra ledger" dijkstraLedgerTests
     , testCase "Maximum required collateral" $
         -- 150% of the highest fee: 44 * 16384 + 155381 for the size, 807800 for the memory and 721000 for the steps.
@@ -176,6 +180,7 @@ balanceTxStepTests =
           mempty
           mempty
           0
+          mempty
           []
           []
           GYRandomImproveMultiAsset
@@ -192,6 +197,7 @@ balanceTxStepTests =
           mempty
           mempty
           0
+          mempty
           []
           []
           GYRandomImproveMultiAsset
@@ -207,6 +213,7 @@ balanceTxStepTests =
           mempty
           mempty
           0
+          mempty
           []
           []
           GYRandomImproveMultiAsset
@@ -222,6 +229,7 @@ balanceTxStepTests =
           mempty
           mempty
           0
+          mempty
           []
           []
           GYRandomImproveMultiAsset
@@ -237,6 +245,7 @@ balanceTxStepTests =
           mempty
           mempty
           0
+          mempty
           []
           []
           GYRandomImproveMultiAsset
@@ -255,6 +264,7 @@ balanceTxStepTests =
           mempty
           mempty
           0
+          mempty
           []
           []
           GYRandomImproveMultiAsset
@@ -295,6 +305,7 @@ transactionFormatTests =
         mempty
         []
         0
+        mempty
     tx <- either (assertFailure . show) (pure . unsignedTx) res
     let cbor = txToCBOR tx
     BS.head cbor @?= 0x84
@@ -431,6 +442,66 @@ withSubTransaction tx = (either error id $ txFromCBOR $ encode $ add $ either (e
   add _ = error "not a transaction"
   subBody = TMap [(TInt 1, TList []), (TInt 0, TTagged 258 $ TList [TList [TBytes $ BS.replicate 32 7, TInt 0]])]
 
+-- | What only the Dijkstra format has.
+dijkstraFeatureTests :: [TestTree]
+dijkstraFeatureTests =
+  concat [[refused name parts, testCase ("Accepted in the Dijkstra format: " <> name) $ buildsDijkstraTx parts] | (name, parts) <- dijkstraFeatureExamples]
+    <> [ testCase "A direct deposit is paid by the wallet" $ do
+          without <- buildDijkstra emptyParts
+          with <- buildDijkstra emptyParts {partsFeatures = mempty {gytxdfDirectDeposits = Map.singleton v4StakeAddress 3_000_000}}
+          spent with - spent without @?= 3_000_000
+       , testCase "A Plutus guard needs collateral" $ do
+          body <- buildDijkstra emptyParts {partsFeatures = guardedBy $ GYBuildPlutusScript v4Script}
+          txBodyCollateral body @?= Set.singleton (utxoRef collateralUtxo)
+       , testCase "A simple guard needs no collateral" $ do
+          body <- buildDijkstra emptyParts {partsFeatures = guardedBy $ GYBuildSimpleScript $ GYBuildSimpleScriptInlined $ RequireAllOf []}
+          txBodyCollateral body @?= mempty
+       , testCase "Combined features" $ do
+          let feature amount redeemer range =
+                GYTxDijkstraFeatures
+                  { gytxdfGuards = [(GYBuildPlutusScript v4Script, redeemerFromPlutusData (redeemer :: Integer))]
+                  , gytxdfDirectDeposits = Map.singleton v4StakeAddress amount
+                  , gytxdfAccountBalances = Map.singleton v4StakeAddress range
+                  }
+          -- The first redeemer counts, deposits add up, and a balance must be in both ranges.
+          feature 1 1 (accountBalanceAtLeast 5 <> accountBalanceBelow 20)
+            <> feature 2 2 (accountBalanceAtLeast 10)
+            @?= feature 3 1 (GYAccountBalanceRange (Just 10) (Just 20))
+       , testCase "Account balances and those of the ledger" $
+          forM_ [accountBalanceAtLeast 5, accountBalanceBelow 5, accountBalanceExactly 5, accountBalanceExactly 0, accountBalanceAtLeast 5 <> accountBalanceBelow 9] $ \range ->
+            accountBalanceRangeFromLedger <$> accountBalanceRangeToLedger range @?= Just range
+       ]
+ where
+  refused name parts =
+    testCase ("Refused in the Conway format: " <> name) $
+      buildParts parts >>= \case
+        Left GYBuildTxDijkstraFormatNeeded -> pure ()
+        other -> assertFailure $ "Expected GYBuildTxDijkstraFormatNeeded, but got " <> show other
+
+  -- What leaves the wallet, without the fee. It pays from a single UTxO.
+  spent body = 100_000_000 - txBodyFee body - sum [valueAda $ utxoValue utxo | utxo <- utxosToList $ txBodyUTxOs body]
+
+dijkstraFeatureExamples :: [(String, TxParts)]
+dijkstraFeatureExamples =
+  [ ("Plutus guard", emptyParts {partsFeatures = guardedBy $ GYBuildPlutusScript v4Script})
+  , ("Plutus guard by reference", emptyParts {partsRefIns = utxosFromList [referenceUtxo $ GYPlutusScript alwaysSucceedsV4], partsFeatures = guardedBy $ GYBuildPlutusScript $ GYBuildPlutusScriptReference (utxoRef $ referenceUtxo $ GYPlutusScript alwaysSucceedsV4) alwaysSucceedsV4})
+  , ("simple guard", emptyParts {partsFeatures = guardedBy $ simple $ RequireSignature key})
+  , ("guards of every kind", emptyParts {partsSigners = Set.singleton $ toPubKeyHash key, partsFeatures = guardedBy (GYBuildPlutusScript v4Script) <> guardedBy (simple $ RequireSignature key)})
+  , ("simple script that asks for a guard", emptyParts {partsMint = Just (valueSingleton (GYToken (simpleScriptToPolicyId asksForGuard) "A") 1, [(simple asksForGuard, unitRedeemer)]), partsFeatures = guardedBy $ GYBuildPlutusScript v4Script})
+  , ("reference script that asks for a guard", emptyParts {partsRefIns = utxosFromList [referenceUtxo $ GYSimpleScript asksForGuard]})
+  , ("output script that asks for a guard", emptyParts {partsOuts = [(mockTxOutFromLovelace 5_000_000) {gyTxOutRefS = Just $ GYSimpleScript asksForGuard}]})
+  , ("direct deposit", emptyParts {partsFeatures = mempty {gytxdfDirectDeposits = Map.singleton v4StakeAddress 3_000_000}})
+  , ("account balance", emptyParts {partsFeatures = mempty {gytxdfAccountBalances = Map.singleton v4StakeAddress $ accountBalanceAtLeast 5 <> accountBalanceBelow 9}})
+  ]
+ where
+  key = fromPubKeyHash $ fromJust $ addressToPubKeyHash mockOutAddress
+  simple = GYBuildSimpleScript . GYBuildSimpleScriptInlined
+  asksForGuard = RequireGuard $ GYPaymentCredentialByScript $ scriptHash alwaysSucceedsV4
+  referenceUtxo script = collateralUtxo {utxoRef = txOutRefFromTuple (mockTxId, 8), utxoRefScript = Just script}
+
+guardedBy :: GYBuildScript 'PlutusV2 -> GYTxDijkstraFeatures 'PlutusV2
+guardedBy script = mempty {gytxdfGuards = [(script, unitRedeemer)]}
+
 plutusV4Examples :: [(String, TxParts)]
 plutusV4Examples =
   [ ("to mint", emptyParts {partsMint = Just (valueSingleton (GYToken (mintingPolicyId alwaysSucceedsV4) "A") 1, [(GYBuildPlutusScript v4Script, unitRedeemer)])})
@@ -546,11 +617,12 @@ data TxParts = TxParts
   , partsMetadata :: !(Maybe GYTxMetadata)
   , partsValidity :: !(Maybe GYSlot, Maybe GYSlot)
   , partsDonation :: !Natural
+  , partsFeatures :: !(GYTxDijkstraFeatures 'PlutusV2)
   , partsConfig :: !(GYTxExtraConfiguration 'PlutusV2)
   }
 
 emptyParts :: TxParts
-emptyParts = TxParts mempty mempty mempty Nothing mempty mempty mempty mempty mempty Nothing (Nothing, Nothing) 0 def
+emptyParts = TxParts mempty mempty mempty Nothing mempty mempty mempty mempty mempty Nothing (Nothing, Nothing) 0 mempty def
 
 -- | Builds the transaction for a wallet with 100 ada.
 buildParts :: TxParts -> IO (Either GYBuildTxError GYTxBody)
@@ -574,6 +646,7 @@ buildPartsWith params TxParts {..} =
     partsVotes
     partsProposals
     partsDonation
+    partsFeatures
 
 -------------------------------------------------------------------------------
 -- Mock Values
