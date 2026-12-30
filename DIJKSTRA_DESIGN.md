@@ -72,7 +72,7 @@ A transaction can carry other, already signed transactions. The network accepts 
 - Every inner transaction needs at least one input of its own.
 - Every input must exist before the whole bundle, so one part can not spend an output of another part. Two parts can not spend the same output.
 - Inner transactions run Plutus V4 and simple scripts only (`UnsupportedScriptInSubTx`).
-- Whether the outer one may run V1 to V3 is unclear. CIP-0118 says in "New version" that a transaction with inner ones can not, and describes in "Using older PlutusV1 - PlutusV3 scripts" a special mode in which it can. The ledger implements that mode. We take the strict reading: V4 only.
+- Whether the outer one may run V1 to V3 is unclear. CIP-0118 says in "New version" that a transaction with inner ones can not, and describes in "Using older PlutusV1 - PlutusV3 scripts" a special mode in which it can. The ledger implements that mode, and a node 12 accepts such transactions (`Test.Privnet.PlutusVersions`). We still take the strict reading for now: V4 only.
 - An inner transaction can name guards that the outer one must have (`requiredTopLevelGuards`): with a datum for a Plutus script, without one for a key or a simple script.
 - A script may be in the witnesses only if no part of the bundle carries it as a reference script.
 - The outer transaction can have conditions on account balances before the bundle (`startingAccountBalanceIntervals`).

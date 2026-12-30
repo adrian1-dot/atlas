@@ -18,6 +18,7 @@ import GeniusYield.Test.Privnet.Dijkstra qualified
 import GeniusYield.Test.Privnet.Examples qualified
 import GeniusYield.Test.Privnet.FeeTracking qualified
 import GeniusYield.Test.Privnet.Gov qualified
+import GeniusYield.Test.Privnet.PlutusVersions
 import GeniusYield.Test.Privnet.RefInput qualified
 import GeniusYield.Test.Privnet.Setup
 import GeniusYield.Test.Privnet.SimpleScripts qualified
@@ -90,4 +91,5 @@ main = do
         , GeniusYield.Test.Privnet.Committee.committeeTests setup
         , GeniusYield.Test.Privnet.Gov.govTests setup
         , GeniusYield.Test.Privnet.Dijkstra.dijkstraTests networkEra setup
+        , GeniusYield.Test.Privnet.PlutusVersions.plutusVersionsTests setup
         ]

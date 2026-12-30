@@ -424,6 +424,7 @@ test-suite atlas-privnet-tests
     GeniusYield.Test.Privnet.Dijkstra
     GeniusYield.Test.Privnet.FeeTracking
     GeniusYield.Test.Privnet.Gov
+    GeniusYield.Test.Privnet.PlutusVersions
     GeniusYield.Test.Privnet.RefInput
     GeniusYield.Test.Privnet.SimpleScripts
     GeniusYield.Test.Privnet.Stake
@@ -441,6 +442,7 @@ test-suite atlas-privnet-tests
     base,
     base16-bytestring,
     bytestring,
+    cardano-api,
     containers,
     data-default,
     file-embed,
