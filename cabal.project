@@ -14,6 +14,13 @@ packages:
   plutus/atlas-onchain-common
   https://hackage.haskell.org/package/utxorpc-0.0.19.2/utxorpc-0.0.19.2.tar.gz
 
+-- blockfrost-api with the parameters and the scripts of the Dijkstra era, until a release has them. A project that uses Atlas needs the same.
+source-repository-package
+  type: git
+  location: https://github.com/adrian1-dot/blockfrost-haskell
+  tag: d9dfdb68734fac2ea000efedf864c578b901bc7f
+  subdir: blockfrost-api
+
 tests: True
 test-show-details: direct
 

@@ -362,6 +362,7 @@ test-suite atlas-tests
     GeniusYield.Test.Hydra
     GeniusYield.Test.NestedTxs
     GeniusYield.Test.Providers
+    GeniusYield.Test.Providers.Blockfrost
     GeniusYield.Test.Providers.Hydra
     GeniusYield.Test.Providers.Mashup
     GeniusYield.Test.Providers.Ogmios
@@ -386,6 +387,7 @@ test-suite atlas-tests
     cardano-api,
     cardano-ledger-api,
     cardano-ledger-core,
+    cardano-ledger-dijkstra,
     cardano-slotting,
     cborg,
     containers,
