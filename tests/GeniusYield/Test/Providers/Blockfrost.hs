@@ -53,6 +53,22 @@ blockfrostProviderTests =
             pp ^. ppRefInputsCostPerMultiAssetByteL @?= Ledger.CoinPerByte (Ledger.CompactCoin 0)
             pp ^. ppRefInputsCostPerDatumByteL @?= Ledger.CoinPerByte (Ledger.CompactCoin 0)
             assertBool "There is no cost model for Plutus V4" $ Map.member Ledger.PlutusV4 $ Ledger.costModelsValid $ pp ^. Api.ppCostModelsL
+    , testCase "Those that are null or equal on Preview" $ do
+        params <- fromService
+        let changed =
+              params
+                { Blockfrost._protocolParamsMaxPledgeLeverage = Just 12.5
+                , Blockfrost._protocolParamsPerasBootstrapRound = Just 100
+                , Blockfrost._protocolParamsRefInputsCostPerMultiAssetByte = Just 1
+                , Blockfrost._protocolParamsRefInputsCostPerDatumByte = Just 2
+                }
+        case protocolParamsFromBlockfrost changed of
+          ConwayProtocolParameters _ -> assertFailure "These are Conway parameters"
+          DijkstraProtocolParameters pp -> do
+            pp ^. ppMaxPledgeLeverageL @?= Ledger.MaxPledgeLeverage (Ledger.SJust $ rational 12.5)
+            pp ^. ppPerasBootstrapRoundL @?= Ledger.SJust 100
+            pp ^. ppRefInputsCostPerMultiAssetByteL @?= Ledger.CoinPerByte (Ledger.CompactCoin 1)
+            pp ^. ppRefInputsCostPerDatumByteL @?= Ledger.CoinPerByte (Ledger.CompactCoin 2)
     , testCase "Of a service that does not have the new ones" $
         fromService >>= isConway . \params -> params {Blockfrost._protocolParamsRefScriptCostStride = Nothing}
     , testCase "Before the hard fork" $

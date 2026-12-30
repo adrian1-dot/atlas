@@ -18,7 +18,7 @@ packages:
 source-repository-package
   type: git
   location: https://github.com/adrian1-dot/blockfrost-haskell
-  tag: bfeaaf0637f92e205099b2f7edc69b19676620a6
+  tag: d9dfdb68734fac2ea000efedf864c578b901bc7f
   subdir: blockfrost-api
 
 tests: True
