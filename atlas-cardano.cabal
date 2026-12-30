@@ -376,6 +376,7 @@ test-suite atlas-tests
     atlas-cardano,
     base,
     base16-bytestring,
+    blockfrost-client,
     bytestring,
     cardano-api,
     cardano-ledger-api,

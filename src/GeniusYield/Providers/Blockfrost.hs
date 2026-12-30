@@ -77,7 +77,7 @@ handleBlockfrostError :: Text -> Either Blockfrost.BlockfrostError a -> IO a
 handleBlockfrostError locationInfo = either (throwBlpvApiError locationInfo) pure
 
 silenceHeadersBlockfrostClientError :: Blockfrost.BlockfrostError -> Blockfrost.BlockfrostError
-silenceHeadersBlockfrostClientError (Blockfrost.ServantClientError e) = Blockfrost.ServantClientError $ silenceHeadersClientError e
+silenceHeadersBlockfrostClientError (Blockfrost.ServantClientError e) = Blockfrost.ServantClientError . hideHostClientError $ silenceHeadersClientError e
 silenceHeadersBlockfrostClientError other = other
 
 lovelacesToInteger :: Blockfrost.Lovelaces -> Integer
@@ -645,7 +645,8 @@ blockfrostMempoolTxs _p = throwIO $ GYProviderUnsupportedOperation "Blockfrost" 
 -------------------------------------------------------------------------------
 
 {- | Constructs a Blockfrost client with a custom URL.
-The custom URL should be the base URL for the Blockfrost instance (e.g., "http://localhost:3000")
+The custom URL should be the base URL for the Blockfrost instance (e.g., "http://localhost:3000").
+The client adds @/api/v0@ to it, so that is dropped if the URL already ends in it.
 -}
 networkIdToProjectCustom ::
   -- | The custom Blockfrost URL.
@@ -655,9 +656,13 @@ networkIdToProjectCustom ::
   Blockfrost.Project
 networkIdToProjectCustom url pid =
   Blockfrost.Project
-    { projectEnv = Blockfrost.CustomURL (Text.unpack url)
+    { projectEnv = Blockfrost.CustomURL (Text.unpack baseUrl)
     , projectId = pid
     }
+ where
+  withoutSlash = Text.dropWhileEnd (== '/')
+  trimmed = withoutSlash $ Text.strip url
+  baseUrl = maybe trimmed withoutSlash $ Text.stripSuffix "/api/v0" trimmed
 
 datumHashFromBlockfrost :: Blockfrost.DatumHash -> Either SomeDeserializeError GYDatumHash
 datumHashFromBlockfrost = first (DeserializeErrorHex . Text.pack) . datumHashFromHexE . Text.unpack . Blockfrost.unDatumHash

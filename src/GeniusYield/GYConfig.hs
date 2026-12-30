@@ -253,14 +253,14 @@ The supported providers for layer 1. The options are:
 
 - Local node.socket along with Kupo
 - Ogmios node instance along with Kupo
-- A service with the Blockfrost API at the given URL (e.g., self-hosted), with optional API key.
+- A service with the Blockfrost API at the given URL (e.g., self-hosted), with optional API key. The key can also be called @maybeBlockfrostKey@. The URL is not shown in logs, because it may contain a key.
 - UTxO-RPC, as served by e.g. Dolos.
 
 In JSON format, this essentially corresponds to:
 
 = { socketPath: FilePath, kupoUrl: string, mempoolCache: { cacheInterval: number }, localTxSubmissionCache: { cacheInterval: number } }
 | { ogmiosUrl: string, kupoUrl: string, mempoolCache: { cacheInterval: number }, localTxSubmissionCache: { cacheInterval: number } }
-| { blockfrostUrl: string, maybeBlockfrostKey?: string }
+| { blockfrostUrl: string, blockfrostKey?: string }
 | { utxoRpcHost: string, utxoRpcPort: number, utxoRpcUseTls: boolean, utxoRpcRetry?: GYUtxoRpcRetryConfig }
 
 The constructor tags don't need to appear in the JSON.
@@ -268,7 +268,7 @@ The constructor tags don't need to appear in the JSON.
 data GYLayer1ProviderInfo
   = GYNodeKupo {cpiSocketPath :: !FilePath, cpiKupoUrl :: !Text, cpiMempoolCache :: !(Maybe MempoolCacheSettings), cpiLocalTxSubmissionCache :: !(Maybe LocalTxSubmissionCacheSettings)}
   | GYOgmiosKupo {cpiOgmiosUrl :: !Text, cpiKupoUrl :: !Text, cpiMempoolCache :: !(Maybe MempoolCacheSettings), cpiLocalTxSubmissionCache :: !(Maybe LocalTxSubmissionCacheSettings)}
-  | GYBlockfrostCustom {cpiBlockfrostUrl :: !Text, cpiMaybeBlockfrostKey :: !(Maybe (Confidential Text))}
+  | GYBlockfrostCustom {cpiBlockfrostUrl :: !(Confidential Text), cpiMaybeBlockfrostKey :: !(Maybe (Confidential Text))}
   | GYUtxoRpc {cpiUtxoRpcHost :: !Text, cpiUtxoRpcPort :: !Int, cpiUtxoRpcUseTls :: !Bool, cpiUtxoRpcRetry :: !(Maybe GYUtxoRpcRetryConfig)}
   deriving stock Show
 
@@ -277,11 +277,13 @@ $(pure [])
 
 instance FromJSON GYLayer1ProviderInfo where
   parseJSON (Object o)
-    | KeyMap.member "blockfrostKey" o =
-        fail
-          "\"blockfrostKey\" is no longer supported, because the hosted service at blockfrost.io is shutting down. \
-          \Use \"blockfrostUrl\", with an optional \"maybeBlockfrostKey\", for another service with the Blockfrost API, \
-          \or a different provider"
+    | Just key <- KeyMap.lookup "blockfrostKey" o =
+        if KeyMap.member "blockfrostUrl" o
+          then parseJSON . Object . KeyMap.insert "maybeBlockfrostKey" key $ KeyMap.delete "blockfrostKey" o
+          else
+            fail
+              "\"blockfrostKey\" is no longer supported on its own, because the hosted service at blockfrost.io is shutting down. \
+              \Add the \"blockfrostUrl\" of another service with the Blockfrost API, or use a different provider"
     | KeyMap.member "maestroToken" o =
         fail "\"maestroToken\" is no longer supported, because Maestro has shut down its API. Use a different provider"
   parseJSON v =
@@ -518,7 +520,7 @@ withLayer1Providers
             , gyGetMempoolTxs = OgmiosApi.ogmiosMempoolTxsWs oEnv
             , gyLog'
             }
-      GYBlockfrostCustom url mkey -> do
+      GYBlockfrostCustom (Confidential url) mkey -> do
         let key = fromMaybe "" $ coerce mkey
             proj = Blockfrost.networkIdToProjectCustom url key
         blockfrostSlotActions <- makeSlotActions slotCachingTime $ Blockfrost.blockfrostGetSlotOfCurrentBlock proj

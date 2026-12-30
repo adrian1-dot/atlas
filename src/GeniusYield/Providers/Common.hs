@@ -29,6 +29,7 @@ module GeniusYield.Providers.Common (
   preprodPlutusV3CostModel,
   mainnetPlutusV3CostModel,
   silenceHeadersClientError,
+  hideHostClientError,
   extractAssetClass,
   extractNonAdaToken,
 ) where
@@ -162,6 +163,21 @@ silenceHeadersClientError (Servant.ConnectionError e)
   | Just (HttpClient.HttpExceptionRequest req content) <- fromException e =
       Servant.ConnectionError $ toException $ HttpClient.HttpExceptionRequest req {HttpClient.requestHeaders = mempty} content
 silenceHeadersClientError other = other
+
+-- | Hide the host in a connection error, for services that take the API key as a part of it.
+hideHostClientError :: Servant.ClientError -> Servant.ClientError
+hideHostClientError (Servant.ConnectionError e)
+  | Just (HttpClient.HttpExceptionRequest req content) <- fromException e =
+      Servant.ConnectionError . toException . HttpClient.HttpExceptionRequest req {HttpClient.host = "<hidden>"} $ hideIn (HttpClient.host req) content
+ where
+  hideIn host = \case
+    HttpClient.ConnectionFailure inner -> HttpClient.ConnectionFailure $ hidden host inner
+    HttpClient.InternalException inner -> HttpClient.InternalException $ hidden host inner
+    HttpClient.InvalidDestinationHost _ -> HttpClient.InvalidDestinationHost "<hidden>"
+    other -> other
+  -- These can name the host as well, such as when it can not be looked up.
+  hidden host = toException . userError . Text.unpack . Text.replace (Text.decodeUtf8Lenient host) "<hidden>" . Text.pack . show
+hideHostClientError other = other
 
 -- | Creates a new Servant 'Servant.ClientEnv' from a base url.
 newServantClientEnv :: String -> IO Servant.ClientEnv

@@ -2,14 +2,17 @@ module GeniusYield.Test.Config (
   configTests,
 ) where
 
+import Blockfrost.Client (Env (CustomURL), Project (projectEnv))
 import Data.Aeson (eitherDecodeStrict)
+import Data.Foldable (for_)
 import Data.List (isInfixOf)
 import System.FilePath
 
 import Test.Tasty (TestTree, testGroup)
-import Test.Tasty.HUnit (assertBool, assertFailure, testCase)
+import Test.Tasty.HUnit (assertBool, assertFailure, testCase, (@?=))
 
 import GeniusYield.GYConfig
+import GeniusYield.Providers.Blockfrost (networkIdToProjectCustom)
 
 -- | These tests check that we can parse configs
 configTests :: TestTree
@@ -20,6 +23,13 @@ configTests =
     , testCase "core-blockfrost" $ testParseResult isBlockfrost "core-blockfrost.json"
     , testCase "core-blockfrost without a key" $ testParseResult isBlockfrost "core-blockfrost-no-key.json"
     , testCase "core-blockfrost-custom" $ testParseResult isBlockfrost "core-blockfrost-custom.json"
+    , testCase "core-blockfrost with blockfrostKey" $
+        case eitherDecodeStrict @GYCoreProviderInfo "{\"blockfrostUrl\": \"http://localhost:3000\", \"blockfrostKey\": \"QED\"}" of
+          Right (GYCoreLayer1ProviderInfo (GYBlockfrostCustom url key)) -> (url, key) @?= (Confidential "http://localhost:3000", Just $ Confidential "QED")
+          other -> assertFailure $ "Unexpected result: " <> show other
+    , testCase "The address of a service with the Blockfrost API may end in /api/v0" $
+        for_ ["http://localhost:3000", "http://localhost:3000/", "http://localhost:3000/api/v0", " http://localhost:3000/api/v0/ "] $ \url ->
+          projectEnv (networkIdToProjectCustom url "") @?= CustomURL "http://localhost:3000"
     , testCase "core-hydra" $ testParseResult (\case GYCoreLayer2ProviderInfo (GYHydraNodeKupo "http://localhost:4001" "http://localhost:1442" GYOgmiosKupo {}) -> True; _ -> False) "core-hydra.json"
     , testCase "core-utxorpc" $ testParseResult isUtxoRpc "core-utxorpc.json"
     , testCase "A config for the hosted Blockfrost service says what to use instead" $
