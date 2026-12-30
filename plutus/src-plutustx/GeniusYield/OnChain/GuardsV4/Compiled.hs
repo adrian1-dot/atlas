@@ -1,3 +1,5 @@
+{-# OPTIONS_GHC -fplugin-opt Plinth.Plugin:target-version=1.2.0 #-}
+
 module GeniusYield.OnChain.GuardsV4.Compiled (
   writePurposeScript,
   writePaymentGuard,
@@ -38,7 +40,8 @@ blueprint name code =
                 MkArgumentBlueprint
                   { argumentTitle = Nothing
                   , argumentSchema = definitionRef @PlutusTx.BuiltinData
-                  , argumentPurpose = Set.singleton Spend
+                  , -- The blueprint library has no purpose for a guard, but it wants one.
+                    argumentPurpose = Set.singleton Spend
                   , argumentDescription = Nothing
                   }
             , validatorParameters = []

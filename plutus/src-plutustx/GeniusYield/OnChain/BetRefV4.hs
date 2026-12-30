@@ -46,7 +46,7 @@ mkBetRefValidator' (BetRefParams oraclePkh betUntil betReveal betStep) (BetRefDa
        in
         traceIfFalse
           "Must be before `BetUntil` time"
-          (case untilExclusive validRange of Just end -> end <= betUntil; Nothing -> False)
+          (case untilExclusive validRange of Just end -> end - POSIXTime 1 <= betUntil; Nothing -> False)
           && traceIfFalse
             "Guesses update is wrong"
             ((signerPkh, guess) : previousGuesses == guessesOut)
@@ -89,12 +89,15 @@ mkBetRefValidator' (BetRefParams oraclePkh betUntil betReveal betStep) (BetRefDa
   validRange :: POSIXTimeRange
   validRange = txInfoValidRange info
 
-  -- The keys that must sign are guards.
+  -- The keys that must sign are guards. Scripts can be guards as well, but they are not signatories.
   signerPkh :: PubKeyHash
-  signerPkh = case txInfoGuards info of
+  signerPkh = case filter isKey $ txInfoGuards info of
     [PubKeyCredential signerPkh'] -> signerPkh'
     [] -> traceError "No signatory"
     _anyOtherMatch -> traceError "Expected only one signatory"
+  isKey = \case
+    PubKeyCredential _ -> True
+    ScriptCredential _ -> False
 
   outputToDatum :: FromData b => TxOut -> Maybe b
   outputToDatum o = case txOutDatum o of

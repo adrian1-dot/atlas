@@ -18,7 +18,7 @@ import GeniusYield.Test.Unified.BetRef.TakePot
 import GeniusYield.Types
 
 {- | The network is in the Conway era, or past the Dijkstra hard fork if the environment variable @PRIVNET_ERA@ is
-@dijkstra@. The transactions have the format of that era.
+@dijkstra@. The transactions with a bet have the format of that era.
 -}
 main :: IO ()
 main =

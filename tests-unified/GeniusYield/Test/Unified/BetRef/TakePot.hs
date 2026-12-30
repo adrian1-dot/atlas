@@ -26,9 +26,10 @@ takeBetPotTests betRef setup =
     "Take bet pot"
     [ mkPrivnetTestFor_ "Take bet pot" $ takeBetsTest betRef
     , mkPrivnetTestFor_ "Take by wrong guesser" $
-        mustBeRefused . wrongGuesserTakeBetsTest betRef
+        mustBeRefused betRef "Guess is not closest" . wrongGuesserTakeBetsTest betRef
     , mkPrivnetTestFor_ "The first bet matters" $
-        mustBeRefused . badUpdatedGuessTakeBetsTest betRef
+        mustBeRefused betRef "Guess is not closest" . badUpdatedGuessTakeBetsTest betRef
+    , mkPrivnetTestFor_ "Take that can come too early" $ earlyTakeTest betRef
     ]
  where
   mkPrivnetTestFor_ = flip mkPrivnetTestFor setup
@@ -98,6 +99,20 @@ badUpdatedGuessTakeBetsTest betRef TestInfo {..} =
     2
     w2
     testWallets
+
+-- | A transaction that is only valid once the answer is out can be built, but not one that is valid one slot sooner.
+earlyTakeTest :: (VersionIsGreaterOrEqual v v, GYTxGameMonad m) => BetRef v -> TestInfo -> m ()
+earlyTakeTest betRef TestInfo {testWallets = ws@Wallets {w1 = user, w8 = oracle}} = do
+  (brp, refScript) <- runDeployScript betRef betUntilDelta 100 (valueFromLovelace 10_000_000) ws
+  runMultipleBets betRef brp refScript [(w1, OracleAnswerDatum 1, valueFromLovelace 10_000_000)] ws
+  refInput <- asUser user $ addRefInput True (userAddr oracle) (datumFromPlutusData $ OracleAnswerDatum 1)
+  betRefAddr <- betRefAddress betRef brp
+  GYUTxO {utxoRef} <- head . utxosToList <$> utxosAtAddress betRefAddr Nothing
+  skeleton <- takeBets refScript betRef brp utxoRef (userAddr user) refInput
+  revealSlot <- slotToInteger <$> enclosingSlotFromTime' (timeFromPlutus $ brpBetReveal brp)
+  let validFrom n = asUser user $ buildBetTx betRef skeleton {gytxInvalidBefore = Just . slotFromApi $ fromInteger n}
+  void $ validFrom revealSlot
+  mustBeRefused betRef "Must be after `RevealTime`" . validFrom $ revealSlot - 1
 
 -- | Trace for taking bet pot.
 mkTakeBetsTest ::

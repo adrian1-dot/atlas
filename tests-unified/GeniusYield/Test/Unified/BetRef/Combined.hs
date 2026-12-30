@@ -30,10 +30,16 @@ combinedTests setup =
           $ submit
           $ bet <> mint
     , mkPrivnetTestFor "A mint with another redeemer is refused" setup $
-        mustBeRefused . \TestInfo {testWallets = ws} -> do
+        mustBeRefused betRefV4 "wrong redeemer" . \TestInfo {testWallets = ws} -> do
           bet <- nextBet ws
           (_, mint) <- mintBy (amount + 1) $ w2 ws
           asUser (w2 ws) $ submit $ bet <> mint
+    , mkPrivnetTestFor "A bet in a transaction that a script guards" setup $ \TestInfo {testWallets = ws} -> do
+        bet <- nextBet ws
+        withWalletBalancesCheckSimple [w2 ws := valueNegate stake]
+          . asUser (w2 ws)
+          $ submit
+          $ bet <> mustBeGuardedBy (GYBuildPlutusScript $ GYBuildPlutusScriptInlined paymentGuard) unitRedeemer
     , mkPrivnetTestFor "A bet inside of a transaction that mints" setup $ \TestInfo {testWallets = ws} -> do
         bet <- nextBet ws
         inner <- asUser (w2 ws) $ buildSubTxBody mempty mempty bet
@@ -70,6 +76,12 @@ combinedTests setup =
       , mustHaveInput (GYTxIn ref GYTxInWitnessKey)
           <> mustMint (GYBuildPlutusScript $ GYBuildPlutusScriptInlined policy) (redeemerFromPlutusData redeemer) "V4" amount
       )
+
+-- | Accepts every transaction in which nobody asks for a payment.
+paymentGuard :: GYScript 'PlutusV4
+paymentGuard =
+  either (error . ("unable to read the payment guard, " <>)) id $
+    extractBlueprintValidator $(makeRelativeToProject "./data/compiled-scripts/payment-guard-v4.bp" >>= embedFile)
 
 testTokenPolicyV4 :: Integer -> GYTokenName -> GYTxOutRef -> GYScript 'PlutusV4
 testTokenPolicyV4 amount name ref =

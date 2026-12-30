@@ -1,3 +1,5 @@
+{-# OPTIONS_GHC -fplugin-opt Plinth.Plugin:target-version=1.2.0 #-}
+
 module GeniusYield.OnChain.TestTokenV4.Compiled (
   originalParameterisedTestTokenPolicy,
   originalParameterisedTestTokenPolicyScript,

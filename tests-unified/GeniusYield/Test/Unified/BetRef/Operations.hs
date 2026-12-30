@@ -6,6 +6,7 @@ module GeniusYield.Test.Unified.BetRef.Operations (
   betRefV2,
   betRefV3,
   betRefV4,
+  buildBetTx,
   submitBetTx,
   mustBeRefused,
   betRefAddress,
@@ -49,7 +50,8 @@ mkScript betRef betUntil betReveal oraclePkh betStep = do
   let params =
         BetRefParams
           (pubKeyHashToPlutus oraclePkh)
-          (timeToPlutus betUntilTime)
+          -- The last millisecond before the slot, so that a transaction can last until the slot starts, and not longer.
+          (timeToPlutus betUntilTime - 1)
           (timeToPlutus betRevealTime)
           (valueToPlutus betStep)
   gyLogDebug' "" $ printf "Parameters: %s" (show params)
@@ -59,21 +61,23 @@ mkScript betRef betUntil betReveal oraclePkh betStep = do
 data BetRef v = BetRef
   { brValidator :: !(BetRefParams -> GYScript v)
   , brFormat :: !GYEra
+  , brSaysWhy :: !Bool
+  -- ^ Whether the script says why it refuses a transaction. The compiled one for Plutus V2 does not.
   }
 
 betRefV2 :: BetRef PlutusV2
-betRefV2 = BetRef (validatorFrom $(makeRelativeToProject "./data/compiled-scripts/bet-ref-validator.bp" >>= embedFile)) GYConway
+betRefV2 = BetRef (validatorFrom $(makeRelativeToProject "./data/compiled-scripts/bet-ref-validator.bp" >>= embedFile)) GYConway False
 
 betRefV3 :: GYEra -> BetRef PlutusV3
-betRefV3 = BetRef (validatorFrom $(makeRelativeToProject "./data/compiled-scripts/bet-ref-validator-v3.bp" >>= embedFile))
+betRefV3 era = BetRef (validatorFrom $(makeRelativeToProject "./data/compiled-scripts/bet-ref-validator-v3.bp" >>= embedFile)) era True
 
 betRefV4 :: BetRef PlutusV4
-betRefV4 = BetRef (validatorFrom $(makeRelativeToProject "./data/compiled-scripts/bet-ref-validator-v4.bp" >>= embedFile)) GYDijkstra
+betRefV4 = BetRef (validatorFrom $(makeRelativeToProject "./data/compiled-scripts/bet-ref-validator-v4.bp" >>= embedFile)) GYDijkstra True
 
--- | Must fail because a script refuses the transaction, and not because it can not run at all.
-mustBeRefused :: GYTxGameMonad m => m a -> m ()
-mustBeRefused = mustFailWith $ \case
-  GYBuildTxException e@GYBuildTxBodyErrorAutoBalance {} -> "terminated because of an error" `isInfixOf` show e
+-- | Must fail because a script refuses the transaction for this reason, and not because it can not run at all.
+mustBeRefused :: GYTxGameMonad m => BetRef v -> String -> m a -> m ()
+mustBeRefused BetRef {brSaysWhy} reason = mustFailWith $ \case
+  GYBuildTxException e@GYBuildTxBodyErrorAutoBalance {} -> all (`isInfixOf` show e) $ "terminated because of an error" : [reason | brSaysWhy]
   _anyOther -> False
 
 -- | Validator in question, obtained after giving required parameters.
@@ -82,9 +86,13 @@ validatorFrom blueprint brp = case extractBlueprintValidator blueprint of
   Left e -> error $ "unable to read bet-ref validator, " <> e
   Right s -> applyParam s brp
 
+-- | Builds a transaction in the format of the bet.
+buildBetTx :: GYTxBuilderMonad m => BetRef v -> GYTxSkeleton v -> m GYTxBody
+buildBetTx BetRef {brFormat} = buildTxBodyWithExtraConfiguration def {gytxecEra = brFormat}
+
 -- | Builds a transaction in the format of the bet, and submits it.
 submitBetTx :: GYTxMonad m => BetRef v -> GYTxSkeleton v -> m GYTxId
-submitBetTx BetRef {brFormat} skeleton = buildTxBodyWithExtraConfiguration def {gytxecEra = brFormat} skeleton >>= signAndSubmitConfirmed
+submitBetTx betRef skeleton = buildBetTx betRef skeleton >>= signAndSubmitConfirmed
 
 -- | Address of the validator, given params.
 betRefAddress :: (HasCallStack, GYTxQueryMonad m) => BetRef v -> BetRefParams -> m GYAddress

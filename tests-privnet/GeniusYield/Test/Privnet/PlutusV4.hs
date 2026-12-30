@@ -66,12 +66,9 @@ plutusV4Tests setup =
             taker = ctxUserF ctx
             price = 20_000_000
             offered = valueSingleton (GYToken (mintingPolicyId purposeScript) "order") 3
-            guard' = GYBuildPlutusScript $ GYBuildPlutusScriptInlined paymentGuard
-            wants = datumFromPlutusData (pubKeyHashToPlutus $ toPubKeyHash $ userPaymentPkh maker, price)
         _ <- submit ctx maker $ mustMint (GYBuildPlutusScript $ GYBuildPlutusScriptInlined purposeScript) (redeemer 0) "order" 3
-        inner <- ctxRunBuilder ctx maker $ buildSubTxBody @'PlutusV4 offered mempty $ mustHaveTopLevelGuard $ GYTopLevelGuardPlutusScript (scriptHash paymentGuard) wants
-        let order = signGYSubTxBody inner [userPaymentSKey maker]
-            pay amount = mustHaveSubTx order <> mustHaveOutput (mkGYTxOutNoDatum (userAddr maker) $ valueFromLovelace amount) <> mustBeGuardedBy guard' unitRedeemer
+        order <- innerTx ctx maker offered $ asks maker price
+        let pay amount = mustHaveSubTx order <> payTo maker amount <> guarded
         info "Paid too little"
         refused "not paid enough" $ build ctx taker $ pay $ price - 1
         makerBefore <- balance ctx maker
@@ -79,6 +76,24 @@ plutusV4Tests setup =
         info $ "Taken by the transaction " <> show (txBodyTxId body)
         makerAfter <- balance ctx maker
         makerAfter `valueMinus` makerBefore @?= valueFromLovelace price `valueMinus` offered
+    , test "two orders that pay the same user" $ \info ctx -> do
+        let maker = ctxUser2 ctx
+            taker = ctxUserF ctx
+            price = 20_000_000
+            offered = valueSingleton (GYToken (mintingPolicyId purposeScript) "orders") 3
+            order seller = do
+              _ <- submit ctx seller $ mustMint (GYBuildPlutusScript $ GYBuildPlutusScriptInlined purposeScript) (redeemer 0) "orders" 3
+              innerTx ctx seller offered $ asks maker price
+        order1 <- order maker
+        order2 <- order $ ctxUser4 ctx
+        info "Both are taken, but only one is paid"
+        let pay amount = mustHaveSubTx order1 <> mustHaveSubTx order2 <> payTo maker amount <> guarded
+        refused "not paid enough" $ build ctx taker $ pay price
+        info "The taker cancels the payment with a negative one"
+        cancel <- innerTx ctx (ctxUser3 ctx) mempty $ asks maker $ negate price
+        refused "asked for nothing" $ build ctx taker $ mustHaveSubTx order1 <> mustHaveSubTx cancel <> guarded
+        body <- submit ctx taker $ pay $ 2 * price
+        info $ "Both are paid in the transaction " <> show (txBodyTxId body)
     ]
  where
   test name act = testCaseSteps name $ \info -> withSetup info setup $ act info
@@ -97,6 +112,23 @@ plutusV4Tests setup =
     _anyOther -> False
 
   balance ctx user = foldMapUTxOs utxoValue <$> ctxRunQuery ctx (utxosAtAddress (userAddr user) Nothing)
+
+  -- A signed inner transaction that gives away the value.
+  innerTx ctx user gives skeleton = do
+    body <- ctxRunBuilder ctx user $ buildSubTxBody @'PlutusV4 gives mempty skeleton
+    pure $ signGYSubTxBody body [userPaymentSKey user]
+
+  -- What an inner transaction wants from the guard: a payment to the user.
+  asks :: User -> Integer -> GYTxSkeleton 'PlutusV4
+  asks user amount =
+    mustHaveTopLevelGuard . GYTopLevelGuardPlutusScript (scriptHash paymentGuard) $
+      datumFromPlutusData (pubKeyHashToPlutus $ toPubKeyHash $ userPaymentPkh user, amount)
+
+  payTo :: User -> Integer -> GYTxSkeleton 'PlutusV4
+  payTo user = mustHaveOutput . mkGYTxOutNoDatum (userAddr user) . valueFromLovelace
+
+  guarded :: GYTxSkeleton 'PlutusV4
+  guarded = mustBeGuardedBy (GYBuildPlutusScript $ GYBuildPlutusScriptInlined paymentGuard) unitRedeemer
 
   number :: Integer -> GYDatum
   number = datumFromPlutusData

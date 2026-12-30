@@ -8,7 +8,7 @@ module GeniusYield.OnChain.GuardsV4 (
 
 import PlutusLedgerApi.V4
 import PlutusTx.AssocMap qualified as Map
-import PlutusTx.List (all, any, filter, foldr, map)
+import PlutusTx.List (all, any, foldr, map)
 import PlutusTx.Prelude
 
 {-# INLINEABLE mkPurposeScript #-}
@@ -34,7 +34,7 @@ mkPurposeScript ctx' = check $ traceIfFalse "wrong redeemer" $ unsafeFromBuiltin
 {-# INLINEABLE mkPaymentGuard #-}
 
 {- | A guard for the outermost transaction. Whoever signs an inner transaction asks for it with a datum: a public key hash, and the lovelace
-that it must get. Only the outputs of the outermost transaction count, because the change of an inner one goes to its owner as well.
+that it must get. That must be more than zero, or somebody could cancel the payment to another one with a negative amount. Only the outputs of the outermost transaction count, because the change of an inner one goes to its owner as well.
 -}
 mkPaymentGuard :: BuiltinData -> BuiltinUnit
 mkPaymentGuard ctx' = check $ case scriptContextScriptInfo ctx of
@@ -44,9 +44,10 @@ mkPaymentGuard ctx' = check $ case scriptContextScriptInfo ctx of
       payments = map (\(_, Datum d) -> unsafeFromBuiltinData d) asked :: [(PubKeyHash, Integer)]
       isInner txId = any (\inner -> txInfoId inner == txId) $ topTxInfoSubTransactions top
       total :: PubKeyHash -> [(PubKeyHash, Integer)] -> Integer
-      total key = foldr (+) 0 . map snd . filter (\(key', _) -> key' == key)
+      total key = foldr (\(key', amount) rest -> if key' == key then amount + rest else rest) 0
      in
       traceIfFalse "asked by another transaction" (all (isInner . fst) asked)
+        && traceIfFalse "asked for nothing" (all (\(_, amount) -> amount > 0) payments)
         && traceIfFalse "not paid enough" (all (\(key, _) -> total key paid >= total key payments) payments)
   _anyOther -> traceError "not the guard of the outermost transaction"
  where

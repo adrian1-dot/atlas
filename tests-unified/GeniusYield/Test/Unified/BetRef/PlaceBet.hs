@@ -2,7 +2,6 @@ module GeniusYield.Test.Unified.BetRef.PlaceBet (
   placeBetTests,
   runDeployScript,
   runMultipleBets,
-  runPlaceBet,
   Bet,
   betUntilDelta,
   betRevealDelta,
@@ -50,8 +49,9 @@ placeBetTests betRef setup =
     , mkPrivnetTestFor_ "Placing first bet" $ firstBetTest' betRef
     , mkPrivnetTestFor_ "Multiple bets" $ multipleBetsTest betRef
     , mkPrivnetTestFor' "Multiple bets - too small step" GYDebug setup $
-        mustBeRefused
+        mustBeRefused betRef "The current bet must be more than the previous bet"
           . failingMultipleBetsTest betRef
+    , mkPrivnetTestFor_ "A bet that can come too late" $ lateBetTest betRef
     ]
  where
   mkPrivnetTestFor_ = flip mkPrivnetTestFor setup
@@ -207,6 +207,19 @@ failingMultipleBetsTest betRef TestInfo {..} =
       )
     ]
     testWallets
+
+-- | A transaction that is only valid while betting is open can be built, but not one that is valid for one slot more.
+lateBetTest :: (VersionIsGreaterOrEqual v v, GYTxGameMonad m) => BetRef v -> TestInfo -> m ()
+lateBetTest betRef TestInfo {testWallets = ws@Wallets {w2 = user}} = do
+  (brp, refScript) <- runDeployScript betRef 100 betRevealDelta (valueFromLovelace 10_000_000) ws
+  runMultipleBets betRef brp refScript [(w1, OracleAnswerDatum 1, valueFromLovelace 10_000_000)] ws
+  betRefAddr <- betRefAddress betRef brp
+  GYUTxO {utxoRef} <- head . utxosToList <$> utxosAtAddress betRefAddr Nothing
+  skeleton <- placeBet refScript betRef brp (OracleAnswerDatum 2) (valueFromLovelace 20_000_000) (userAddr user) $ Just utxoRef
+  lastSlot <- enclosingSlotFromTime' . timeFromPlutus $ brpBetUntil brp
+  let validUntil n = asUser user $ buildBetTx betRef skeleton {gytxInvalidAfter = Just $ unsafeAdvanceSlot lastSlot n}
+  void $ validUntil 1
+  mustBeRefused betRef "Must be before `BetUntil` time" $ validUntil 2
 
 -- | Makes a test case for placing multiple bets.
 mkMultipleBetsTest ::
