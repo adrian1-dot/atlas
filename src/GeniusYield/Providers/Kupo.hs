@@ -7,13 +7,13 @@ Maintainer  : support@geniusyield.co
 Stability   : develop
 -}
 module GeniusYield.Providers.Kupo (
+  KupoProviderException (..),
   KupoApiEnv,
   newKupoApiEnv,
   kupoLookupDatum,
   kupoLookupScript,
   kupoQueryUtxo,
   kupoAwaitTxConfirmed,
-  KupoProviderException (..),
 ) where
 
 import Cardano.Api qualified as Api
@@ -152,9 +152,9 @@ instance FromJSON KupoDatum where
           )
           v
 
-data KupoScriptLanguage = Native | PlutusV1 | PlutusV2 | PlutusV3
+data KupoScriptLanguage = Native | PlutusV1 | PlutusV2 | PlutusV3 | PlutusV4
   deriving stock (Eq, Ord, Show, Generic)
-  deriving FromJSON via CustomJSON '[ConstructorTagModifier '[Rename "Native" "native", Rename "PlutusV1" "plutus:v1", Rename "PlutusV2" "plutus:v2", Rename "PlutusV3" "plutus:v3"]] KupoScriptLanguage
+  deriving FromJSON via CustomJSON '[ConstructorTagModifier '[Rename "Native" "native", Rename "PlutusV1" "plutus:v1", Rename "PlutusV2" "plutus:v2", Rename "PlutusV3" "plutus:v3", Rename "PlutusV4" "plutus:v4"]] KupoScriptLanguage
 
 newtype KupoScript = KupoScript (Maybe GYAnyScript)
   deriving stock (Eq, Show, Generic)
@@ -183,6 +183,7 @@ instance FromJSON KupoScript where
                 PlutusV1 -> pure $ KupoScript $ GYPlutusScript <$> scriptFromCBOR @'GYTypes.PlutusV1 scriptHex
                 PlutusV2 -> pure $ KupoScript $ GYPlutusScript <$> scriptFromCBOR @'GYTypes.PlutusV2 scriptHex
                 PlutusV3 -> pure $ KupoScript $ GYPlutusScript <$> scriptFromCBOR @'GYTypes.PlutusV3 scriptHex
+                PlutusV4 -> pure $ KupoScript $ GYPlutusScript <$> scriptFromCBOR @'GYTypes.PlutusV4 scriptHex
           )
           v
 
@@ -332,7 +333,11 @@ transformUtxo env KupoUtxo {..} = do
       maybe (handleKupoAbsurdResponse locationIdent $ Text.pack $ "UTxO: " <> show ref <> " has inline datum, but no datum preimage found for given hash " <> show dh) (pure . GYOutDatumInline) dat'
   sc <- case scriptHash of
     Nothing -> pure Nothing
-    Just sh -> kupoLookupScript env sh
+    Just sh ->
+      kupoLookupScript env sh >>= \case
+        -- Without its script, the UTxO would look cheaper to spend than it is.
+        Nothing -> handleKupoAbsurdResponse locationIdent $ Text.pack $ "UTxO: " <> show ref <> " has a reference script, but no usable script found for its hash " <> show sh
+        script -> pure script
   pure $
     GYUTxO
       { utxoRef = ref

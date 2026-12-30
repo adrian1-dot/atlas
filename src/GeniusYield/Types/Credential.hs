@@ -39,7 +39,6 @@ module GeniusYield.Types.Credential (
 
 import Cardano.Api qualified as Api
 import Cardano.Api.Ledger qualified as Ledger
-import Cardano.Api.Shelley qualified as Api
 import Data.Hashable (Hashable (..))
 import Data.Text (Text)
 import Data.Text qualified as Text
@@ -50,15 +49,13 @@ import GeniusYield.Types.PaymentKeyHash (
   paymentKeyHashToApi,
  )
 import GeniusYield.Types.PubKeyHash (AsPubKeyHash (toPubKeyHash), pubKeyHashToPlutus)
-import GeniusYield.Types.Script (
+import GeniusYield.Types.Script.ScriptHash (
   GYScriptHash,
   scriptHashFromApi,
   scriptHashFromLedger,
   scriptHashToApi,
   scriptHashToLedger,
   scriptHashToPlutus,
-  stakeValidatorHashFromApi,
-  stakeValidatorHashToApi,
  )
 import GeniusYield.Types.StakeKeyHash (
   GYStakeKeyHash,
@@ -137,12 +134,12 @@ pattern GYStakeCredentialByScript sh = GYCredentialByScript sh
 -- | Convert @GY@ type to corresponding type in @cardano-api@ library.
 stakeCredentialToApi :: GYStakeCredential -> Api.StakeCredential
 stakeCredentialToApi (GYStakeCredentialByKey skh) = Api.StakeCredentialByKey (stakeKeyHashToApi skh)
-stakeCredentialToApi (GYStakeCredentialByScript sh) = Api.StakeCredentialByScript (stakeValidatorHashToApi sh)
+stakeCredentialToApi (GYStakeCredentialByScript sh) = Api.StakeCredentialByScript (scriptHashToApi sh)
 
 -- | Get @GY@ type from corresponding type in @cardano-api@ library.
 stakeCredentialFromApi :: Api.StakeCredential -> GYStakeCredential
 stakeCredentialFromApi (Api.StakeCredentialByKey skh) = GYStakeCredentialByKey (stakeKeyHashFromApi skh)
-stakeCredentialFromApi (Api.StakeCredentialByScript sh) = GYStakeCredentialByScript (stakeValidatorHashFromApi sh)
+stakeCredentialFromApi (Api.StakeCredentialByScript sh) = GYStakeCredentialByScript (scriptHashFromApi sh)
 
 -- | Convert to corresponding ledger type.
 stakeCredentialToLedger :: GYStakeCredential -> Ledger.Credential Ledger.Staking

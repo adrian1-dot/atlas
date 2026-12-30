@@ -28,11 +28,12 @@ module GeniusYield.Test.Utils (
   afterAllSucceed,
   feesFromLovelace,
   withMaxQCTests,
+  mustFailWith,
   pattern (:=),
   module X,
 ) where
 
-import Control.Monad.Except (ExceptT, runExceptT)
+import Control.Monad.Except (ExceptT, runExceptT, tryError)
 import Control.Monad.Random
 import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
@@ -65,6 +66,14 @@ afterAllSucceed = Tasty.after Tasty.AllSucceed . pat
     Tasty.PlusTestOptions _ dep' -> pat dep'
     Tasty.WithResource _ f -> pat (f (fail "Not running IO"))
     Tasty.AskOptions f -> pat (f mempty)
+
+-- | Succeeds only if the action fails with an expected error.
+mustFailWith :: GYTxGameMonad m => (GYTxMonadException -> Bool) -> m a -> m ()
+mustFailWith isExpectedError act =
+  tryError act >>= \case
+    Left e | isExpectedError e -> gyLogInfo' "" . printf "Caught expected error %s" $ show e
+    Left e -> throwError e
+    Right _ -> throwAppError $ someBackendError "Expected the action to fail, but it succeeded"
 
 -------------------------------------------------------------------------------
 -- QC

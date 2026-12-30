@@ -8,8 +8,11 @@ Stability   : develop
 module GeniusYield.CardanoApi.Query (
   -- * Low-level query runners
   queryCardanoMode,
-  queryConwayEra,
+  queryEra,
+  queryInEra,
+  queryInAnyEra,
   queryUTxO,
+  queryMempoolTxs,
 
   -- * Exception
   CardanoQueryException (..),
@@ -21,8 +24,9 @@ import Control.Exception (
  )
 
 import Cardano.Api qualified as Api
-import Cardano.Api.Shelley qualified as Api.S
+import Data.IORef (modifyIORef', newIORef, readIORef)
 import Ouroboros.Network.Protocol.LocalStateQuery.Type qualified as Ouroboros
+import Ouroboros.Network.Protocol.LocalTxMonitor.Client qualified as TxMonitor
 
 import GeniusYield.Types
 
@@ -45,12 +49,56 @@ queryCardanoMode info q = do
     Left err -> throwIO $ CardanoQueryException $ show err
     Right x -> return x
 
-queryConwayEra :: Api.LocalNodeConnectInfo -> Api.QueryInShelleyBasedEra ApiEra a -> IO a
-queryConwayEra info q = do
-  e <- queryCardanoMode info $ Api.QueryInEra $ Api.QueryInShelleyBasedEra Api.ShelleyBasedEraConway q
-  case e of
-    Left err -> throwIO $ CardanoQueryException $ show err
-    Right x -> return x
+-- | The era that the ledger of the node is in.
+queryEra :: Api.LocalNodeConnectInfo -> IO GYEra
+queryEra info =
+  queryCardanoMode info Api.QueryCurrentEra >>= \case
+    Api.AnyCardanoEra Api.ConwayEra -> pure GYConway
+    Api.AnyCardanoEra Api.DijkstraEra -> pure GYDijkstra
+    era -> throwIO $ CardanoQueryException $ "The node is in an era that is not supported: " <> show era
 
-queryUTxO :: Api.S.LocalNodeConnectInfo -> Api.QueryUTxOFilter -> IO GYUTxOs
-queryUTxO info q = fmap utxosFromApi $ queryConwayEra info $ Api.QueryUTxO q
+{- | Runs the query for the era that the ledger is in. A node only answers queries for its current era.
+
+Use 'queryInAnyEra' if the answer does not depend on the era.
+-}
+queryInEra ::
+  Api.LocalNodeConnectInfo ->
+  Api.QueryInShelleyBasedEra Api.ConwayEra a ->
+  Api.QueryInShelleyBasedEra Api.DijkstraEra b ->
+  IO (Either a b)
+queryInEra info conway dijkstra =
+  -- The hard fork, or a rollback over it, can happen between the two queries.
+  attempt >>= either (const $ attempt >>= either (throwIO . CardanoQueryException . show) pure) pure
+ where
+  attempt =
+    queryEra info >>= \case
+      GYConway -> fmap Left <$> run Api.ShelleyBasedEraConway conway
+      GYDijkstra -> fmap Right <$> run Api.ShelleyBasedEraDijkstra dijkstra
+
+  run :: Api.ShelleyBasedEra era -> Api.QueryInShelleyBasedEra era a -> IO (Either Api.EraMismatch a)
+  run sbe q = queryCardanoMode info (Api.QueryInEra $ Api.QueryInShelleyBasedEra sbe q)
+
+-- | Like 'queryInEra', for a query with the same answer in every era.
+queryInAnyEra :: Api.LocalNodeConnectInfo -> (forall era. Api.QueryInShelleyBasedEra era a) -> IO a
+queryInAnyEra info q = either id id <$> queryInEra info q q
+
+-- | All transactions in the mempool of the node, in one snapshot.
+queryMempoolTxs :: Api.LocalNodeConnectInfo -> IO [Api.TxInMode]
+queryMempoolTxs info = do
+  txsRef <- newIORef []
+  let nextTx =
+        pure $ TxMonitor.SendMsgNextTx $ \case
+          Just tx -> modifyIORef' txsRef (tx :) >> nextTx
+          Nothing -> pure $ TxMonitor.SendMsgRelease $ pure $ TxMonitor.SendMsgDone ()
+  Api.connectToLocalNode
+    info
+    Api.LocalNodeClientProtocols
+      { localChainSyncClient = Api.NoLocalChainSyncClient
+      , localTxSubmissionClient = Nothing
+      , localStateQueryClient = Nothing
+      , localTxMonitoringClient = Just $ TxMonitor.LocalTxMonitorClient $ pure $ TxMonitor.SendMsgAcquire $ const nextTx
+      }
+  reverse <$> readIORef txsRef
+
+queryUTxO :: Api.LocalNodeConnectInfo -> Api.QueryUTxOFilter -> IO GYUTxOs
+queryUTxO info q = either utxosFromApi utxosFromApi <$> queryInEra info (Api.QueryUTxO q) (Api.QueryUTxO q)

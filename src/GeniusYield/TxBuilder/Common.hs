@@ -10,12 +10,14 @@ module GeniusYield.TxBuilder.Common (
   GYTxSkeletonRefIns (..),
   GYTxSkeletonVotingProcedures (..),
   GYTxSkeletonProposalProcedures (..),
+  GYTxSkeletonDijkstraFeatures (..),
   GYTxSkeletonDonation (..),
   emptyGYTxSkeleton,
   gyTxSkeletonRefInsToList,
   gyTxSkeletonRefInsSet,
   GYTxBuildResult (..),
   buildTxCore,
+  buildSubTxCore,
   collateralLovelace,
   collateralValue,
   maximumRequiredCollateralLovelace,
@@ -24,10 +26,7 @@ module GeniusYield.TxBuilder.Common (
 
 import Cardano.Api qualified as Api
 import Cardano.Api.Ledger qualified as Ledger
-import Cardano.Api.Shelley qualified as Api.S
 import Cardano.Ledger.Alonzo.Core qualified as Ledger
-import Cardano.Ledger.Conway.PParams qualified as Ledger
-import Cardano.Ledger.Conway.Tx qualified as Ledger
 import Control.Applicative ((<|>))
 import Control.Lens ((^.))
 import Control.Monad.Except (MonadError (throwError))
@@ -42,14 +41,17 @@ import Data.Set qualified as Set
 import GeniusYield.Imports
 import GeniusYield.Transaction
 import GeniusYield.Transaction.Common (
+  GYBalancedTx (..),
+  GYTxDijkstraFeatures (..),
   GYTxExtraConfiguration,
   minimumUTxO,
+  refScriptFee,
   utxoFromTxInDetailed,
  )
 import GeniusYield.TxBuilder.Errors
 import GeniusYield.TxBuilder.Query.Class
 import GeniusYield.Types
-import GeniusYield.Types.TxCert.Internal (GYTxCert (..))
+import GeniusYield.Types.TxCert.Internal (GYTxCert (..), finaliseTxCert)
 
 -------------------------------------------------------------------------------
 -- Transaction skeleton
@@ -76,6 +78,8 @@ data GYTxSkeleton (v :: PlutusVersion) = GYTxSkeleton
   , gytxVotingProcedures :: !(GYTxSkeletonVotingProcedures v)
   , gytxProposalProcedures :: !(GYTxSkeletonProposalProcedures v)
   , gytxDonation :: !(GYTxSkeletonDonation v)
+  , gytxDijkstraFeatures :: !(GYTxSkeletonDijkstraFeatures v)
+  , gytxSubTxs :: ![GYSubTx]
   }
   deriving Show
 
@@ -117,6 +121,20 @@ instance Semigroup (GYTxSkeletonDonation v) where
   GYTxSkeletonDonation a <> GYTxSkeletonDonationNone = GYTxSkeletonDonation a
   GYTxSkeletonDonationNone <> GYTxSkeletonDonation b = GYTxSkeletonDonation b
   GYTxSkeletonDonationNone <> GYTxSkeletonDonationNone = GYTxSkeletonDonationNone
+
+-- | Guards, direct deposits and conditions on account balances. The ledger does not run a Plutus V1 to V3 script in the same transaction.
+data GYTxSkeletonDijkstraFeatures :: PlutusVersion -> Type where
+  GYTxSkeletonDijkstraFeaturesNone :: GYTxSkeletonDijkstraFeatures v
+  GYTxSkeletonDijkstraFeatures :: VersionIsGreaterOrEqual v 'PlutusV4 => !(GYTxDijkstraFeatures v) -> GYTxSkeletonDijkstraFeatures v
+
+deriving instance Show (GYTxSkeletonDijkstraFeatures v)
+deriving instance Eq (GYTxSkeletonDijkstraFeatures v)
+
+instance Semigroup (GYTxSkeletonDijkstraFeatures v) where
+  GYTxSkeletonDijkstraFeatures a <> GYTxSkeletonDijkstraFeatures b = GYTxSkeletonDijkstraFeatures (a <> b)
+  a <> GYTxSkeletonDijkstraFeaturesNone = a
+  GYTxSkeletonDijkstraFeaturesNone <> b = b
+
 data GYTxSkeletonRefIns :: PlutusVersion -> Type where
   GYTxSkeletonRefIns :: !(Set GYTxOutRef) -> GYTxSkeletonRefIns v
   GYTxSkeletonNoRefIns :: GYTxSkeletonRefIns v
@@ -153,6 +171,8 @@ emptyGYTxSkeleton =
     , gytxVotingProcedures = GYTxSkeletonVotingProceduresNone
     , gytxProposalProcedures = GYTxSkeletonProposalProceduresNone
     , gytxDonation = GYTxSkeletonDonationNone
+    , gytxDijkstraFeatures = GYTxSkeletonDijkstraFeaturesNone
+    , gytxSubTxs = []
     }
 
 instance Semigroup (GYTxSkeleton v) where
@@ -171,6 +191,8 @@ instance Semigroup (GYTxSkeleton v) where
       , gytxVotingProcedures = gytxVotingProcedures x <> gytxVotingProcedures y
       , gytxProposalProcedures = gytxProposalProcedures x <> gytxProposalProcedures y
       , gytxDonation = gytxDonation x <> gytxDonation y
+      , gytxDijkstraFeatures = gytxDijkstraFeatures x <> gytxDijkstraFeatures y
+      , gytxSubTxs = mergeSubTxs $ gytxSubTxs x <> gytxSubTxs y
       }
    where
     -- we keep only one input per utxo to spend
@@ -231,7 +253,7 @@ buildTxCore ::
   Api.SystemStart ->
   Api.EraHistory ->
   ApiProtocolParameters ->
-  Set Api.S.PoolId ->
+  Set (Api.Hash Api.StakePoolKey) ->
   GYCoinSelectionStrategy ->
   (GYTxBody -> GYUTxOs -> GYUTxOs) ->
   [GYAddress] ->
@@ -244,92 +266,18 @@ buildTxCore ::
 buildTxCore ss eh pp ps cstrat ownUtxoUpdateF addrs change reservedCollateral ec skeletons = do
   ownUtxos <- utxosAtAddresses addrs
 
-  let buildEnvWith ownUtxos' refIns collateralUtxo =
-        GYBuildTxEnv
-          { gyBTxEnvSystemStart = ss
-          , gyBTxEnvEraHistory = eh
-          , gyBTxEnvProtocolParams = pp
-          , gyBTxEnvPools = ps
-          , gyBTxEnvOwnUtxos = utxosRemoveTxOutRefs refIns $ utxosRemoveRefScripts $ maybe ownUtxos' ((`utxosRemoveTxOutRef` ownUtxos') . utxoRef) reservedCollateral
-          , gyBTxEnvChangeAddr = change
-          , gyBTxEnvCollateral = collateralUtxo
-          , gyBTxEnvExtraConfiguration = ec
-          }
+  let buildEnvWith = mkBuildEnv ss eh pp ps change reservedCollateral ec
 
       helper :: GYUTxOs -> GYTxSkeleton v -> m (Either GYBuildTxError GYTxBody)
-      helper ownUtxos' GYTxSkeleton {..} = do
-        let gytxMint' :: Maybe (GYValue, [(GYBuildScript v, GYRedeemer)])
-            gytxMint'
-              | null gytxMint = Nothing
-              | otherwise =
-                  Just
-                    ( valueFromList [(GYToken (mintingPolicyIdFromWitness mp) tn, n) | (mp, (tokens, _)) <- itoList gytxMint, (tn, n) <- itoList tokens]
-                    , [(mp, redeemer) | (mp, (_, redeemer)) <- itoList gytxMint]
-                    )
-
-        let extractReferenceFromWitness :: GYTxBuildWitness v -> Maybe GYTxOutRef
-            extractReferenceFromWitness (GYTxBuildWitnessSimpleScript (GYBuildSimpleScriptReference r _)) = Just r
-            extractReferenceFromWitness (GYTxBuildWitnessPlutusScript (GYBuildPlutusScriptReference r _) _) = Just r
-            extractReferenceFromWitness _anyOther = Nothing
-            gytxVotingProcedures' = case gytxVotingProcedures of GYTxSkeletonVotingProceduresNone -> mempty; GYTxSkeletonVotingProcedures vp -> vp
-            gytxProposalProcedures' = case gytxProposalProcedures of GYTxSkeletonProposalProceduresNone -> mempty; GYTxSkeletonProposalProcedures pps -> pps
-            gytxDonation' = case gytxDonation of GYTxSkeletonDonationNone -> 0; GYTxSkeletonDonation d -> d
-            refIns =
-              -- We want to filter out the references that are already in the txIns.
-              filter (\oref -> all (\txIn -> gyTxInTxOutRef txIn /= oref) gytxIns) $
-                gyTxSkeletonRefInsToList gytxRefIns
-                  <> [ r
-                     | GYTxIn {gyTxInWitness = wit} <- gytxIns
-                     , r <- case wit of
-                         GYTxInWitnessScript (GYBuildPlutusScriptReference r _) _ _ -> [r]
-                         GYTxInWitnessSimpleScript (GYBuildSimpleScriptReference r _) -> [r]
-                         _anyOther -> []
-                     ]
-                  <> [ r
-                     | wit <- Map.keys gytxMint
-                     , r <- case wit of
-                         GYBuildPlutusScript (GYBuildPlutusScriptReference r _) -> [r]
-                         GYBuildSimpleScript (GYBuildSimpleScriptReference r _) -> [r]
-                         _anyOther -> []
-                     ]
-                  <> [r | wdrl <- gytxWdrls, r <- maybeToList (extractReferenceFromWitness $ gyTxWdrlWitness wdrl)]
-                  <> [r | cert <- gytxCerts, r <- maybeToList (gyTxCertWitness cert >>= extractReferenceFromWitness)]
-                  <> [r | votingWit <- map fst (Map.elems gytxVotingProcedures'), r <- maybeToList (extractReferenceFromWitness votingWit)]
-                  <> [r | propProc <- gytxProposalProcedures', r <- maybeToList (extractReferenceFromWitness $ snd propProc)]
-
-        allRefUtxos <-
-          utxosAtTxOutRefs $
-            (gyTxInTxOutRef <$> gytxIns)
-              <> refIns
-        refInsUtxos <- forM refIns $ \refIn -> do
-          case utxosLookup refIn allRefUtxos of
-            Nothing -> throwError . GYQueryUTxOException $ GYNoUtxoAtRef refIn
-            Just u -> pure u
-        -- Convert the 'GYTxIn's to 'GYTxInDetailed's from fetched chain information about them.
-        gyTxInsDetailed <- forM gytxIns $ \gyTxIn -> do
-          let ref = gyTxInTxOutRef gyTxIn
-          case utxosLookup ref allRefUtxos of
-            Nothing -> throwError . GYQueryUTxOException $ GYNoUtxoAtRef ref
-            Just GYUTxO {utxoAddress, utxoValue, utxoRefScript, utxoOutDatum} ->
-              if checkDatumMatch utxoOutDatum $ gyTxInWitness gyTxIn
-                then
-                  pure $
-                    GYTxInDetailed gyTxIn utxoAddress utxoValue utxoOutDatum utxoRefScript
-                else throwError $ GYDatumMismatch utxoOutDatum gyTxIn
-             where
-              checkDatumMatch _ GYTxInWitnessKey = True
-              checkDatumMatch _ GYTxInWitnessSimpleScript {} = True
-              checkDatumMatch ud (GYTxInWitnessScript _ wd _) = case ud of
-                GYOutDatumNone -> isNothing wd
-                GYOutDatumHash h -> case wd of
-                  Nothing -> False
-                  Just wd' -> h == hashDatum wd'
-                GYOutDatumInline uid -> case wd of
-                  Nothing -> True
-                  Just wd' -> uid == wd'
+      helper ownUtxos' skeleton = do
+        GYBalancedTx {..} <- resolveSkeleton pp skeleton
 
         -- This operation is `O(n)` where `n` denotes the number of UTxOs in `ownUtxos'`.
-        let totalRefScriptSize = foldl' (\acc GYUTxO {..} -> acc + maybe 0 scriptSize utxoRefScript) 0 $ refInsUtxos <> map utxoFromTxInDetailed gyTxInsDetailed
+        let refScriptSize = sum . map (maybe 0 scriptSize . utxoRefScript)
+            -- A reference script counts for every transaction of the bundle that has it.
+            totalRefScriptSize =
+              refScriptSize (utxosToList gybtxRefIns <> map utxoFromTxInDetailed gybtxIns)
+                + sum [refScriptSize $ mapMaybe (`utxosLookup` gybtxSubTxUtxos) $ subTxTxIns tx <> subTxTxInsReference tx | tx <- gybtxSubTxs]
             maximumRequiredCollateralValue' = maximumRequiredCollateralValue pp totalRefScriptSize
             mCollateralUtxo =
               reservedCollateral
@@ -341,31 +289,41 @@ buildTxCore ss eh pp ps cstrat ownUtxoUpdateF addrs change reservedCollateral ec
                           worstCaseCollOutput = mkGYTxOutNoDatum change vWithoutMaxCollPledge
                        in -- @vWithoutMaxCollPledge@ should satisfy minimum ada requirement.
 
-                          v `valueGreaterOrEqual` maximumRequiredCollateralValue'
+                          not (isLockedByScript u)
+                            && v `valueGreaterOrEqual` maximumRequiredCollateralValue'
                             && minimumUTxO pp worstCaseCollOutput <= fromInteger (valueAssetClass vWithoutMaxCollPledge GYLovelace)
                   ) -- Keeping it simple.
                   (utxosToList ownUtxos')
+
+            -- The ledger does not accept such a UTxO as collateral.
+            isLockedByScript u = case addressToPaymentCredential (utxoAddress u) of
+              Just (GYPaymentCredentialByScript _) -> True
+              _ -> False
 
         case mCollateralUtxo of
           Nothing -> return (Left GYBuildTxNoSuitableCollateral)
           Just collateralUtxo ->
             -- Build the transaction.
             buildUnsignedTxBody
-              (buildEnvWith ownUtxos' (Set.fromList refIns) collateralUtxo)
+              (buildEnvWith ownUtxos' (Set.fromList $ utxosRefs gybtxRefIns) collateralUtxo)
               cstrat
-              gyTxInsDetailed
-              gytxOuts
-              (utxosFromList refInsUtxos)
-              gytxMint'
-              gytxWdrls
-              gytxCerts
-              gytxInvalidBefore
-              gytxInvalidAfter
-              gytxSigs
-              gytxMetadata
-              gytxVotingProcedures'
-              gytxProposalProcedures'
-              gytxDonation'
+              gybtxIns
+              gybtxOuts
+              gybtxRefIns
+              gybtxMint
+              gybtxWdrls
+              (gytxCerts skeleton)
+              gybtxInvalidBefore
+              gybtxInvalidAfter
+              gybtxSigners
+              gybtxMetadata
+              gybtxVotingProcedures
+              gybtxProposalProcedures
+              gybtxDonation
+              gybtxDijkstraFeatures
+              gybtxSubTxs
+              gybtxSubTxUtxos
+
       go :: GYUTxOs -> GYTxBuildResult -> [GYTxSkeleton v] -> m (Either GYBuildTxError GYTxBuildResult)
       go _ acc [] = pure $ Right $ reverseResult acc
       go ownUtxos' acc (skeleton : rest) = do
@@ -408,6 +366,155 @@ buildTxCore ss eh pp ps cstrat ownUtxoUpdateF addrs change reservedCollateral ec
   reverseResult (GYTxBuildPartialSuccess v ne) = GYTxBuildPartialSuccess v $ NE.reverse ne
   reverseResult anyOther = anyOther
 
+mkBuildEnv ::
+  Api.SystemStart ->
+  Api.EraHistory ->
+  ApiProtocolParameters ->
+  Set (Api.Hash Api.StakePoolKey) ->
+  GYAddress ->
+  Maybe GYUTxO ->
+  GYTxExtraConfiguration v ->
+  -- | own UTxOs
+  GYUTxOs ->
+  -- | reference inputs, which can not be spent
+  Set GYTxOutRef ->
+  -- | collateral
+  GYUTxO ->
+  GYBuildTxEnv v
+mkBuildEnv ss eh pp ps change reservedCollateral ec ownUtxos refIns collateralUtxo =
+  GYBuildTxEnv
+    { gyBTxEnvSystemStart = ss
+    , gyBTxEnvEraHistory = eh
+    , gyBTxEnvProtocolParams = pp
+    , gyBTxEnvPools = ps
+    , gyBTxEnvOwnUtxos = utxosRemoveTxOutRefs refIns $ utxosRemoveRefScripts $ maybe ownUtxos ((`utxosRemoveTxOutRef` ownUtxos) . utxoRef) reservedCollateral
+    , gyBTxEnvChangeAddr = change
+    , gyBTxEnvCollateral = collateralUtxo
+    , gyBTxEnvExtraConfiguration = ec
+    }
+
+-- | Builds an inner transaction, see 'buildUnsignedSubTxBody'.
+buildSubTxCore ::
+  (GYTxQueryMonad m, MonadRandom m) =>
+  Api.SystemStart ->
+  Api.EraHistory ->
+  ApiProtocolParameters ->
+  Set (Api.Hash Api.StakePoolKey) ->
+  GYCoinSelectionStrategy ->
+  [GYAddress] ->
+  GYAddress ->
+  -- | Is `Nothing` if there was no 5 ada collateral returned by browser wallet.
+  Maybe GYUTxO ->
+  -- | Its era and its UTxO for fees are not used.
+  GYTxExtraConfiguration v ->
+  -- | What it leaves over for the other transactions of the bundle.
+  GYValue ->
+  -- | What it lacks, and gets from them.
+  GYValue ->
+  GYTxSkeleton v ->
+  m (Either GYBuildTxError GYSubTxBody)
+buildSubTxCore ss eh pp ps cstrat addrs change reservedCollateral ec given wanted skeleton = do
+  ownUtxos <- utxosAtAddresses addrs
+  tx <- resolveSkeleton pp skeleton
+  let env = mkBuildEnv ss eh pp ps change reservedCollateral ec ownUtxos (Set.fromList $ utxosRefs $ gybtxRefIns tx) $ error "absurd: an inner transaction has no collateral"
+  buildUnsignedSubTxBody env cstrat given wanted tx
+
+{- | Looks up the inputs and reference inputs of a skeleton. The result is as the skeleton says, before coin selection.
+
+Throws an exception if one of them does not exist, or if a datum does not match its input.
+-}
+resolveSkeleton :: forall m v. GYTxQueryMonad m => ApiProtocolParameters -> GYTxSkeleton v -> m (GYBalancedTx v)
+resolveSkeleton pp GYTxSkeleton {..} = do
+  let gytxMint' :: Maybe (GYValue, [(GYBuildScript v, GYRedeemer)])
+      gytxMint'
+        | null gytxMint = Nothing
+        | otherwise =
+            Just
+              ( valueFromList [(GYToken (mintingPolicyIdFromWitness mp) tn, n) | (mp, (tokens, _)) <- itoList gytxMint, (tn, n) <- itoList tokens]
+              , [(mp, redeemer) | (mp, (_, redeemer)) <- itoList gytxMint]
+              )
+
+  let extractReferenceFromWitness :: GYTxBuildWitness v -> Maybe GYTxOutRef
+      extractReferenceFromWitness (GYTxBuildWitnessSimpleScript (GYBuildSimpleScriptReference r _)) = Just r
+      extractReferenceFromWitness (GYTxBuildWitnessPlutusScript (GYBuildPlutusScriptReference r _) _) = Just r
+      extractReferenceFromWitness _anyOther = Nothing
+      gytxVotingProcedures' = case gytxVotingProcedures of GYTxSkeletonVotingProceduresNone -> mempty; GYTxSkeletonVotingProcedures vp -> vp
+      gytxProposalProcedures' = case gytxProposalProcedures of GYTxSkeletonProposalProceduresNone -> mempty; GYTxSkeletonProposalProcedures pps -> pps
+      gytxDonation' = case gytxDonation of GYTxSkeletonDonationNone -> 0; GYTxSkeletonDonation d -> d
+      gytxDijkstraFeatures' = case gytxDijkstraFeatures of GYTxSkeletonDijkstraFeaturesNone -> mempty; GYTxSkeletonDijkstraFeatures features -> features
+      refIns =
+        -- We want to filter out the references that are already in the txIns.
+        filter (\oref -> all (\txIn -> gyTxInTxOutRef txIn /= oref) gytxIns) $
+          gyTxSkeletonRefInsToList gytxRefIns
+            <> [ r
+               | GYTxIn {gyTxInWitness = wit} <- gytxIns
+               , r <- case wit of
+                   GYTxInWitnessScript (GYBuildPlutusScriptReference r _) _ _ -> [r]
+                   GYTxInWitnessSimpleScript (GYBuildSimpleScriptReference r _) -> [r]
+                   _anyOther -> []
+               ]
+            <> [ r
+               | wit <- Map.keys gytxMint <> map fst (gytxdfGuards gytxDijkstraFeatures')
+               , r <- case wit of
+                   GYBuildPlutusScript (GYBuildPlutusScriptReference r _) -> [r]
+                   GYBuildSimpleScript (GYBuildSimpleScriptReference r _) -> [r]
+                   _anyOther -> []
+               ]
+            <> [r | wdrl <- gytxWdrls, r <- maybeToList (extractReferenceFromWitness $ gyTxWdrlWitness wdrl)]
+            <> [r | cert <- gytxCerts, r <- maybeToList (gyTxCertWitness cert >>= extractReferenceFromWitness)]
+            <> [r | votingWit <- map fst (Map.elems gytxVotingProcedures'), r <- maybeToList (extractReferenceFromWitness votingWit)]
+            <> [r | propProc <- gytxProposalProcedures', r <- maybeToList (extractReferenceFromWitness $ snd propProc)]
+
+      subTxRefs = concat [subTxTxIns tx <> subTxTxInsReference tx | tx <- gytxSubTxs]
+
+  allRefUtxos <- utxosAtTxOutRefs $ (gyTxInTxOutRef <$> gytxIns) <> refIns <> subTxRefs
+  let resolve ref = maybe (throwError . GYQueryUTxOException $ GYNoUtxoAtRef ref) pure $ utxosLookup ref allRefUtxos
+  refInsUtxos <- mapM resolve refIns
+  subTxUtxos <- mapM resolve subTxRefs
+  -- Convert the 'GYTxIn's to 'GYTxInDetailed's from fetched chain information about them.
+  gyTxInsDetailed <- forM gytxIns $ \gyTxIn -> do
+    let ref = gyTxInTxOutRef gyTxIn
+    case utxosLookup ref allRefUtxos of
+      Nothing -> throwError . GYQueryUTxOException $ GYNoUtxoAtRef ref
+      Just GYUTxO {utxoAddress, utxoValue, utxoRefScript, utxoOutDatum} ->
+        if checkDatumMatch utxoOutDatum $ gyTxInWitness gyTxIn
+          then
+            pure $
+              GYTxInDetailed gyTxIn utxoAddress utxoValue utxoOutDatum utxoRefScript
+          else throwError $ GYDatumMismatch utxoOutDatum gyTxIn
+       where
+        checkDatumMatch _ GYTxInWitnessKey = True
+        checkDatumMatch _ GYTxInWitnessSimpleScript {} = True
+        checkDatumMatch ud (GYTxInWitnessScript _ wd _) = case ud of
+          GYOutDatumNone -> isNothing wd
+          GYOutDatumHash h -> case wd of
+            Nothing -> False
+            Just wd' -> h == hashDatum wd'
+          GYOutDatumInline uid -> case wd of
+            Nothing -> True
+            Just wd' -> uid == wd'
+
+  pure
+    GYBalancedTx
+      { gybtxIns = gyTxInsDetailed
+      , gybtxCollaterals = mempty
+      , gybtxOuts = gytxOuts
+      , gybtxMint = gytxMint'
+      , gybtxWdrls = gytxWdrls
+      , gybtxCerts = finaliseTxCert pp <$> gytxCerts
+      , gybtxInvalidBefore = gytxInvalidBefore
+      , gybtxInvalidAfter = gytxInvalidAfter
+      , gybtxSigners = gytxSigs
+      , gybtxRefIns = utxosFromList refInsUtxos
+      , gybtxMetadata = gytxMetadata
+      , gybtxVotingProcedures = gytxVotingProcedures'
+      , gybtxProposalProcedures = gytxProposalProcedures'
+      , gybtxDonation = gytxDonation'
+      , gybtxDijkstraFeatures = gytxDijkstraFeatures'
+      , gybtxSubTxs = gytxSubTxs
+      , gybtxSubTxUtxos = utxosFromList subTxUtxos
+      }
+
 collateralLovelace :: Integer
 collateralLovelace = 5_000_000
 
@@ -416,24 +523,30 @@ collateralValue = valueFromLovelace collateralLovelace
 
 {-# INLINEABLE maximumRequiredCollateralLovelace #-}
 
--- | What is the maximum possible collateral requirement as per current protocol parameters?
+{- | What is the maximum possible collateral requirement as per current protocol parameters?
+
+The percentage is a 'Word16', which the fee does not fit in, so it has to be converted before calculating with it.
+-}
 maximumRequiredCollateralLovelace :: ApiProtocolParameters -> Int -> Integer
-maximumRequiredCollateralLovelace pp refScriptSize = ceiling $ fromIntegral (maximumFee pp refScriptSize) * ((pp ^. Ledger.ppCollateralPercentageL) % 100)
+maximumRequiredCollateralLovelace pp refScriptSize = ceiling $ (maximumFee pp refScriptSize * toInteger (conwayProtocolParameters pp ^. Ledger.ppCollateralPercentageL)) % 100
 
 {-# INLINEABLE maximumFee #-}
 
 -- | Compute the maximum fee possible for any transaction.
 maximumFee :: ApiProtocolParameters -> Int -> Integer
-maximumFee pp refScriptSize =
-  let txFee :: Integer
+maximumFee params refScriptSize =
+  let pp = conwayProtocolParameters params
+      txFee :: Integer
       txFee = fromIntegral $ pp ^. Ledger.ppMinFeeBL + (pp ^. Ledger.ppMinFeeAL) * fromIntegral (pp ^. Ledger.ppMaxTxSizeL)
       executionFee :: Rational
       executionFee =
         case (pp ^. Ledger.ppPricesL, pp ^. Ledger.ppMaxTxExUnitsL) of
           (Ledger.Prices {..}, Ledger.ExUnits {..}) ->
             Ledger.unboundRational prSteps * fromIntegral exUnitsSteps + Ledger.unboundRational prMem * fromIntegral exUnitsMem
-      refScriptFee = Ledger.tierRefScriptFee 1.2 25_600 (unboundRational $ pp ^. Ledger.ppMinFeeRefScriptCostPerByteL) refScriptSize
-   in txFee + ceiling executionFee + Ledger.unCoin refScriptFee
+      scriptFee = case params of
+        ConwayProtocolParameters pp' -> refScriptFee pp' refScriptSize
+        DijkstraProtocolParameters pp' -> refScriptFee pp' refScriptSize
+   in txFee + ceiling executionFee + Ledger.unCoin scriptFee
 
 {-# INLINEABLE maximumRequiredCollateralValue #-}
 

@@ -59,7 +59,7 @@ module GeniusYield.Types.UTxO (
 import GeniusYield.Imports
 
 import Cardano.Api qualified as Api
-import Cardano.Api.Shelley qualified as Api.S
+import Cardano.Api qualified as Api.S
 import Control.Monad.Random (MonadRandom (getRandomR))
 import Data.Map.Strict qualified as Map
 import PlutusLedgerApi.V2.Tx qualified as Plutus

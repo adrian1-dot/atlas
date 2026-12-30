@@ -19,9 +19,11 @@ module GeniusYield.Types.Wallet (
 ) where
 
 import Cardano.Address (bech32)
+import Cardano.Address.Crypto.Wallet qualified as Address
 import Cardano.Address.Derivation
 import Cardano.Address.Style.Shelley qualified as S
 import Cardano.Api
+import Cardano.Crypto.Wallet qualified as Crypto
 import Cardano.Mnemonic (
   MkSomeMnemonicError (..),
   mkSomeMnemonic,
@@ -96,11 +98,15 @@ walletKeysFromMnemonic ms = walletKeysFromMnemonicIndexed ms 0 0
 walletKeysFromMnemonicWithAccIndex :: Mnemonic -> Word32 -> Either String WalletKeys
 walletKeysFromMnemonicWithAccIndex ms accIx = walletKeysFromMnemonicIndexed ms accIx 0
 
+-- | @cardano-addresses@ and @cardano-crypto@ each have their own type for the same 128 bytes.
+toCryptoXPrv :: XPrv -> Crypto.XPrv
+toCryptoXPrv = either (error . ("toCryptoXPrv: absurd, " <>)) id . Crypto.xprv . Address.unXPrv
+
 walletKeysToExtendedPaymentSigningKey :: WalletKeys -> GYExtendedPaymentSigningKey
-walletKeysToExtendedPaymentSigningKey WalletKeys {wkPaymentKey} = S.getKey wkPaymentKey & PaymentExtendedSigningKey & extendedPaymentSigningKeyFromApi
+walletKeysToExtendedPaymentSigningKey WalletKeys {wkPaymentKey} = toCryptoXPrv (S.getKey wkPaymentKey) & PaymentExtendedSigningKey & extendedPaymentSigningKeyFromApi
 
 walletKeysToExtendedStakeSigningKey :: WalletKeys -> GYExtendedStakeSigningKey
-walletKeysToExtendedStakeSigningKey WalletKeys {wkStakeKey} = S.getKey wkStakeKey & StakeExtendedSigningKey & extendedStakeSigningKeyFromApi
+walletKeysToExtendedStakeSigningKey WalletKeys {wkStakeKey} = toCryptoXPrv (S.getKey wkStakeKey) & StakeExtendedSigningKey & extendedStakeSigningKeyFromApi
 
 {-# DEPRECATED writeExtendedPaymentSigningKeyTextEnvelope "Use combination of walletKeysFromMnemonic, walletKeysToExtendedPaymentSigningKey and writeExtendedPaymentSigningKey." #-}
 

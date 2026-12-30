@@ -23,8 +23,6 @@ module GeniusYield.Types.Key (
   generateSigningKey,
   writeSigningKey,
   readSigningKey,
-  signingKeyToLedgerKeyPair,
-  signingKeyFromLedgerKeyPair,
 
   -- * Verification key
   GYVerificationKey,
@@ -84,8 +82,6 @@ module GeniusYield.Types.Key (
   paymentSigningKeyToApi,
   extendedPaymentSigningKeyToApi,
   paymentSigningKeyToLedger,
-  paymentSigningKeyToLedgerKeyPair,
-  paymentSigningKeyFromLedgerKeyPair,
   readPaymentSigningKey,
   readExtendedPaymentSigningKey,
   writePaymentSigningKey,
@@ -108,8 +104,6 @@ module GeniusYield.Types.Key (
   stakeSigningKeyToApi,
   extendedStakeSigningKeyToApi,
   stakeSigningKeyToLedger,
-  stakeSigningKeyToLedgerKeyPair,
-  stakeSigningKeyFromLedgerKeyPair,
   readStakeSigningKey,
   readExtendedStakeSigningKey,
   writeStakeSigningKey,
@@ -126,8 +120,6 @@ module GeniusYield.Types.Key (
 ) where
 
 import Cardano.Api qualified as Api
-import Cardano.Api.Internal.SerialiseTextEnvelope qualified as Api
-import Cardano.Api.Shelley qualified as Api
 import Cardano.Crypto.Hash.Class qualified as Crypto
 import Cardano.Crypto.Wallet qualified as Crypto.HD
 import Cardano.Ledger.Keys qualified as Ledger
@@ -138,7 +130,6 @@ import Data.ByteString.Lazy qualified as LBS
 import Data.Csv qualified as Csv
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
-import Test.Cardano.Ledger.Core.KeyPair qualified as TLedger
 import Text.Printf qualified as Printf
 
 import Cardano.Crypto.DSIGN qualified as Crypto
@@ -220,7 +211,7 @@ instance (SingGYKeyRoleI kr, Api.SerialiseAsCBOR (GYSigningKeyToApi kr)) => Csv.
   parseField k =
     case Aeson.decode $ LBS.fromStrict k of
       Just v -> pure v
-      Nothing -> fail $ "Error Parsing signingKey from CSV: " <> show k
+      Nothing -> fail "Error Parsing signingKey from CSV"
 
 {- |
 
@@ -254,10 +245,11 @@ signingKeyFromRawBytes bs = signingKeyFromLedger <$> Crypto.rawDeserialiseSignKe
 -- | Decode from raw bytes represented as hex.
 signingKeyFromRawBytesHex :: BS8.ByteString -> Either String (GYSigningKey kr)
 signingKeyFromRawBytesHex bs =
+  -- The errors must not show the key.
   case BS16.decode bs of
-    Left e -> Left $ "GeniusYield.Types.Key.signingKeyFromRawBytesHex: unable to decode from hex string: " <> BS8.unpack bs <> ", error: " <> e
+    Left e -> Left $ "GeniusYield.Types.Key.signingKeyFromRawBytesHex: unable to decode from hex string of length " <> show (BS8.length bs) <> ", error: " <> e
     Right bs' -> case signingKeyFromRawBytes bs' of
-      Nothing -> Left $ "GeniusYield.Types.Key.signingKeyFromRawBytesHex: unable to decode from bytes, given hex string " <> show bs <> ", corresponding bytes " <> show bs'
+      Nothing -> Left $ "GeniusYield.Types.Key.signingKeyFromRawBytesHex: unable to decode from bytes, wrong length or not a key: " <> show (BS8.length bs') <> " bytes"
       Just k -> Right k
 
 type family GYSigningKeyToApi (kr :: GYKeyRole) where
@@ -327,16 +319,6 @@ readSigningKey fp = do
       SingGYKeyRoleStakePool -> [Api.FromSomeType (Api.proxyToAsType Proxy) id, Api.FromSomeType (Api.AsSigningKey Api.AsGenesisDelegateKey) Api.castSigningKey]
       SingGYKeyRoleHotCommittee -> [Api.FromSomeType (Api.proxyToAsType Proxy) id]
       SingGYKeyRoleColdCommittee -> [Api.FromSomeType (Api.proxyToAsType Proxy) id]
-
-signingKeyToLedgerKeyPair :: GYSigningKey kr -> TLedger.KeyPair (GYKeyRoleToLedger kr)
-signingKeyToLedgerKeyPair skey =
-  TLedger.KeyPair
-    { TLedger.vKey = verificationKeyToLedger $ getVerificationKey skey
-    , TLedger.sKey = signingKeyToLedger skey
-    }
-
-signingKeyFromLedgerKeyPair :: TLedger.KeyPair (GYKeyRoleToLedger kr) -> GYSigningKey kr
-signingKeyFromLedgerKeyPair = signingKeyFromLedger . TLedger.sKey
 
 newtype GYVerificationKey (kr :: GYKeyRole) = GYVerificationKey (Ledger.VKey (GYKeyRoleToLedger kr))
   deriving newtype Eq
@@ -477,10 +459,11 @@ extendedSigningKeyFromRawBytes bs = case GYExtendedSigningKey <$> Crypto.HD.xprv
 -- | Decode from raw bytes represented as hex.
 extendedSigningKeyFromRawBytesHex :: BS8.ByteString -> Either String (GYExtendedSigningKey kr)
 extendedSigningKeyFromRawBytesHex bs =
+  -- The errors must not show the key.
   case BS16.decode bs of
-    Left e -> Left $ "GeniusYield.Types.Key.extendedSigningKeyFromRawBytesHex: unable to decode from hex string: " <> BS8.unpack bs <> ", error: " <> e
+    Left e -> Left $ "GeniusYield.Types.Key.extendedSigningKeyFromRawBytesHex: unable to decode from hex string of length " <> show (BS8.length bs) <> ", error: " <> e
     Right bs' -> case extendedSigningKeyFromRawBytes bs' of
-      Nothing -> Left $ "GeniusYield.Types.Key.extendedSigningKeyFromRawBytesHex: unable to decode from bytes, given hex string " <> show bs <> ", corresponding bytes " <> show bs'
+      Nothing -> Left $ "GeniusYield.Types.Key.extendedSigningKeyFromRawBytesHex: unable to decode from bytes, wrong length or not a key: " <> show (BS8.length bs') <> " bytes"
       Just k -> Right k
 
 type family GYExtendedSigningKeyToApi (kr :: GYKeyRole) where
@@ -526,19 +509,10 @@ writeExtendedSigningKey file key = do
 
 readExtendedSigningKey :: forall kr. (SingGYKeyRoleI kr, Api.HasTextEnvelope (GYExtendedSigningKeyToApi kr)) => FilePath -> IO (GYExtendedSigningKey kr)
 readExtendedSigningKey fp = do
-  s <- Api.readFileTextEnvelope asType (Api.File fp)
+  s <- Api.readFileTextEnvelope (Api.File fp)
   case s of
     Left err -> fail (show err) --- throws IOError
     Right x -> return (extendedSigningKeyFromApi x)
- where
-  asType =
-    case singGYKeyRole @kr of
-      SingGYKeyRolePayment -> Api.proxyToAsType Proxy
-      SingGYKeyRoleStaking -> Api.proxyToAsType Proxy
-      SingGYKeyRoleDRep -> Api.proxyToAsType Proxy
-      SingGYKeyRoleStakePool -> error "readExtendedSigningKey: Impossible, no API representation for extended stake pool key"
-      SingGYKeyRoleHotCommittee -> Api.proxyToAsType Proxy
-      SingGYKeyRoleColdCommittee -> Api.proxyToAsType Proxy
 
 newtype GYExtendedVerificationKey (kr :: GYKeyRole) = GYExtendedVerificationKey Crypto.HD.XPub
   deriving newtype Eq
@@ -655,7 +629,7 @@ type GYPaymentVerificationKey = GYVerificationKey 'GYKeyRolePayment
 
 {- |
 
->>> paymentVerificationKeyFromApi "0717bc56ed4897c3dde0690e3d9ce61e28a55f520fde454f6b5b61305b193605"
+>>> paymentVerificationKeyFromApi (paymentVerificationKeyToApi "0717bc56ed4897c3dde0690e3d9ce61e28a55f520fde454f6b5b61305b193605")
 GYVerificationKey (GYKeyRolePayment) "0717bc56ed4897c3dde0690e3d9ce61e28a55f520fde454f6b5b61305b193605"
 -}
 paymentVerificationKeyFromApi :: Api.VerificationKey Api.PaymentKey -> GYPaymentVerificationKey
@@ -700,7 +674,7 @@ type GYExtendedPaymentSigningKey = GYExtendedSigningKey 'GYKeyRolePayment
 
 {- |
 
->>> paymentSigningKeyFromApi "5ac75cb3435ef38c5bf15d11469b301b13729deb9595133a608fc0881fcec290"
+>>> paymentSigningKeyFromApi (paymentSigningKeyToApi "5ac75cb3435ef38c5bf15d11469b301b13729deb9595133a608fc0881fcec290")
 GYSigningKey (GYKeyRolePayment) "5ac75cb3435ef38c5bf15d11469b301b13729deb9595133a608fc0881fcec290"
 -}
 paymentSigningKeyFromApi :: Api.SigningKey Api.PaymentKey -> GYPaymentSigningKey
@@ -722,12 +696,6 @@ extendedPaymentSigningKeyToApi = extendedSigningKeyToApi
 
 paymentSigningKeyToLedger :: GYPaymentSigningKey -> Crypto.SignKeyDSIGN Ledger.DSIGN
 paymentSigningKeyToLedger = signingKeyToLedger
-
-paymentSigningKeyToLedgerKeyPair :: GYPaymentSigningKey -> TLedger.KeyPair Ledger.Payment
-paymentSigningKeyToLedgerKeyPair = signingKeyToLedgerKeyPair
-
-paymentSigningKeyFromLedgerKeyPair :: TLedger.KeyPair Ledger.Payment -> GYPaymentSigningKey
-paymentSigningKeyFromLedgerKeyPair = signingKeyFromLedgerKeyPair
 
 -- | Reads a payment signing key from a file.
 readPaymentSigningKey :: FilePath -> IO GYPaymentSigningKey
@@ -772,7 +740,7 @@ type GYStakeVerificationKey = GYVerificationKey 'GYKeyRoleStaking
 
 {- |
 
->>> stakeVerificationKeyFromApi "0717bc56ed4897c3dde0690e3d9ce61e28a55f520fde454f6b5b61305b193605"
+>>> stakeVerificationKeyFromApi (stakeVerificationKeyToApi "0717bc56ed4897c3dde0690e3d9ce61e28a55f520fde454f6b5b61305b193605")
 GYVerificationKey (GYKeyRoleStaking) "0717bc56ed4897c3dde0690e3d9ce61e28a55f520fde454f6b5b61305b193605"
 -}
 stakeVerificationKeyFromApi :: Api.VerificationKey Api.StakeKey -> GYStakeVerificationKey
@@ -810,7 +778,7 @@ type GYExtendedStakeSigningKey = GYExtendedSigningKey 'GYKeyRoleStaking
 
 {- |
 
->>> stakeSigningKeyFromApi "5ac75cb3435ef38c5bf15d11469b301b13729deb9595133a608fc0881fcec290"
+>>> stakeSigningKeyFromApi (stakeSigningKeyToApi "5ac75cb3435ef38c5bf15d11469b301b13729deb9595133a608fc0881fcec290")
 GYSigningKey (GYKeyRoleStaking) "5ac75cb3435ef38c5bf15d11469b301b13729deb9595133a608fc0881fcec290"
 -}
 stakeSigningKeyFromApi :: Api.SigningKey Api.StakeKey -> GYStakeSigningKey
@@ -832,12 +800,6 @@ extendedStakeSigningKeyToApi = extendedSigningKeyToApi
 
 stakeSigningKeyToLedger :: GYStakeSigningKey -> Crypto.SignKeyDSIGN Ledger.DSIGN
 stakeSigningKeyToLedger = signingKeyToLedger
-
-stakeSigningKeyToLedgerKeyPair :: GYStakeSigningKey -> TLedger.KeyPair Ledger.Staking
-stakeSigningKeyToLedgerKeyPair = signingKeyToLedgerKeyPair
-
-stakeSigningKeyFromLedgerKeyPair :: TLedger.KeyPair Ledger.Staking -> GYStakeSigningKey
-stakeSigningKeyFromLedgerKeyPair = signingKeyFromLedgerKeyPair
 
 -- | Reads a stake signing key from a file.
 readStakeSigningKey :: FilePath -> IO GYStakeSigningKey

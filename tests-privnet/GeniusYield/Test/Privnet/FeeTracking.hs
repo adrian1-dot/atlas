@@ -1,16 +1,16 @@
 {- |
-Module      : GeniusYield.Test.FeeTracking
+Module      : GeniusYield.Test.Privnet.FeeTracking
 Copyright   : (c) 2023 GYELD GMBH
 License     : Apache 2.0
 Maintainer  : support@geniusyield.com
 Stability   : develop
 -}
-module GeniusYield.Test.FeeTracking (feeTrackingTests) where
+module GeniusYield.Test.Privnet.FeeTracking (feeTrackingTests) where
 
 import Test.Tasty
 
 import GeniusYield.Examples.Gift (giftValidatorV2)
-import GeniusYield.Test.Clb
+import GeniusYield.Test.Privnet.Setup
 import GeniusYield.Test.Utils
 import GeniusYield.TxBuilder
 import GeniusYield.Types
@@ -23,30 +23,32 @@ mkAmt WithoutLovelace = (mempty <>)
 
 type TestFunction = forall m. GYTxGameMonad m => Wallets -> GYValue -> m ()
 
-feeTrackingTests :: TestTree
-feeTrackingTests =
+feeTrackingTests :: Setup -> TestTree
+feeTrackingTests setup =
   testGroup
     "feetracker"
-    [ mkTestFor "send to another" $ prepTest WithLovelace sendToOther
-    , mkTestFor "send (no lovelace) to another" $ prepTest WithoutLovelace sendToOther
-    , mkTestFor "send to address as w1, consume from address as w2" $ prepTest WithLovelace sendAndConsume
-    , mkTestFor "send (no lovelace) to address as w1, consume from address as w2" $
+    [ mkPrivnetTestFor_ "send to another" $ prepTest WithLovelace sendToOther
+    , mkPrivnetTestFor_ "send (no lovelace) to another" $ prepTest WithoutLovelace sendToOther
+    , mkPrivnetTestFor_ "send to address as w1, consume from address as w2" $ prepTest WithLovelace sendAndConsume
+    , mkPrivnetTestFor_ "send (no lovelace) to address as w1, consume from address as w2" $
         prepTest WithoutLovelace sendAndConsume
-    , mkTestFor "send to address as w1, consume from address as w2 to create continuing output" $
+    , mkPrivnetTestFor_ "send to address as w1, consume from address as w2 to create continuing output" $
         prepTest WithLovelace sendAndContinue
-    , mkTestFor "send (without lovelace) to address as w1, consume from address as w2 to create continuing output" $
+    , mkPrivnetTestFor_ "send (without lovelace) to address as w1, consume from address as w2 to create continuing output" $
         prepTest WithoutLovelace sendAndContinue
-    , mkTestFor "send to address as w1, consume from address as w1" $ prepTest WithLovelace selfConsume
-    , mkTestFor "send (without lovelace) to address as w1, consume from address as w1" $ prepTest WithoutLovelace selfConsume
-    , mkTestFor "send to address as w1, consume from address as w1 to create continuing output" $
+    , mkPrivnetTestFor_ "send to address as w1, consume from address as w1" $ prepTest WithLovelace selfConsume
+    , mkPrivnetTestFor_ "send (without lovelace) to address as w1, consume from address as w1" $ prepTest WithoutLovelace selfConsume
+    , mkPrivnetTestFor_ "send to address as w1, consume from address as w1 to create continuing output" $
         prepTest WithLovelace selfContinue
-    , mkTestFor "send (without lovelace) to address as w1, consume from address as w1 to create continuing output" $
+    , mkPrivnetTestFor_ "send (without lovelace) to address as w1, consume from address as w1 to create continuing output" $
         prepTest WithoutLovelace selfContinue
-    , mkTestFor "send to address as w1, partially consume from address as w1 to create partial continuing output" $
+    , mkPrivnetTestFor_ "send to address as w1, partially consume from address as w1 to create partial continuing output" $
         selfPartialConsume WithLovelace
-    , mkTestFor "send (without lovelace) to address as w1, partially consume from address as w1 to create partial continuing output" $
+    , mkPrivnetTestFor_ "send (without lovelace) to address as w1, partially consume from address as w1 to create partial continuing output" $
         selfPartialConsume WithoutLovelace
     ]
+ where
+  mkPrivnetTestFor_ = flip mkPrivnetTestFor setup
 
 sendToOther :: TestFunction
 sendToOther Wallets {w1, w2} amt = withWalletBalancesCheckSimple [w1 := valueNegate amt, w2 := amt] . asUser w1 $ do

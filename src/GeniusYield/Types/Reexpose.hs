@@ -20,4 +20,4 @@ module GeniusYield.Types.Reexpose (
 
 import Cardano.Ledger.BaseTypes
 import Cardano.Ledger.Binary.Version as X
-import Cardano.Ledger.Conway.Governance
+import Cardano.Ledger.Conway.Governance (GovRelation (..), PGraph (..), PRoot (..))

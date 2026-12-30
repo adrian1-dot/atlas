@@ -28,14 +28,13 @@ module GeniusYield.Types.Script.ScriptHash (
 ) where
 
 import Cardano.Api qualified as Api
-import Cardano.Api.Internal.Script qualified as Api
 import Cardano.Ledger.Hashes qualified as Ledger
 import Data.Text qualified as Text
+import Data.Text.Encoding qualified as Text
 import GeniusYield.Imports
 import GeniusYield.Types.Ledger (PlutusToCardanoError (..))
 import PlutusLedgerApi.V1 qualified as PlutusV1
 import PlutusTx.Builtins qualified as PlutusTx
-import PlutusTx.Builtins.Internal (BuiltinByteString (BuiltinByteString))
 import Text.Printf qualified as Printf
 import Web.HttpApiData qualified as Web
 
@@ -54,7 +53,7 @@ newtype GYScriptHash = GYScriptHash Api.ScriptHash
 GYScriptHash "cabdd19b58d4299fde05b53c2c0baf978bf9ade734b490fc0cc8b7d0"
 -}
 instance IsString GYScriptHash where
-  fromString = GYScriptHash . fromString
+  fromString = either (error . show) GYScriptHash . Api.deserialiseFromRawBytesHex . Text.encodeUtf8 . Text.pack
 
 {- |
 
@@ -88,13 +87,23 @@ apiHashToPlutus :: Api.ScriptHash -> PlutusV1.ScriptHash
 apiHashToPlutus h = PlutusV1.ScriptHash $ PlutusTx.toBuiltin $ Api.serialiseToRawBytes h
 
 apiHashFromPlutus :: PlutusV1.ScriptHash -> Either Api.SerialiseAsRawBytesError Api.ScriptHash
-apiHashFromPlutus (PlutusV1.ScriptHash (BuiltinByteString bs)) = Api.deserialiseFromRawBytes Api.AsScriptHash bs
+apiHashFromPlutus (PlutusV1.ScriptHash hash) = Api.deserialiseFromRawBytes Api.AsScriptHash $ PlutusTx.fromBuiltin hash
 
 scriptHashToPlutus :: GYScriptHash -> PlutusV1.ScriptHash
 scriptHashToPlutus = scriptHashToApi >>> apiHashToPlutus
 
+{- |
+
+>>> scriptHashFromPlutus "cabdd19b58d4299fde05b53c2c0baf978bf9ade734b490fc0cc8b7d0"
+Right (GYScriptHash "cabdd19b58d4299fde05b53c2c0baf978bf9ade734b490fc0cc8b7d0")
+-}
 scriptHashFromPlutus :: PlutusV1.ScriptHash -> Either PlutusToCardanoError GYScriptHash
-scriptHashFromPlutus = validatorHashFromPlutus
+scriptHashFromPlutus sh@(PlutusV1.ScriptHash ibs) =
+  bimap
+    (\e -> DeserialiseRawBytesError $ Text.pack $ "scriptHashFromPlutus: " <> show sh <> ", error: " <> show e)
+    scriptHashFromApi
+    $ Api.deserialiseFromRawBytes Api.AsScriptHash
+    $ PlutusTx.fromBuiltin ibs
 
 {-# DEPRECATED GYValidatorHash "Use GYScriptHash." #-}
 type GYValidatorHash = GYScriptHash

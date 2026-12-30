@@ -1,0 +1,159 @@
+name: Set up the build
+description: Installs the tools and the native libraries, restores the caches and builds the dependencies.
+
+outputs:
+  build-cache-key:
+    description: Key under which to save the build output of this commit.
+    value: ${{ steps.build-output.outputs.cache-primary-key }}
+  build-cache-hit:
+    description: Whether the build output of this very commit was restored.
+    value: ${{ steps.build-output.outputs.cache-hit }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install dependencies (apt-get)
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
+            autoconf \
+            automake \
+            build-essential \
+            ca-certificates \
+            chrony \
+            dpkg-dev \
+            gcc \
+            gnupg \
+            g++ \
+            hlint \
+            libc6-dev \
+            libncursesw5 \
+            libffi-dev \
+            libgmp-dev \
+            liblzma-dev \
+            libnuma-dev \
+            libpq-dev \
+            libprotobuf-dev \
+            libsnappy-dev \
+            libssl-dev \
+            libsystemd-dev \
+            libtinfo-dev \
+            libtool \
+            netbase \
+            pkg-config \
+            procps \
+            protobuf-compiler \
+            tmux \
+            xz-utils \
+            zlib1g-dev
+    - name: Setup haskell tooling
+      id: haskell
+      uses: haskell-actions/setup@v2
+      with:
+        ghc-version: '9.6.5'
+        cabal-version: '3.12.1.0'
+        enable-stack: true
+        stack-version: '2.9'
+    - name: Restore the dependencies
+      id: cache
+      uses: actions/cache/restore@v3
+      with:
+        path: ${{ steps.haskell.outputs.cabal-store }}
+        key: ${{ runner.os }}-build-cabal-store-${{ hashFiles('**/*.cabal') }}-${{ hashFiles('**/cabal.project') }}
+        restore-keys: |
+          ${{ runner.os }}-build-cabal-store-
+    # The versions are pinned in this file, so its hash is all that the key needs.
+    - name: Restore the native libraries
+      id: native
+      uses: actions/cache/restore@v3
+      with:
+        path: ~/native
+        key: ${{ runner.os }}-native-${{ hashFiles('.github/actions/setup/action.yml') }}
+    - name: Install LIBSODIUM
+      if: steps.native.outputs.cache-hit != 'true'
+      env:
+        # Keeps the config.guess and config.sub of autotools. The script would download others, and breaks when that server is down.
+        DO_NOT_UPDATE_CONFIG_SCRIPTS: 1
+      shell: bash
+      run: |
+        git clone https://github.com/input-output-hk/libsodium
+        cd libsodium
+        git checkout dbb48cc
+        ./autogen.sh
+        ./configure
+        make
+        make DESTDIR="$HOME/native" install
+    - name: Install SEPC256K1
+      if: steps.native.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        git clone https://github.com/bitcoin-core/secp256k1
+        cd secp256k1
+        git checkout acf5c55ae6a94e5ca847e07def40427547876101 # v0.3.2
+        ./autogen.sh
+        ./configure --prefix=/usr --enable-module-schnorrsig --enable-experimental
+        make
+        make DESTDIR="$HOME/native" install
+    - name: Install BLST
+      if: steps.native.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        : ${BLST_VERSION:='v0.3.14'}
+        git clone https://github.com/supranational/blst
+        cd blst
+        git checkout 8c7db7fe8d2ce6e76dc398ebd4d475c0ec564355 # v0.3.14
+        ./build.sh
+        cat > libblst.pc << EOF
+        prefix=/usr/local
+        exec_prefix=\${prefix}
+        libdir=\${exec_prefix}/lib
+        includedir=\${prefix}/include
+
+        Name: libblst
+        Description: Multilingual BLS12-381 signature library
+        URL: https://github.com/supranational/blst
+        Version: ${BLST_VERSION#v}
+        Cflags: -I\${includedir}
+        Libs: -L\${libdir} -lblst
+        EOF
+        mkdir -p "$HOME"/native/usr/local/{lib/pkgconfig,include}
+        cp libblst.pc "$HOME/native/usr/local/lib/pkgconfig/"
+        cp bindings/blst_aux.h bindings/blst.h bindings/blst.hpp "$HOME/native/usr/local/include/"
+        cp libblst.a "$HOME/native/usr/local/lib/"
+    - name: Save the native libraries
+      if: steps.native.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v3
+      with:
+        path: ~/native
+        key: ${{ steps.native.outputs.cache-primary-key }}
+    - name: Install the native libraries
+      shell: bash
+      run: |
+        sudo cp -dR "$HOME/native/." /
+        sudo ldconfig
+    # Only what GHC produced: it compiles a module again when its source, its imports or the options have changed.
+    # The key starts with the package files, so that a change of the build settings starts from nothing.
+    - name: Restore the build output
+      id: build-output
+      uses: actions/cache/restore@v3
+      with:
+        path: |
+          dist-newstyle/build
+          dist-newstyle/packagedb
+        key: ${{ runner.os }}-build-output-${{ hashFiles('.github/actions/setup/action.yml', '*.cabal', 'plutus/**/*.cabal', 'cabal.project') }}-${{ github.sha }}
+        restore-keys: |
+          ${{ runner.os }}-build-output-${{ hashFiles('.github/actions/setup/action.yml', '*.cabal', 'plutus/**/*.cabal', 'cabal.project') }}-
+    - name: Update dependencies (cabal)
+      shell: bash
+      run: cabal update
+    - name: Build dependencies (cabal)
+      shell: bash
+      run: cabal build --only-dependencies --enable-tests --enable-benchmarks
+    # Saved here, so that a failing test does not throw away the dependency build.
+    - name: Save cache
+      if: steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v3
+      with:
+        path: ${{ steps.haskell.outputs.cabal-store }}
+        key: ${{ steps.cache.outputs.cache-primary-key }}

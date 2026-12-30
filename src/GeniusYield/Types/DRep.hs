@@ -16,6 +16,7 @@ module GeniusYield.Types.DRep (
 
 import Cardano.Api.Ledger (maybeToStrictMaybe, strictMaybeToMaybe)
 import Cardano.Api.Ledger qualified as Ledger
+import Cardano.Ledger.Coin qualified as Ledger
 import Data.Set qualified as Set
 import GeniusYield.Imports (Natural, Set)
 import GeniusYield.Types.Anchor
@@ -56,7 +57,7 @@ drepStateToLedger GYDRepState {..} =
   Ledger.DRepState
     { Ledger.drepExpiry = epochNoToLedger drepExpiry
     , Ledger.drepAnchor = maybeToStrictMaybe (anchorToLedger <$> drepAnchor)
-    , Ledger.drepDeposit = fromIntegral drepDeposit
+    , Ledger.drepDeposit = Ledger.compactCoinOrError $ fromIntegral drepDeposit
     , Ledger.drepDelegs = Set.map credentialToLedger drepDelegs
     }
 
@@ -65,6 +66,6 @@ drepStateFromLedger Ledger.DRepState {..} =
   GYDRepState
     { drepExpiry = epochNoFromLedger drepExpiry
     , drepAnchor = strictMaybeToMaybe (anchorFromLedger <$> drepAnchor)
-    , drepDeposit = fromIntegral drepDeposit
+    , drepDeposit = fromIntegral $ Ledger.fromCompact drepDeposit
     , drepDelegs = Set.map credentialFromLedger drepDelegs
     }

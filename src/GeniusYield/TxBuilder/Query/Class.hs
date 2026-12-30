@@ -8,7 +8,6 @@ Stability   : develop
 module GeniusYield.TxBuilder.Query.Class (GYTxQueryMonad (..), GYTxSpecialQueryMonad (..), GYTxUserQueryMonad (..)) where
 
 import Cardano.Api qualified as Api
-import Cardano.Api.Shelley qualified as Api.S
 import Control.Monad.Except (MonadError (..))
 import Control.Monad.Random (RandT, lift)
 import Control.Monad.Reader (ReaderT)
@@ -107,7 +106,7 @@ class MonadError GYTxMonadException m => GYTxQueryMonad m where
   -- | Obtain delegation information for a stake address. Note that in case stake address is not registered, this function should return `Nothing`.
   stakeAddressInfo :: GYStakeAddress -> m (Maybe GYStakeAddressInfo)
 
-  -- | Obtain full governance state
+  -- | Obtain the full governance state. Only a local node can provide it.
   govState :: m (Maybe GYGovState)
 
   -- | Obtain state of drep.
@@ -173,7 +172,7 @@ class GYTxQueryMonad m => GYTxSpecialQueryMonad m where
   systemStart :: m Api.SystemStart
   eraHistory :: m Api.EraHistory
   protocolParams :: m ApiProtocolParameters
-  stakePools :: m (Set Api.S.PoolId)
+  stakePools :: m (Set (Api.Hash Api.StakePoolKey))
 
 -- | Class of monads for querying as a user.
 class GYTxQueryMonad m => GYTxUserQueryMonad m where

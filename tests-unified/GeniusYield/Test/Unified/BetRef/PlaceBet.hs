@@ -1,6 +1,5 @@
 module GeniusYield.Test.Unified.BetRef.PlaceBet (
   placeBetTests,
-  placeBetTestsClb,
   runDeployScript,
   runMultipleBets,
   Bet,
@@ -8,7 +7,6 @@ module GeniusYield.Test.Unified.BetRef.PlaceBet (
   betRevealDelta,
 ) where
 
-import Control.Monad.Except (handleError)
 import Control.Monad.Extra (maybeM)
 import Data.Maybe (listToMaybe)
 import Data.Set qualified as Set
@@ -21,7 +19,6 @@ import Test.Tasty (
 import GeniusYield.HTTP.Errors
 import GeniusYield.Imports
 import GeniusYield.OnChain.BetRef.Types
-import GeniusYield.Test.Clb
 import GeniusYield.Test.Privnet.Setup
 import GeniusYield.Test.Unified.BetRef.Operations
 import GeniusYield.Test.Utils
@@ -36,21 +33,12 @@ admin = w1 -- Runs some administrative action, e.g. deplys the script
 oracle = w8 -- A user that is going to reveal the answer
 holder = w9 -- A user to store the reference script
 
+-- | In slots of 0.1 seconds. Several bets have to be confirmed one after the other in this time, on slow machines too.
 betUntilDelta :: Integer
-betUntilDelta = 300
+betUntilDelta = 600
+
 betRevealDelta :: Integer
 betRevealDelta = 300
-
--- | Test suite for the emulator
-placeBetTestsClb :: TestTree
-placeBetTestsClb =
-  testGroup
-    "Place bet"
-    [ mkTestFor "Simple tx" simpleTxTest
-    , mkTestFor "Placing first bet" firstBetTest'
-    , mkTestFor "Multiple bets" multipleBetsTest
-    , mkTestFor "Multiple bets - to small step" $ mustFail . failingMultipleBetsTest
-    ]
 
 -- | Test suite for a private testnet
 placeBetTests :: Setup -> TestTree
@@ -61,11 +49,7 @@ placeBetTests setup =
     , mkPrivnetTestFor_ "Placing first bet" firstBetTest'
     , mkPrivnetTestFor_ "Multiple bets" multipleBetsTest
     , mkPrivnetTestFor' "Multiple bets - too small step" GYDebug setup $
-        handleError
-          ( \case
-              GYBuildTxException GYBuildTxBodyErrorAutoBalance {} -> pure ()
-              e -> throwError e
-          )
+        mustFailWith (\case GYBuildTxException GYBuildTxBodyErrorAutoBalance {} -> True; _ -> False)
           . failingMultipleBetsTest
     ]
  where

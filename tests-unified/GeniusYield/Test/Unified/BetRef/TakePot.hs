@@ -1,9 +1,7 @@
 module GeniusYield.Test.Unified.BetRef.TakePot (
   takeBetPotTests,
-  takeBetPotTestsClb,
 ) where
 
-import Control.Monad.Except (handleError)
 import Control.Monad.Extra (maybeM)
 import Data.Maybe (listToMaybe)
 import Test.Tasty (
@@ -14,24 +12,12 @@ import Test.Tasty (
 import GeniusYield.HTTP.Errors (someBackendError)
 import GeniusYield.Imports
 import GeniusYield.OnChain.BetRef.Types
-import GeniusYield.Test.Clb
 import GeniusYield.Test.Privnet.Setup
 import GeniusYield.Test.Unified.BetRef.Operations
 import GeniusYield.Test.Unified.BetRef.PlaceBet
 import GeniusYield.Test.Utils
 import GeniusYield.TxBuilder
 import GeniusYield.Types
-
-takeBetPotTestsClb :: TestTree
-takeBetPotTestsClb =
-  testGroup
-    "Take bet pot"
-    [ mkTestFor "Take bet pot" takeBetsTest
-    , mkTestFor "Take by wrong guesser" $
-        mustFail . wrongGuesserTakeBetsTest
-    , mkTestFor "The first bet matters" $
-        mustFail . badUpdatedGuessTakeBetsTest
-    ]
 
 -- | Our unit tests for taking the bet pot operation
 takeBetPotTests :: Setup -> TestTree
@@ -47,12 +33,7 @@ takeBetPotTests setup =
  where
   mkPrivnetTestFor_ = flip mkPrivnetTestFor setup
   -- Must fail with script execution error (which is fired in the body error auto balance).
-  mustFailPrivnet =
-    handleError
-      ( \case
-          GYBuildTxException GYBuildTxBodyErrorAutoBalance {} -> pure ()
-          e -> throwError e
-      )
+  mustFailPrivnet = mustFailWith (\case GYBuildTxException GYBuildTxBodyErrorAutoBalance {} -> True; _ -> False)
 
 takeBetsTest :: GYTxGameMonad m => TestInfo -> m ()
 takeBetsTest TestInfo {..} =

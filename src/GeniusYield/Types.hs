@@ -163,6 +163,7 @@ import Cardano.Ledger.Api (
   ppTauL,
  )
 import Cardano.Ledger.Conway.PParams (ppGovActionDepositL)
+import GeniusYield.Types.AccountBalance as X
 import GeniusYield.Types.Ada as X
 import GeniusYield.Types.Address as X
 import GeniusYield.Types.Aeson as X
@@ -202,9 +203,10 @@ import GeniusYield.Types.SlotConfig as X
 import GeniusYield.Types.StakeAddressInfo as X
 import GeniusYield.Types.StakeKeyHash as X
 import GeniusYield.Types.StakePoolId as X
+import GeniusYield.Types.SubTx as X
 import GeniusYield.Types.Time as X
 import GeniusYield.Types.Tx as X
-import GeniusYield.Types.TxBody as X
+import GeniusYield.Types.TxBody as X hiding (txViewUTxOsWithDatums)
 import GeniusYield.Types.TxCert as X
 import GeniusYield.Types.TxIn as X
 import GeniusYield.Types.TxMetadata as X

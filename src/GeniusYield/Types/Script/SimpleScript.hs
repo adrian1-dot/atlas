@@ -14,6 +14,7 @@ module GeniusYield.Types.Script.SimpleScript (
   GYSimpleScript (..),
   simpleScriptToApi,
   simpleScriptFromApi,
+  simpleScriptHasGuard,
   readSimpleScript,
   getTotalKeysInSimpleScript,
   hashSimpleScript,
@@ -24,6 +25,8 @@ module GeniusYield.Types.Script.SimpleScript (
 ) where
 
 import Cardano.Api qualified as Api
+import Cardano.Ledger.Credential qualified as Ledger
+import Cardano.Ledger.Keys qualified as Ledger
 import Data.Aeson qualified as Aeson
 import Data.Aeson.Types qualified as Aeson
 import Data.ByteString (ByteString)
@@ -32,6 +35,13 @@ import Data.Foldable (foldMap')
 import Data.Set qualified as Set
 import GeniusYield.Imports
 import GeniusYield.ReadJSON (readJSON)
+import GeniusYield.Types.Credential (
+  GYPaymentCredential,
+  credentialFromLedger,
+  credentialToLedger,
+  pattern GYPaymentCredentialByKey,
+  pattern GYPaymentCredentialByScript,
+ )
 import GeniusYield.Types.PaymentKeyHash (
   GYPaymentKeyHash,
   paymentKeyHashFromApi,
@@ -63,6 +73,8 @@ data GYSimpleScript
   | RequireAllOf ![GYSimpleScript]
   | RequireAnyOf ![GYSimpleScript]
   | RequireMOf !Int ![GYSimpleScript]
+  | -- | The transaction must have this guard. Needs the format of the Dijkstra era.
+    RequireGuard !GYPaymentCredential
   deriving (Eq, Ord, Show)
 
 simpleScriptToApi :: GYSimpleScript -> Api.SimpleScript
@@ -73,6 +85,7 @@ simpleScriptToApi s = case s of
   RequireAllOf ss -> Api.RequireAllOf $ map simpleScriptToApi ss
   RequireAnyOf ss -> Api.RequireAnyOf $ map simpleScriptToApi ss
   RequireMOf m ss -> Api.RequireMOf m $ map simpleScriptToApi ss
+  RequireGuard cred -> Api.RequireGuard $ guardToLedger cred
 
 simpleScriptFromApi :: Api.SimpleScript -> GYSimpleScript
 simpleScriptFromApi s = case s of
@@ -82,6 +95,25 @@ simpleScriptFromApi s = case s of
   Api.RequireAllOf ss -> RequireAllOf $ map simpleScriptFromApi ss
   Api.RequireAnyOf ss -> RequireAnyOf $ map simpleScriptFromApi ss
   Api.RequireMOf m ss -> RequireMOf m $ map simpleScriptFromApi ss
+  Api.RequireGuard cred -> RequireGuard $ guardFromLedger cred
+
+-- | The ledger gives the keys of guards their own role.
+guardToLedger :: GYPaymentCredential -> Ledger.Credential Ledger.Guard
+guardToLedger = Ledger.coerceKeyRole . credentialToLedger
+
+guardFromLedger :: Ledger.Credential Ledger.Guard -> GYPaymentCredential
+guardFromLedger = credentialFromLedger . Ledger.coerceKeyRole
+
+-- | Whether the script needs the format of the Dijkstra era.
+simpleScriptHasGuard :: GYSimpleScript -> Bool
+simpleScriptHasGuard = \case
+  RequireSignature _ -> False
+  RequireTimeBefore _ -> False
+  RequireTimeAfter _ -> False
+  RequireAllOf ss -> any simpleScriptHasGuard ss
+  RequireAnyOf ss -> any simpleScriptHasGuard ss
+  RequireMOf _ ss -> any simpleScriptHasGuard ss
+  RequireGuard _ -> True
 
 instance ToJSON GYSimpleScript where
   toJSON = toJSON . simpleScriptToApi
@@ -113,6 +145,10 @@ getTotalKeysInSimpleScript = \case
   RequireAllOf ss -> f ss
   RequireAnyOf ss -> f ss
   RequireMOf _ ss -> f ss
+  -- A key that is a guard has to sign.
+  RequireGuard cred -> case cred of
+    GYPaymentCredentialByKey pkh -> Set.singleton pkh
+    GYPaymentCredentialByScript _ -> Set.empty
  where
   f = foldMap' getTotalKeysInSimpleScript
 
@@ -129,7 +165,7 @@ simpleScriptFromCBOR' :: ByteString -> Maybe GYSimpleScript
 simpleScriptFromCBOR' b = do
   bs <- rightToMaybe (BS16.decode b)
   Api.SimpleScript s <- rightToMaybe $ Api.deserialiseFromCBOR (Api.AsScript Api.AsSimpleScript) bs
-  Just $ simpleScriptFromApi s
+  pure $ simpleScriptFromApi s
 
 simpleScriptFromJSON :: Aeson.Value -> Maybe GYSimpleScript
 simpleScriptFromJSON = Aeson.parseMaybe parseJSON

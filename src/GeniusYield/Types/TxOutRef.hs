@@ -13,6 +13,7 @@ module GeniusYield.Types.TxOutRef (
   txOutRefFromApi,
   txOutRefFromApiTxIdIx,
   wordToApiIx,
+  integralToApiIx,
   txOutRefToApi,
 
   -- * Helpers
@@ -32,6 +33,7 @@ import Codec.CBOR.Write qualified as CBOR
 import Control.Lens ((?~))
 import Data.Aeson qualified as Aeson
 import Data.Attoparsec.ByteString.Char8 qualified as Atto
+import Data.Bits (Bits, toIntegralSized)
 import Data.ByteString.Base16 qualified as Base16
 import Data.ByteString.Lazy qualified as LBS
 import Data.Csv qualified as Csv
@@ -43,6 +45,7 @@ import Data.Text qualified as T
 import Data.Text qualified as Text
 import Data.Text.Encoding qualified as TE
 import PlutusLedgerApi.V1 qualified as Plutus (TxId (..), TxOutRef (..))
+import PlutusLedgerApi.V3 qualified as PlutusV3 (TxId (..), TxOutRef (..))
 import PlutusTx.Builtins.Internal qualified as Plutus
 import Text.Printf qualified as Printf
 import Web.HttpApiData qualified as Web
@@ -51,7 +54,6 @@ import Data.Either.Combinators (mapLeft)
 import GeniusYield.Imports
 import GeniusYield.Types.Ledger
 import GeniusYield.Types.Tx
-import PlutusLedgerApi.V3 qualified as PlutusV3
 
 {- $setup
 
@@ -79,7 +81,7 @@ instance Hashable GYTxOutRef where
 {- |
 
 >>> txOutRefFromPlutus $ Plutus.TxOutRef "4293386fef391299c9886dc0ef3e8676cbdbc2c9f2773507f1f838e00043a189" 12
-Right (GYTxOutRef (TxIn "4293386fef391299c9886dc0ef3e8676cbdbc2c9f2773507f1f838e00043a189" (TxIx 12)))
+Right (GYTxOutRef (TxIn "4293386fef391299c9886dc0ef3e8676cbdbc2c9f2773507f1f838e00043a189" (TxIx {unTxIx = 12})))
 
 >>> txOutRefFromPlutus $ Plutus.TxOutRef "ae" 12
 Left (UnknownPlutusToCardanoError {ptceTag = "txOutRefFromPlutus: invalid txOutRefId ae, error: SerialiseAsRawBytesError {unSerialiseAsRawBytesError = \"Unable to deserialise TxId\"}"})
@@ -101,8 +103,7 @@ txOutRefFromPlutus (Plutus.TxOutRef tid@(Plutus.TxId (Plutus.BuiltinByteString b
   eix :: Either PlutusToCardanoError Api.TxIx
   eix
     | ix < 0 = Left $ UnknownPlutusToCardanoError $ Text.pack $ "txOutRefFromPlutus: negative txOutRefIdx " ++ show ix
-    | ix > toInteger (maxBound @Word) = Left $ UnknownPlutusToCardanoError $ Text.pack $ "txOutRefFromPlutus: txOutRefIdx " ++ show ix ++ " too large"
-    | otherwise = Right $ Api.TxIx $ fromInteger ix
+    | otherwise = maybe (Left $ UnknownPlutusToCardanoError $ Text.pack $ "txOutRefFromPlutus: txOutRefIdx " ++ show ix ++ " too large") Right $ integralToApiIx ix
 
 {- |
 
@@ -132,25 +133,31 @@ txOutRefFromApi = coerce
 txOutRefFromApiTxIdIx :: Api.TxId -> Api.TxIx -> GYTxOutRef
 txOutRefFromApiTxIdIx txId ix = coerce (Api.TxIn txId ix)
 
+-- | Convert to an output index. 'Nothing' if it's out of range: the ledger limits it to 16 bits.
+integralToApiIx :: (Integral a, Bits a) => a -> Maybe Api.TxIx
+integralToApiIx = fmap Api.TxIx . toIntegralSized
+
+-- | Like 'integralToApiIx', but throws an error if the index is out of range.
 wordToApiIx :: Word -> Api.TxIx
-wordToApiIx = Api.TxIx
+wordToApiIx ix = fromMaybe (error $ "wordToApiIx: output index " <> show ix <> " too large") $ integralToApiIx ix
 
 txOutRefToApi :: GYTxOutRef -> Api.TxIn
 txOutRefToApi = coerce
 
 txOutRefToTuple :: GYTxOutRef -> (GYTxId, Word)
-txOutRefToTuple (GYTxOutRef (Api.TxIn x (Api.TxIx y))) = (txIdFromApi x, y)
+txOutRefToTuple (GYTxOutRef (Api.TxIn x (Api.TxIx y))) = (txIdFromApi x, fromIntegral y)
 
 txOutRefToTuple' :: GYTxOutRef -> (Text, Word)
-txOutRefToTuple' (GYTxOutRef (Api.TxIn x (Api.TxIx y))) = (Api.serialiseToRawBytesHexText x, y)
+txOutRefToTuple' (GYTxOutRef (Api.TxIn x (Api.TxIx y))) = (Api.serialiseToRawBytesHexText x, fromIntegral y)
 
+-- | Throws an error if the index is out of range, see 'wordToApiIx'.
 txOutRefFromTuple :: (GYTxId, Word) -> GYTxOutRef
-txOutRefFromTuple (txIdToApi -> x, y) = GYTxOutRef (Api.TxIn x (Api.TxIx y))
+txOutRefFromTuple (txIdToApi -> x, y) = GYTxOutRef (Api.TxIn x (wordToApiIx y))
 
 {- |
 
 >>> Web.parseUrlPiece @GYTxOutRef "4293386fef391299c9886dc0ef3e8676cbdbc2c9f2773507f1f838e00043a189#1"
-Right (GYTxOutRef (TxIn "4293386fef391299c9886dc0ef3e8676cbdbc2c9f2773507f1f838e00043a189" (TxIx 1)))
+Right (GYTxOutRef (TxIn "4293386fef391299c9886dc0ef3e8676cbdbc2c9f2773507f1f838e00043a189" (TxIx {unTxIx = 1})))
 -}
 instance Web.FromHttpApiData GYTxOutRef where
   -- copy parseTxIn from cardano-api
@@ -162,9 +169,9 @@ instance Web.FromHttpApiData GYTxOutRef where
     parser = do
       tx <- Base16.decodeLenient <$> Atto.takeWhile1 isHexDigit
       _ <- Atto.char '#'
-      ix <- Atto.decimal
+      ix <- Atto.decimal @Integer >>= maybe (fail "output index too large") pure . integralToApiIx
       tx' <- either (\e -> fail $ "not txid bytes: " <> show tx <> " , error: " <> show e) pure $ Api.deserialiseFromRawBytes Api.AsTxId tx
-      return (GYTxOutRef (Api.TxIn tx' (Api.TxIx ix)))
+      return (GYTxOutRef (Api.TxIn tx' ix))
 
 instance Web.ToHttpApiData GYTxOutRef where
   toUrlPiece = showTxOutRef
@@ -180,7 +187,7 @@ showTxOutRef (GYTxOutRef (Api.TxIn txId (Api.TxIx ix))) =
 {- |
 
 >>> "4293386fef391299c9886dc0ef3e8676cbdbc2c9f2773507f1f838e00043a189#1" :: GYTxOutRef
-GYTxOutRef (TxIn "4293386fef391299c9886dc0ef3e8676cbdbc2c9f2773507f1f838e00043a189" (TxIx 1))
+GYTxOutRef (TxIn "4293386fef391299c9886dc0ef3e8676cbdbc2c9f2773507f1f838e00043a189" (TxIx {unTxIx = 1}))
 
 >>> "not-a-tx-out-ref" :: GYTxOutRef
 *** Exception: invalid GYTxOutRef: not-a-tx-out-ref
@@ -200,7 +207,7 @@ instance Csv.ToField GYTxOutRef where
 {- |
 
 >>> Csv.runParser $ Csv.parseField @GYTxOutRef "4293386fef391299c9886dc0ef3e8676cbdbc2c9f2773507f1f838e00043a189#1"
-Right (GYTxOutRef (TxIn "4293386fef391299c9886dc0ef3e8676cbdbc2c9f2773507f1f838e00043a189" (TxIx 1)))
+Right (GYTxOutRef (TxIn "4293386fef391299c9886dc0ef3e8676cbdbc2c9f2773507f1f838e00043a189" (TxIx {unTxIx = 1})))
 
 >>> Csv.runParser $ Csv.parseField @GYTxOutRef "not a tx-out ref"
 Left "GYTxOutRef: Failed reading: takeWhile1"
@@ -239,7 +246,7 @@ newtype GYTxOutRefCbor = GYTxOutRefCbor {getTxOutRefHex :: GYTxOutRef}
 {- |
 
 >>> Web.parseUrlPiece @GYTxOutRefCbor "8282582004ffecdf5f3ced5c5c788833415bcbef26e3e21290fcebcf8216327e21569e420082583900e1cbb80db89e292269aeb93ec15eb963dda5176b66949fe1c2a6a38d1b930e9f7add78a174a21000e989ff551366dcd127028cb2aa39f6161a004c4b40"
-Right GYTxOutRef (TxIn "04ffecdf5f3ced5c5c788833415bcbef26e3e21290fcebcf8216327e21569e42" (TxIx 0))
+Right GYTxOutRef (TxIn "04ffecdf5f3ced5c5c788833415bcbef26e3e21290fcebcf8216327e21569e42" (TxIx {unTxIx = 0}))
 
 >>> Web.parseUrlPiece @GYTxOutRefCbor "00"
 Left "Invalid TxIn CBOR structure"
@@ -253,7 +260,8 @@ instance Web.FromHttpApiData GYTxOutRefCbor where
       CBOR.TList [CBOR.TList [CBOR.TBytes tx, CBOR.TInt ix], _] -> do
         tx' <- mapLeft (\e -> T.pack $ "not txid bytes: " ++ show tx <> ", error: " <> show e) $ Api.deserialiseFromRawBytes Api.AsTxId tx
         unless (ix >= 0) $ Left "negative ix"
-        return (GYTxOutRefCbor (GYTxOutRef (Api.TxIn tx' (Api.TxIx (fromIntegral ix)))))
+        ix' <- maybe (Left "output index too large") Right $ integralToApiIx ix
+        return (GYTxOutRefCbor (GYTxOutRef (Api.TxIn tx' ix')))
       _ -> Left "Invalid TxIn CBOR structure"
 
 instance Show GYTxOutRefCbor where

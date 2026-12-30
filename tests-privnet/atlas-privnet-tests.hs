@@ -11,25 +11,42 @@ import GeniusYield.CardanoApi.EraHistory
 import GeniusYield.Imports
 import GeniusYield.Providers.Node (nodeCommitteeMembersState)
 import GeniusYield.Test.Privnet.Blueprint qualified
+import GeniusYield.Test.Privnet.Committee qualified
 import GeniusYield.Test.Privnet.Ctx
 import GeniusYield.Test.Privnet.DRep qualified
+import GeniusYield.Test.Privnet.Dijkstra qualified
 import GeniusYield.Test.Privnet.Examples qualified
+import GeniusYield.Test.Privnet.FeeTracking qualified
+import GeniusYield.Test.Privnet.Gov qualified
+import GeniusYield.Test.Privnet.NestedTxs (nestedTxsTests)
+import GeniusYield.Test.Privnet.PlutusVersions
+import GeniusYield.Test.Privnet.RefInput qualified
 import GeniusYield.Test.Privnet.Setup
 import GeniusYield.Test.Privnet.SimpleScripts qualified
 import GeniusYield.Test.Privnet.Stake qualified
 import GeniusYield.Test.Privnet.StakePool qualified
 import GeniusYield.TxBuilder
 import GeniusYield.Types
+import System.Environment (lookupEnv)
 import Test.Tasty (defaultMain, testGroup)
 import Test.Tasty.HUnit (testCaseSteps)
 
+{- | The network is in the Conway era, or past the Dijkstra hard fork if the environment variable @PRIVNET_ERA@ is
+@dijkstra@.
+-}
 main :: IO ()
 main = do
-  withPrivnet cardanoDefaultTestnetOptionsConway $ \setup ->
-    defaultMain $
-      testGroup
+  (networkEra, testnetOptions) <-
+    lookupEnv "PRIVNET_ERA" >>= \case
+      Nothing -> pure (GYConway, cardanoDefaultTestnetOptionsConway)
+      Just "conway" -> pure (GYConway, cardanoDefaultTestnetOptionsConway)
+      Just "dijkstra" -> pure (GYDijkstra, cardanoDefaultTestnetOptionsDijkstra)
+      Just other -> fail $ "PRIVNET_ERA must be conway or dijkstra, but it is " <> other
+  withPrivnet testnetOptions $ \setup ->
+    defaultMain
+      $ testGroup
         "atlas-privnet-tests"
-        [ testCaseSteps "Balances" $ \info -> withSetup info setup $ \ctx -> do
+      $ [ testCaseSteps "Balances" $ \info -> withSetup info setup $ \ctx -> do
             forM_
               (zip [(1 :: Integer) ..] (ctxUserF ctx : ctxUsers ctx))
               ( \(i, ctxUser) -> do
@@ -70,6 +87,11 @@ main = do
         , GeniusYield.Test.Privnet.SimpleScripts.simpleScriptsTests setup
         , GeniusYield.Test.Privnet.DRep.drepTests setup
         , GeniusYield.Test.Privnet.StakePool.stakePoolTests setup
-        -- , GeniusYield.Test.Privnet.Committee.committeeTests setup
-        -- , GeniusYield.Test.Privnet.Gov.govTests setup
+        , GeniusYield.Test.Privnet.FeeTracking.feeTrackingTests setup
+        , GeniusYield.Test.Privnet.RefInput.refInputTests setup
+        , GeniusYield.Test.Privnet.Committee.committeeTests setup
+        , GeniusYield.Test.Privnet.Gov.govTests setup
+        , GeniusYield.Test.Privnet.Dijkstra.dijkstraTests networkEra setup
+        , GeniusYield.Test.Privnet.PlutusVersions.plutusVersionsTests networkEra setup
         ]
+        <> [nestedTxsTests setup | networkEra == GYDijkstra]

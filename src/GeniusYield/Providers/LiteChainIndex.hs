@@ -24,10 +24,10 @@ import GeniusYield.Imports
 import GeniusYield.Types
 
 import Cardano.Api qualified as Api
-import Cardano.Api.ChainSync.Client qualified as Api.Sync
 import Control.Concurrent.Async qualified as Async
 import Control.Concurrent.STM qualified as STM
 import Data.Map.Strict qualified as Map
+import Ouroboros.Network.Protocol.ChainSync.Client qualified as Api.Sync
 
 -- | A very simple chain index client, which only maintains a datum hashes.
 data LCIClient
@@ -74,7 +74,7 @@ newLCIClient info resumePoints = do
   return $ LCIClient a slotVar dataVar
 
 chainSyncCallback :: STM.TVar Api.SlotNo -> STM.TVar (Map (Api.Hash Api.ScriptData) Api.HashableScriptData) -> ChainSyncCallback
-chainSyncCallback slotVar dataVar (RollForward block@(Api.BlockInMode Api.ConwayEra (Api.getBlockHeader -> Api.BlockHeader slot _ _)) _tip) =
+chainSyncCallback slotVar dataVar (RollForward block@(Api.BlockInMode _era (Api.getBlockHeader -> Api.BlockHeader slot _ _)) _tip) =
   STM.atomically $ do
     STM.writeTVar slotVar slot
     STM.modifyTVar' dataVar $ \m ->
@@ -194,11 +194,8 @@ chainSyncClient resumePoints cb =
 -------------------------------------------------------------------------------
 
 blockDatums :: Api.BlockInMode -> [Api.HashableScriptData]
-blockDatums (Api.BlockInMode _ block) = goBlock block
+blockDatums (Api.BlockInMode _ block) = concatMap goTx $ Api.getBlockTxs block
  where
-  goBlock :: Api.Block era -> [Api.HashableScriptData]
-  goBlock (Api.Block _header txs) = concatMap goTx txs
-
   goTx :: Api.Tx era -> [Api.HashableScriptData]
   goTx (Api.Tx (Api.TxBody body) _witnesses) = goTxBody body
 

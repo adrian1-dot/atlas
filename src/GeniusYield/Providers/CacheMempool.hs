@@ -261,6 +261,6 @@ splitTxsInsOuts = foldl' f (mempty, mempty)
  where
   f (!ins, !outsWithDatums) tx =
     let txBody = getTxBody tx
-        !ins' = Set.fromList $ txBodyTxIns txBody
-        !outsWithDatums' = Map.fromList $ map (\(utxo, mdatum) -> (utxoRef utxo, (utxo, mdatum))) $ txBodyUTxOsWithDatums txBody
+        !ins' = Set.fromList $ txBodyAllTxIns txBody
+        !outsWithDatums' = Map.fromList $ map (\(utxo, mdatum) -> (utxoRef utxo, (utxo, mdatum))) $ txBodyAllUTxOsWithDatums txBody
      in (Set.union ins ins', Map.union outsWithDatums' outsWithDatums)

@@ -74,7 +74,6 @@ module GeniusYield.Types.Providers (
 ) where
 
 import Cardano.Api qualified as Api
-import Cardano.Api.Shelley qualified as Api.S
 import Cardano.Slotting.Time (SystemStart)
 import Control.AutoUpdate (
   UpdateSettings (..),
@@ -162,7 +161,7 @@ data GYProviders = GYProviders
     gyGetDRepsState :: Set (GYCredential 'GYKeyRoleDRep) -> IO (Map (GYCredential 'GYKeyRoleDRep) (Maybe GYDRepState))
   , -- Don't make this strict since it's not defined for all providers!
     gyLog' :: !GYLogConfiguration
-  , gyGetStakePools :: !(IO (Set Api.S.PoolId))
+  , gyGetStakePools :: !(IO (Set (Api.Hash Api.StakePoolKey)))
   , gyGetConstitution :: IO GYConstitution
   , -- Don't make this strict since it's not defined for all providers!
     gyGetProposals :: Set GYGovActionId -> IO (Seq.Seq GYGovActionState)
@@ -404,30 +403,29 @@ makeGetParameters getProtParams getSysStart getEraHist getSlotOfCurrentBlock = d
   initProtParams <- getProtParams
   cachedEraHist <- getEraHist
   cachedSlotConf <- getSlotConf cachedEraHist
-  let GYEpochNo currentEpoch = slotToEpochPure cachedSlotConf currentSlot
-      nextEpoch = GYEpochNo (currentEpoch + 1)
-      epochSlotTime epochNo = epochToBeginSlotPure cachedSlotConf epochNo & slotToBeginTimePure cachedSlotConf & timeToPOSIX & posixSecondsToUTCTime
-      initCacheTill = epochSlotTime nextEpoch
-      timeDelta = epochSlotTime (GYEpochNo $ currentEpoch + 2) `diffUTCTime` initCacheTill
+  let slotToUTCTime slot = slotToBeginTimePure cachedSlotConf slot & timeToPOSIX & posixSecondsToUTCTime
+      endOfEpoch slot = let GYEpochNo epoch = slotToEpochPure cachedSlotConf slot in slotToUTCTime $ epochToBeginSlotPure cachedSlotConf $ GYEpochNo $ epoch + 1
   let buildParam :: a -> GYParameterStore a
-      buildParam = GYParameterStore initCacheTill
+      buildParam = GYParameterStore $ endOfEpoch currentSlot
       getProtParams' = mkMethod getProtParams
       -- \| Make an efficient 'GYGetParameters' method.
       --        This will only refresh the data (using the provided 'dataRefreshF') if current time has passed the
-      --        epoch end. It will also update the 'nextEpochBeginTime' to the new epoch end when necessary.
+      --        end of the epoch that the data is from.
       --
       --        If refreshing is not necessary, the data is simply returned from the storage.
       --
       mkMethod :: IO a -> StrictMVar IO (GYParameterStore a) -> IO a
       mkMethod dataRefreshF dataRef = do
         -- See note: [Caching and concurrently accessible MVars].
-        modifyMVar dataRef $ \(GYParameterStore nextEpochBeginTime a) -> do
+        modifyMVar dataRef $ \stored@(GYParameterStore keepUntil a) -> do
           currTime <- getTime
-          if currTime < nextEpochBeginTime
-            then pure (GYParameterStore nextEpochBeginTime a, a)
+          if currTime < keepUntil
+            then pure (stored, a)
             else do
+              slot <- getSlotOfCurrentBlock
               newData <- dataRefreshF
-              pure (GYParameterStore (timeDelta `addUTCTime` nextEpochBeginTime) newData, newData)
+              -- Until the first block of the new epoch, the provider still answers from the old one. Then the answer is only kept for a second.
+              pure (GYParameterStore (max (endOfEpoch slot) (1 `addUTCTime` currTime)) newData, newData)
   ppMVar <- newMVar (buildParam initProtParams)
   pure $
     GYGetParameters

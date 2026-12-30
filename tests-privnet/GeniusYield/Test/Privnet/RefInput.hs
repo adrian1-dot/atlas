@@ -5,13 +5,13 @@
 -- TODO: Atlas currently doesn't support referring to the uninlined datum of reference input. But if that support is added, tests can be written utilising it here.
 
 {- |
-Module      : GeniusYield.Test.RefInput
+Module      : GeniusYield.Test.Privnet.RefInput
 Copyright   : (c) 2023 GYELD GMBH
 License     : Apache 2.0
 Maintainer  : support@geniusyield.com
 Stability   : develop
 -}
-module GeniusYield.Test.RefInput (
+module GeniusYield.Test.Privnet.RefInput (
   refInputTests,
 ) where
 
@@ -24,7 +24,7 @@ import Data.FileEmbed
 import GeniusYield.HTTP.Errors
 import GeniusYield.Imports
 import GeniusYield.OnChain.GuessRefInputDatum.Types
-import GeniusYield.Test.Clb
+import GeniusYield.Test.Privnet.Setup
 import GeniusYield.Test.Utils
 import GeniusYield.Transaction
 import GeniusYield.TxBuilder
@@ -37,17 +37,19 @@ gyGuessRefInputDatumValidator =
         Left e -> error $ "unable to read guess ref input datum validator, " <> e
         Right s -> s
 
-refInputTests :: TestTree
-refInputTests =
+refInputTests :: Setup -> TestTree
+refInputTests setup =
   testGroup
     "Reference Input"
-    [ mkTestFor "Inlined datum" $ refInputTrace True 5 5 . testWallets
-    , mkTestFor "Inlined datum - Wrong guess" $ mustFail . refInputTrace True 5 4 . testWallets
-    , mkTestFor "Reference input must not be consumed" $
+    [ mkPrivnetTestFor_ "Inlined datum" $ refInputTrace True 5 5 . testWallets
+    , mkPrivnetTestFor_ "Inlined datum - Wrong guess" $ mustFailWith (\case GYBuildTxException _ -> True; _ -> False) . refInputTrace True 5 4 . testWallets
+    , mkPrivnetTestFor_ "Reference input must not be consumed" $
         mustFailWith (\case GYBuildTxException (GYBuildTxBalancingError (GYBalancingErrorInsufficientFunds _)) -> True; _ -> False)
           . tryRefInputConsume
           . testWallets
     ]
+ where
+  mkPrivnetTestFor_ = flip mkPrivnetTestFor setup
 
 guessRefInputRun :: GYTxMonad m => GYTxOutRef -> GYTxOutRef -> Integer -> m ()
 guessRefInputRun refInputORef consumeRef guess = do
