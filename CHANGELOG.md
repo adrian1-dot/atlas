@@ -69,7 +69,7 @@
     * `GYTxSkeleton` has the new field `gytxSubTxs`, and `GYTxBuilderMonad` the new method `buildSubTxBodyWithStrategyAndExtraConfiguration`. Its default needs `MonadRandom` and `GYCoinSelectionStrategy`. A monad that wraps another one should pass it on, like the other methods. `GYBalancedTx` has the new fields `gybtxSubTxs` and `gybtxSubTxUtxos`. `buildUnsignedTxBody` takes the inner transactions and their UTxOs as two more arguments, and `balanceTxStep` what the rest of the bundle adds.
     * New errors: `GYBuildTxOnlyForOutermostTx`, for an inner transaction that carries others or has a condition on a balance before the bundle, `GYBuildTxTopLevelGuardConflict`, for one that asks for the same guard with two datums, and `GYBuildTxSubTxBalanceChanged` and `GYBuildTxSubTxUnknownInput`, for mappers of the extra configuration that would give value away.
 * UTxO-RPC: looking up the UTxOs of an address, payment credential or asset gets every page of the result. Before, it returned the first page only when the server split the result.
-* UTxO-RPC: one UTxO with a Plutus V4 reference script no longer fails the lookup for its whole address.
+* UTxO-RPC: one UTxO with a Plutus V4 reference script, or with a simple script that asks for a guard, no longer fails the lookup for its whole address. The guard is read from the bytes of the output, because UTxO-RPC v1alpha has no field for it. A server that does not send these bytes still gives an error.
 * Kupo: a reference script that can not be read is now an error. Before, its UTxO was returned without a script, and spending it cost too low a fee.
 * Ogmios: proposals that change the cost models of some Plutus versions only can be read.
 

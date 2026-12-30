@@ -32,9 +32,9 @@
 - Not in this plan: v1beta and v1 support. That comes after the upstream Haskell `utxorpc` package offers them
 
 ### 3. Remove the hardcoded chain values (needs Dolos v2)
-- [ ] Era history: restore `utxoRpcEraHistory`, accept 7 or 8 eras, handle preview's zero-length eras
-- [ ] V3 cost model: compare Dolos v2's answer with the live chain on preprod and mainnet, then drop the copy. Until then the copy is used at protocol version 12 too: if the network updates the V3 cost model, it rejects every V3 script transaction we build from UTxO-RPC parameters
-- [ ] Simple scripts with a guard over UTxO-RPC: v1alpha has no field for guards, so a lookup probably fails for the whole address of such a UTxO. Check what Dolos sends, and read the script from the bytes of the output if they are there
+- Set aside, the eras stay hardcoded. Era history: restore `utxoRpcEraHistory`, accept 7 or 8 eras, handle preview's zero-length eras
+- Set aside, the copy stays. V3 cost model: compare Dolos v2's answer with the live chain on preprod and mainnet, then drop the copy. Until then the copy is used at protocol version 12 too: if the network updates the V3 cost model, it rejects every V3 script transaction we build from UTxO-RPC parameters
+- [x] Simple scripts with a guard over UTxO-RPC: v1alpha has no field for guards, so they are read from the bytes of the output. Not checked against a real server yet
 
 ### 4. Plutus V4, output format selectable
 - [x] Support the Dijkstra era next to Conway, with its new parameters and fee rules

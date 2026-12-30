@@ -3,10 +3,12 @@ module GeniusYield.Test.Providers.UtxoRpc (
 ) where
 
 import Control.Exception (try)
+import Control.Monad (forM_)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Base16 qualified as BS16
 import Data.ByteString.Short qualified as SBS
+import Data.Either (isLeft)
 import Data.Maybe (fromJust)
 import Data.Ratio (denominator, numerator, (%))
 import Data.Text (Text)
@@ -14,15 +16,22 @@ import Test.Tasty
 import Test.Tasty.HUnit
 
 import Cardano.Api qualified as Api
+import Cardano.Api.Experimental qualified as Exp
+import Cardano.Api.Experimental.Tx qualified as Exp (TxOut (..))
 import Cardano.Api.Ledger qualified as Ledger
+import Cardano.Ledger.Api qualified as Ledger (DijkstraEra)
+import Cardano.Ledger.Core qualified as Ledger (eraProtVerLow)
 
 import Network.GRPC.Common.Protobuf
 
 import Proto.Utxorpc.V1alpha.Cardano.Cardano qualified as PC
 import Proto.Utxorpc.V1alpha.Cardano.Cardano_Fields qualified as PCF
+import Proto.Utxorpc.V1alpha.Query.Query qualified as PQ
+import Proto.Utxorpc.V1alpha.Query.Query_Fields qualified as PQF
 
 import GeniusYield.Providers.Common (GYProviderException (..))
 import GeniusYield.Providers.UtxoRpc
+import GeniusYield.Transaction.BodyContent (txOutToExp)
 import GeniusYield.Types
 
 utxoRpcProviderTests :: TestTree
@@ -262,8 +271,49 @@ txOutputTests =
               , utxoOutDatum = GYOutDatumNone
               , utxoRefScript = Just $ GYPlutusScript $ scriptFromSerialisedScript @'PlutusV2 $ SBS.toShort mockScriptBytes
               }
+    , testCase "A simple script with a guard comes from the bytes of the output" $ do
+        -- The guard has no value in the answer, or is left out of its list.
+        let unknown = defMessage :: PC.NativeScript
+            incomplete = mkNative $ PC.NativeScript'ScriptAll $ defMessage & PCF.items .~ [mockPubkeyNativeScript]
+        forM_ [Just unknown, Just incomplete, Nothing] $ \parsed ->
+          (utxoRefScript <$> convertUtxoData (mkItem (serialised $ GYSimpleScript guarded) parsed))
+            @?= Right (Just $ GYSimpleScript guarded)
+    , testCase "Without the bytes, a script with a guard is an error" $
+        assertBool "It has no script" $
+          isLeft $
+            convertUtxoData $
+              mkItem mempty $
+                Just defMessage
+    , testCase "Other scripts still come from the answer" $ do
+        convertUtxoData (mkItem mempty $ Just mockPubkeyNativeScript) @?= convertTxOutput mockTxOutRef (mkTxOutput 0 [] Nothing $ Just $ native mockPubkeyNativeScript)
+        let plutus = defMessage & PCF.maybe'script .~ Just (PC.Script'PlutusV4 mockScriptBytes)
+        (utxoRefScript <$> convertUtxoData (mkItemWith (serialised $ GYPlutusScript $ scriptFromSerialisedScript @'PlutusV4 $ SBS.toShort mockScriptBytes) $ Just plutus))
+          @?= Right (Just $ GYPlutusScript $ scriptFromSerialisedScript @'PlutusV4 $ SBS.toShort mockScriptBytes)
     ]
  where
+  guarded = RequireAllOf [RequireGuard $ GYPaymentCredentialByKey "966e394a544f242081e41d1965137b1bb412ac230d40ed5407821c37", RequireTimeAfter $ slotFromApi 7]
+
+  mkNative v = defMessage & PCF.maybe'nativeScript .~ Just v
+  native v = defMessage & PCF.maybe'script .~ Just (PC.Script'Native v)
+
+  mkItem bytes = mkItemWith bytes . fmap native
+
+  mkItemWith :: ByteString -> Maybe PC.Script -> PQ.AnyUtxoData
+  mkItemWith bytes script =
+    defMessage
+      & PQF.nativeBytes
+      .~ bytes
+      & PQF.txoRef
+      .~ convertTxOutRef mockTxOutRef
+      & PQF.maybe'parsedState
+      .~ Just (PQ.AnyUtxoData'Cardano $ mkTxOutput 0 [] Nothing script)
+
+  serialised :: GYAnyScript -> ByteString
+  serialised script =
+    case txOutToExp @Exp.DijkstraEra $ (mkGYTxOutNoDatum mockAddress $ valueFromLovelace 2_000_000) {gyTxOutRefS = Just script} of
+      Just (Exp.TxOut out, _) -> Ledger.serialize' (Ledger.eraProtVerLow @Ledger.DijkstraEra) out
+      Nothing -> error "absurd: the Dijkstra era has all scripts"
+
   mkTxOutput :: Integer -> [PC.Multiasset] -> Maybe PC.Datum -> Maybe PC.Script -> PC.TxOutput
   mkTxOutput lovelace multiassets mDatum mScript =
     defMessage

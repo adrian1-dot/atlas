@@ -26,6 +26,7 @@ module GeniusYield.Providers.UtxoRpc (
   convertTxOutRef,
   convertTxoRef,
   convertTxOutput,
+  convertUtxoData,
   convertDatum,
   allPages,
   convertScript,
@@ -111,10 +112,15 @@ import Proto.Utxorpc.V1alpha.Submit.Submit_Fields qualified as Submit_Fields
 
 import Cardano.Api.Ledger qualified as Api.L
 import Cardano.Api.Ledger qualified as Ledger
+import Cardano.Ledger.Api (referenceScriptTxOutL)
+import Cardano.Ledger.Api qualified as Ledger (DijkstraEra)
+import Cardano.Ledger.BaseTypes (strictMaybeToMaybe)
+import Cardano.Ledger.Binary qualified as CBOR (decodeFull')
 import Cardano.Ledger.Conway.PParams (
   ConwayPParams (..),
   THKD (..),
  )
+import Cardano.Ledger.Core (eraProtVerLow)
 import Data.Ratio ((%))
 
 import Proto.Utxorpc.V1alpha.Cardano.Cardano qualified as ProtoCardano
@@ -1327,7 +1333,7 @@ utxoRpcReadUtxos provider uc refs = do
   let responseItems =
         getProto response ^. Query_Fields.items
 
-  case traverse convertItem responseItems of
+  case traverse convertUtxoData responseItems of
     Left err ->
       throwInvalid $ "readUtxos conversion failed: " <> err
     Right converted ->
@@ -1338,27 +1344,6 @@ utxoRpcReadUtxos provider uc refs = do
     defMessage
       & keys
       .~ map convertTxOutRef refs
-
-  convertItem :: AnyUtxoData -> Either String GYUTxO
-  convertItem item = do
-    txoRef <-
-      maybe
-        (Left "UTxO-RPC response item has no txo_ref")
-        Right
-        (item ^. maybe'txoRef)
-
-    ref <-
-      convertTxoRef txoRef
-
-    parsedState <-
-      maybe
-        (Left "UTxO-RPC response item has no parsed_state")
-        Right
-        (item ^. maybe'parsedState)
-
-    case parsedState of
-      AnyUtxoData'Cardano txOutput ->
-        convertTxOutput ref txOutput
 
 utxoRpcReadUtxoAtTxOutRef ::
   UtxoRpc ->
@@ -1534,6 +1519,28 @@ convertTxOutput ref txOutput = do
       , utxoRefScript = refScript
       }
 
+{- | A UTxO of a response.
+
+UTxO-RPC v1alpha has no field for the guards of simple scripts. So a simple script is read from the bytes of the output, if the server sends them.
+-}
+convertUtxoData :: AnyUtxoData -> Either String GYUTxO
+convertUtxoData item = do
+  txoRef <- maybe (Left "UTxO-RPC item has no txo_ref") Right (item ^. maybe'txoRef)
+  ref <- convertTxoRef txoRef
+  parsedState <- maybe (Left "UTxO-RPC item has no parsed_state") Right (item ^. maybe'parsedState)
+  case parsedState of
+    AnyUtxoData'Cardano txOutput -> case simpleScriptFromOutput (item ^. nativeBytes) of
+      Nothing -> convertTxOutput ref txOutput
+      Just script -> (\utxo -> utxo {utxoRefScript = Just $ GYSimpleScript script}) <$> convertTxOutput ref (txOutput & maybe'script .~ Nothing)
+
+-- | The simple script that a serialised output has as reference script. The Dijkstra era also reads the outputs of earlier eras.
+simpleScriptFromOutput :: ByteString -> Maybe GYSimpleScript
+simpleScriptFromOutput bytes = do
+  out <- either (const Nothing) Just $ CBOR.decodeFull' @(Ledger.TxOut Ledger.DijkstraEra) (eraProtVerLow @Ledger.DijkstraEra) bytes
+  script <- strictMaybeToMaybe $ out ^. referenceScriptTxOutL
+  GYSimpleScript simple <- someScriptFromReferenceApi $ Api.scriptInEraToRefScript $ Api.fromShelleyBasedScript Api.ShelleyBasedEraDijkstra script
+  pure simple
+
 --------------------------------------------------------------------------------
 -- Datum conversion
 --------------------------------------------------------------------------------
@@ -1612,7 +1619,7 @@ convertNativeScript :: NativeScript -> Either String GYSimpleScript
 convertNativeScript nativeScript = do
   nativeScript' <-
     maybe
-      (Left "UTxO-RPC native script has no native_script value. It may have a guard, which UTxO-RPC v1alpha does not know")
+      (Left "UTxO-RPC native script has no native_script value. It may have a guard, which UTxO-RPC v1alpha does not know, and the server did not send the bytes of the output")
       Right
       (nativeScript ^. maybe'nativeScript)
 
@@ -1681,7 +1688,7 @@ utxoRpcSearchUtxos provider uc pattern' = do
           (Proto $ request & Query_Fields.startToken .~ token)
     pure (getProto response ^. Query_Fields.items, getProto response ^. Query_Fields.nextToken)
 
-  case traverse convertItem responseItems of
+  case traverse convertUtxoData responseItems of
     Left err ->
       throwInvalid $
         "searchUtxos conversion failed: "
@@ -1703,27 +1710,6 @@ utxoRpcSearchUtxos provider uc pattern' = do
                     (AnyUtxoPattern'Cardano pattern')
               )
         )
-
-  convertItem :: AnyUtxoData -> Either String GYUTxO
-  convertItem item = do
-    txoRef <-
-      maybe
-        (Left "UTxO-RPC searchUtxos item has no txo_ref")
-        Right
-        (item ^. maybe'txoRef)
-
-    ref <-
-      convertTxoRef txoRef
-
-    parsedState <-
-      maybe
-        (Left "UTxO-RPC searchUtxos item has no parsed_state")
-        Right
-        (item ^. maybe'parsedState)
-
-    case parsedState of
-      AnyUtxoData'Cardano txOutput ->
-        convertTxOutput ref txOutput
 
 utxoRpcQueryAddress ::
   UtxoRpc ->
