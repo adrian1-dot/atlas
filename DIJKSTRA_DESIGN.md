@@ -37,7 +37,7 @@ Two of them were wrong on a network that has forked, whatever we write: `queryCo
 `GYTx` and `GYTxBody` stay plain types that carry their era. It uses the two patterns that the library already has:
 
 - **The format is a runtime value, like in the move from Babbage to Conway.** `GYEra = GYConway | GYDijkstra` comes back as a field of `GYTxExtraConfiguration`, Conway by default. It can go again once every network has forked.
-- **Features are bound to a Plutus version in the types, like votes and proposals to V3.** Guards, direct deposits and balance checks need `VersionIsGreaterOrEqual v 'PlutusV4`, so they can not be combined with a V1 to V3 script.
+- **Features are bound to a Plutus version in the types, like votes and proposals to V3.** Guards, direct deposits, balance checks and nested transactions need `VersionIsGreaterOrEqual v 'PlutusV4`, so they can not be combined with a V1 to V3 script.
 
 The version `v` of a skeleton can not choose the format: it is only a minimum, so a `'PlutusV2` skeleton may have V4 scripts too.
 
@@ -67,11 +67,12 @@ A transaction can carry other, already signed transactions. The network accepts 
 
 ### What the ledger does
 
-- Only the sum has to balance, not each transaction. If the outer transaction runs a Plutus V1 to V3 script, it has to balance without the others too (`ValueNotConservedInLegacyMode`).
+- Only the sum has to balance, not each transaction.
 - Inner transactions have no fee, no collateral and no transactions of their own. The outer one pays the fee and the collateral for all.
 - Every inner transaction needs at least one input of its own.
 - Every input must exist before the whole bundle, so one part can not spend an output of another part. Two parts can not spend the same output.
-- Inner transactions run Plutus V4 and simple scripts only. The outer one may run V1 to V3.
+- Inner transactions run Plutus V4 and simple scripts only (`UnsupportedScriptInSubTx`).
+- Whether the outer one may run V1 to V3 is unclear. CIP-0118 says in "New version" that a transaction with inner ones can not, and describes in "Using older PlutusV1 - PlutusV3 scripts" a special mode in which it can. The ledger implements that mode. We take the strict reading: V4 only.
 - An inner transaction can name guards that the outer one must have (`requiredTopLevelGuards`): with a datum for a Plutus script, without one for a key or a simple script.
 - A script may be in the witnesses only if no part of the bundle carries it as a reference script.
 - The outer transaction can have conditions on account balances before the bundle (`startingAccountBalanceIntervals`).
@@ -82,7 +83,7 @@ A transaction can carry other, already signed transactions. The network accepts 
 
 - `GYSubTxBody` and `GYSubTx` (signed), with CBOR and hex functions. They are not a `GYTx`, because they can not be submitted alone.
 - `buildSubTxBody given wanted skeleton`: `given` is what the inner transaction leaves over for the others, and `wanted` is what it lacks. Coin selection and change work as usual, as if there were one more output with `given` and one more input with `wanted`. With both empty, it balances on its own, and the outer transaction only pays the fee. It always selects at least one real input.
-- `mustHaveSubTx :: GYSubTx -> GYTxSkeleton v`. It has its own field in the skeleton, outside `GYTxDijkstraFeatures`, because a skeleton for V1 to V3 may use it. The balancing of the outer transaction then covers what the inner ones give and want. If the outer transaction runs a V1 to V3 script, only inner transactions that balance on their own work, and anything else is a build error.
+- `mustHaveSubTx :: GYSubTx -> GYTxSkeleton v`, for V4 skeletons. The balancing of the outer transaction then covers what the inner ones give and want.
 - `mustHaveTopLevelGuard` for inner transactions and `mustHaveStartingAccountBalance` for outer ones, both for V4 skeletons.
 - `obtainTxBodyContentBuildTx` keeps finished inner transactions as they are.
 
