@@ -2,15 +2,26 @@
 
 module GeniusYield.Test.Unified.BetRef.Operations (
   mkScript,
-  mkBetRefValidator,
+  BetRef (..),
+  betRefV2,
+  betRefV3,
+  betRefV4,
+  buildBetTx,
+  submitBetTx,
+  mustBeRefused,
   betRefAddress,
   placeBet,
   takeBets,
 ) where
 
+import Data.ByteString (ByteString)
+import Data.Default (def)
 import Data.FileEmbed
+import Data.List (isInfixOf)
 import GeniusYield.Imports
 import GeniusYield.OnChain.BetRef.Types
+import GeniusYield.Test.Utils (mustFailWith)
+import GeniusYield.Transaction.Common (GYTxExtraConfiguration (..))
 import GeniusYield.TxBuilder
 import GeniusYield.Types
 
@@ -19,6 +30,7 @@ a script that is ready to be deployed.
 -}
 mkScript ::
   GYTxQueryMonad m =>
+  BetRef v ->
   -- | How many slots betting should be open
   Integer ->
   -- | How many slots should pass before oracle reveals answer
@@ -27,8 +39,8 @@ mkScript ::
   GYPubKeyHash ->
   -- | Bet step value
   GYValue ->
-  m (BetRefParams, GYScript PlutusV2)
-mkScript betUntil betReveal oraclePkh betStep = do
+  m (BetRefParams, GYScript v)
+mkScript betRef betUntil betReveal oraclePkh betStep = do
   currSlot <- slotToInteger <$> slotOfCurrentBlock
   -- Calculate params for the script
   let betUntil' = slotFromApi $ fromInteger $ currSlot + betUntil
@@ -38,29 +50,60 @@ mkScript betUntil betReveal oraclePkh betStep = do
   let params =
         BetRefParams
           (pubKeyHashToPlutus oraclePkh)
-          (timeToPlutus betUntilTime)
+          -- The last millisecond before the slot, so that a transaction can last until the slot starts, and not longer.
+          (timeToPlutus betUntilTime - 1)
           (timeToPlutus betRevealTime)
           (valueToPlutus betStep)
   gyLogDebug' "" $ printf "Parameters: %s" (show params)
-  pure (params, validatorToScript $ mkBetRefValidator params)
+  pure (params, brValidator betRef params)
+
+-- | The bet in one version of Plutus, and the format that its transactions have.
+data BetRef v = BetRef
+  { brValidator :: !(BetRefParams -> GYScript v)
+  , brFormat :: !GYEra
+  , brSaysWhy :: !Bool
+  -- ^ Whether the script says why it refuses a transaction. The compiled one for Plutus V2 does not.
+  }
+
+betRefV2 :: BetRef PlutusV2
+betRefV2 = BetRef (validatorFrom $(makeRelativeToProject "./data/compiled-scripts/bet-ref-validator.bp" >>= embedFile)) GYConway False
+
+betRefV3 :: GYEra -> BetRef PlutusV3
+betRefV3 era = BetRef (validatorFrom $(makeRelativeToProject "./data/compiled-scripts/bet-ref-validator-v3.bp" >>= embedFile)) era True
+
+betRefV4 :: BetRef PlutusV4
+betRefV4 = BetRef (validatorFrom $(makeRelativeToProject "./data/compiled-scripts/bet-ref-validator-v4.bp" >>= embedFile)) GYDijkstra True
+
+-- | Must fail because a script refuses the transaction for this reason, and not because it can not run at all.
+mustBeRefused :: GYTxGameMonad m => BetRef v -> String -> m a -> m ()
+mustBeRefused BetRef {brSaysWhy} reason = mustFailWith $ \case
+  GYBuildTxException e@GYBuildTxBodyErrorAutoBalance {} -> all (`isInfixOf` show e) $ "terminated because of an error" : [reason | brSaysWhy]
+  _anyOther -> False
 
 -- | Validator in question, obtained after giving required parameters.
-mkBetRefValidator :: BetRefParams -> GYScript PlutusV2
-mkBetRefValidator brp =
-  let fileBS = $(makeRelativeToProject "./data/compiled-scripts/bet-ref-validator.bp" >>= embedFile)
-   in case extractBlueprintValidator fileBS of
-        Left e -> error $ "unable to read bet-ref validator, " <> e
-        Right s -> applyParam s brp
+validatorFrom :: SingPlutusVersionI v => ByteString -> BetRefParams -> GYScript v
+validatorFrom blueprint brp = case extractBlueprintValidator blueprint of
+  Left e -> error $ "unable to read bet-ref validator, " <> e
+  Right s -> applyParam s brp
+
+-- | Builds a transaction in the format of the bet.
+buildBetTx :: GYTxBuilderMonad m => BetRef v -> GYTxSkeleton v -> m GYTxBody
+buildBetTx BetRef {brFormat} = buildTxBodyWithExtraConfiguration def {gytxecEra = brFormat}
+
+-- | Builds a transaction in the format of the bet, and submits it.
+submitBetTx :: GYTxMonad m => BetRef v -> GYTxSkeleton v -> m GYTxId
+submitBetTx betRef skeleton = buildBetTx betRef skeleton >>= signAndSubmitConfirmed
 
 -- | Address of the validator, given params.
-betRefAddress :: (HasCallStack, GYTxQueryMonad m) => BetRefParams -> m GYAddress
-betRefAddress brp = scriptAddress $ mkBetRefValidator brp
+betRefAddress :: (HasCallStack, GYTxQueryMonad m) => BetRef v -> BetRefParams -> m GYAddress
+betRefAddress betRef brp = scriptAddress $ brValidator betRef brp
 
 -- | Operation to place bet.
 placeBet ::
-  (HasCallStack, GYTxQueryMonad m) =>
+  (HasCallStack, GYTxQueryMonad m, VersionIsGreaterOrEqual v v) =>
   -- | Reference Script.
   GYTxOutRef ->
+  BetRef v ->
   -- | Validator Params.
   BetRefParams ->
   -- | Guess.
@@ -71,13 +114,13 @@ placeBet ::
   GYAddress ->
   -- | Reference to previous bets UTxO (if any).
   Maybe GYTxOutRef ->
-  m (GYTxSkeleton 'PlutusV2)
-placeBet refScript brp guess bet ownAddr mPreviousBetsUtxoRef = do
+  m (GYTxSkeleton v)
+placeBet refScript betRef brp guess bet ownAddr mPreviousBetsUtxoRef = do
   gyLogDebug' "" $ printf "ownAddr: %s" (show ownAddr)
   gyLogDebug' "" $ printf "refOut: %s" (show mPreviousBetsUtxoRef)
 
   pkh <- addressToPubKeyHash' ownAddr
-  betAddr <- betRefAddress brp
+  betAddr <- betRefAddress betRef brp
   case mPreviousBetsUtxoRef of
     -- This is the first bet.
     Nothing -> do
@@ -102,7 +145,7 @@ placeBet refScript brp guess bet ownAddr mPreviousBetsUtxoRef = do
       currSlot <- slotOfCurrentBlock
       let invalidAfter = min betUntilSlot $ unsafeAdvanceSlot currSlot 200
       return $
-        input brp refScript previousBetsUtxoRef dat (Bet guess)
+        input betRef brp refScript previousBetsUtxoRef dat (Bet guess)
           <> mustHaveOutput
             GYTxOut
               { gyTxOutAddress = betAddr
@@ -119,9 +162,10 @@ placeBet refScript brp guess bet ownAddr mPreviousBetsUtxoRef = do
 
 -- | Operation to take UTxO corresponding to previous bets.
 takeBets ::
-  (HasCallStack, GYTxQueryMonad m) =>
+  (HasCallStack, GYTxQueryMonad m, VersionIsGreaterOrEqual v v) =>
   -- | Reference Script.
   GYTxOutRef ->
+  BetRef v ->
   -- | Validator params.
   BetRefParams ->
   -- | Script UTxO to consume.
@@ -130,27 +174,27 @@ takeBets ::
   GYAddress ->
   -- | Oracle reference input.
   GYTxOutRef ->
-  m (GYTxSkeleton 'PlutusV2)
-takeBets refScript brp previousBetsUtxoRef ownAddr oracleRefInput = do
+  m (GYTxSkeleton v)
+takeBets refScript betRef brp previousBetsUtxoRef ownAddr oracleRefInput = do
   pkh <- addressToPubKeyHash' ownAddr
   previousUtxo <- utxoAtTxOutRef' previousBetsUtxoRef
   (_addr, _previousValue, dat) <- utxoDatum' previousUtxo
   betRevealSlot <- enclosingSlotFromTime' (timeFromPlutus $ brpBetReveal brp)
   return $
-    input brp refScript previousBetsUtxoRef dat Take
+    input betRef brp refScript previousBetsUtxoRef dat Take
       <> isInvalidBefore betRevealSlot
       <> mustHaveRefInput oracleRefInput
       <> mustBeSignedBy pkh
 
 -- | Utility function to consume script UTxO.
-input :: BetRefParams -> GYTxOutRef -> GYTxOutRef -> BetRefDatum -> BetRefAction -> GYTxSkeleton 'PlutusV2
-input brp refScript inputRef dat red =
+input :: VersionIsGreaterOrEqual v v => BetRef v -> BetRefParams -> GYTxOutRef -> GYTxOutRef -> BetRefDatum -> BetRefAction -> GYTxSkeleton v
+input betRef brp refScript inputRef dat red =
   mustHaveInput
     GYTxIn
       { gyTxInTxOutRef = inputRef
       , gyTxInWitness =
           GYTxInWitnessScript
-            (GYBuildPlutusScriptReference refScript $ validatorToScript $ mkBetRefValidator brp)
+            (GYBuildPlutusScriptReference refScript $ brValidator betRef brp)
             (Just $ datumFromPlutusData dat)
             (redeemerFromPlutusData red)
       }

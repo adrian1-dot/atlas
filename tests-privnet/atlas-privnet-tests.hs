@@ -19,6 +19,7 @@ import GeniusYield.Test.Privnet.Examples qualified
 import GeniusYield.Test.Privnet.FeeTracking qualified
 import GeniusYield.Test.Privnet.Gov qualified
 import GeniusYield.Test.Privnet.NestedTxs (nestedTxsTests)
+import GeniusYield.Test.Privnet.PlutusV4 (plutusV4Tests)
 import GeniusYield.Test.Privnet.PlutusVersions
 import GeniusYield.Test.Privnet.RefInput qualified
 import GeniusYield.Test.Privnet.Setup
@@ -94,4 +95,4 @@ main = do
         , GeniusYield.Test.Privnet.Dijkstra.dijkstraTests networkEra setup
         , GeniusYield.Test.Privnet.PlutusVersions.plutusVersionsTests networkEra setup
         ]
-        <> [nestedTxsTests setup | networkEra == GYDijkstra]
+        <> (if networkEra == GYDijkstra then [nestedTxsTests setup, plutusV4Tests setup] else [])

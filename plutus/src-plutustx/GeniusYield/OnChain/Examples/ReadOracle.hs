@@ -12,6 +12,7 @@ module GeniusYield.OnChain.Examples.ReadOracle (
 ) where
 
 import PlutusLedgerApi.V2
+import PlutusTx.List (any, map)
 import PlutusTx.Prelude as PlutusTx
 
 {-# INLINEABLE mkReadOracleValidator #-}

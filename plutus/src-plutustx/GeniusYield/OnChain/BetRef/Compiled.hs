@@ -1,3 +1,5 @@
+{-# OPTIONS_GHC -fplugin-opt Plinth.Plugin:target-version=1.0.0 #-}
+
 {- |
 Module      : GeniusYield.OnChain.Examples.BetRef.Compiled
 Copyright   : (c) 2025 GYELD GMBH

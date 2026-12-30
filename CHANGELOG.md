@@ -18,6 +18,7 @@
 * `GeniusYield.Providers.LiteChainIndex`, `GeniusYield.Providers.Node.AwaitTx` and `GeniusYield.Providers.Node.Query` are exposed, because the private-testnet helpers use them.
 * Private-testnet helpers moved to the public sub-library `atlas-cardano:privnet`, so the main library no longer depends on `cardano-testnet`.
 * Test helpers (`GeniusYield.Test.Utils`, `GeniusYield.Test.FakeCoin`, `GeniusYield.Test.FeeTracker`) moved to the public sub-library `atlas-cardano:testlib`, so the main library no longer depends on `tasty` or the ledger's test packages. `signingKeyToLedgerKeyPair` and `signingKeyFromLedgerKeyPair` are now in its `GeniusYield.Test.KeyPair`; their payment and stake variants are gone, because these work for every kind of key.
+* `addRefScript` in `GeniusYield.Test.Utils` also works for Plutus V4 scripts. It uses the Dijkstra format for them.
 * Removed the `clb` emulator and `GeniusYield.Test.Clb`. `mustFailWith` in `GeniusYield.Test.Utils` replaces its `mustFail`.
 * A transaction output reference with an index above 65535 is now rejected when it is parsed, and `txOutRefFromTuple` throws for one. The ledger does not allow such an index.
 * Removed the provider for the hosted Blockfrost service, which is shutting down: `GYBlockfrost`, its `{ blockfrostKey }` config and `networkIdToProject`. Such a config is now rejected with a message that says what to use instead, unless it has a `blockfrostUrl` too. `GYBlockfrostCustom` still works with any other service that has the Blockfrost API.

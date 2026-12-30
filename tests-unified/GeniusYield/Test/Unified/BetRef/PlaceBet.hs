@@ -41,16 +41,17 @@ betRevealDelta :: Integer
 betRevealDelta = 300
 
 -- | Test suite for a private testnet
-placeBetTests :: Setup -> TestTree
-placeBetTests setup =
+placeBetTests :: VersionIsGreaterOrEqual v v => BetRef v -> Setup -> TestTree
+placeBetTests betRef setup =
   testGroup
     "Place bet"
     [ mkPrivnetTestFor_ "Simple tx" simpleTxTest
-    , mkPrivnetTestFor_ "Placing first bet" firstBetTest'
-    , mkPrivnetTestFor_ "Multiple bets" multipleBetsTest
+    , mkPrivnetTestFor_ "Placing first bet" $ firstBetTest' betRef
+    , mkPrivnetTestFor_ "Multiple bets" $ multipleBetsTest betRef
     , mkPrivnetTestFor' "Multiple bets - too small step" GYDebug setup $
-        mustFailWith (\case GYBuildTxException GYBuildTxBodyErrorAutoBalance {} -> True; _ -> False)
-          . failingMultipleBetsTest
+        mustBeRefused betRef "The current bet must be more than the previous bet"
+          . failingMultipleBetsTest betRef
+    , mkPrivnetTestFor_ "A bet that can come too late" $ lateBetTest betRef
     ]
  where
   mkPrivnetTestFor_ = flip mkPrivnetTestFor setup
@@ -100,9 +101,10 @@ mkTrivialTx = do
 
 -- | Run to call the `placeBet` operation.
 runPlaceBet ::
-  GYTxGameMonad m =>
+  (VersionIsGreaterOrEqual v v, GYTxGameMonad m) =>
   -- | Script output reference
   GYTxOutRef ->
+  BetRef v ->
   -- | Parameters
   BetRefParams ->
   -- | Bet guess
@@ -114,7 +116,7 @@ runPlaceBet ::
   -- | User that plays bet
   User ->
   m GYTxId
-runPlaceBet refScript brp guess bet mPrevBets user = do
+runPlaceBet refScript betRef brp guess bet mPrevBets user = do
   gyLogDebug' "" $
     printf
       "placing a bet with guess %s and value %s"
@@ -127,12 +129,13 @@ runPlaceBet refScript brp guess bet mPrevBets user = do
         pure
         $ listToMaybe <$> ownAddresses
     -- Call the operation
-    skeleton <- placeBet refScript brp guess bet addr mPrevBets
-    buildTxBody skeleton >>= signAndSubmitConfirmed
+    skeleton <- placeBet refScript betRef brp guess bet addr mPrevBets
+    submitBetTx betRef skeleton
 
-firstBetTest' :: GYTxGameMonad m => TestInfo -> m ()
-firstBetTest' =
+firstBetTest' :: (VersionIsGreaterOrEqual v v, GYTxGameMonad m) => BetRef v -> TestInfo -> m ()
+firstBetTest' betRef =
   firstBetTest
+    betRef
     betUntilDelta
     betRevealDelta
     (valueFromLovelace 200_000_000)
@@ -141,7 +144,8 @@ firstBetTest' =
 
 -- | Test for placing the first bet.
 firstBetTest ::
-  GYTxGameMonad m =>
+  (VersionIsGreaterOrEqual v v, GYTxGameMonad m) =>
+  BetRef v ->
   Integer ->
   Integer ->
   GYValue ->
@@ -149,10 +153,10 @@ firstBetTest ::
   GYValue ->
   TestInfo ->
   m ()
-firstBetTest betUntil betReveal betStep dat bet (testWallets -> ws@Wallets {w1}) = do
-  (brp, refScript) <- runDeployScript betUntil betReveal betStep ws
+firstBetTest betRef betUntil betReveal betStep dat bet (testWallets -> ws@Wallets {w1}) = do
+  (brp, refScript) <- runDeployScript betRef betUntil betReveal betStep ws
   withWalletBalancesCheckSimple [w1 := valueNegate bet] $ do
-    void $ runPlaceBet refScript brp dat bet Nothing w1
+    void $ runPlaceBet refScript betRef brp dat bet Nothing w1
 
 -- -----------------------------------------------------------------------------
 -- Multiple bets
@@ -164,9 +168,10 @@ type Wallet = Wallets -> User
 -- This type represent a bet made by a wallet
 type Bet = (Wallet, OracleAnswerDatum, GYValue)
 
-multipleBetsTest :: GYTxGameMonad m => TestInfo -> m ()
-multipleBetsTest TestInfo {..} =
+multipleBetsTest :: (VersionIsGreaterOrEqual v v, GYTxGameMonad m) => BetRef v -> TestInfo -> m ()
+multipleBetsTest betRef TestInfo {..} =
   mkMultipleBetsTest
+    betRef
     betUntilDelta
     betRevealDelta
     (valueFromLovelace 10_000_000)
@@ -183,9 +188,10 @@ multipleBetsTest TestInfo {..} =
     ]
     testWallets
 
-failingMultipleBetsTest :: GYTxGameMonad m => TestInfo -> m ()
-failingMultipleBetsTest TestInfo {..} =
+failingMultipleBetsTest :: (VersionIsGreaterOrEqual v v, GYTxGameMonad m) => BetRef v -> TestInfo -> m ()
+failingMultipleBetsTest betRef TestInfo {..} =
   mkMultipleBetsTest
+    betRef
     betUntilDelta
     betRevealDelta
     (valueFromLovelace 10_000_000)
@@ -202,9 +208,23 @@ failingMultipleBetsTest TestInfo {..} =
     ]
     testWallets
 
+-- | A transaction that is only valid while betting is open can be built, but not one that is valid for one slot more.
+lateBetTest :: (VersionIsGreaterOrEqual v v, GYTxGameMonad m) => BetRef v -> TestInfo -> m ()
+lateBetTest betRef TestInfo {testWallets = ws@Wallets {w2 = user}} = do
+  (brp, refScript) <- runDeployScript betRef 100 betRevealDelta (valueFromLovelace 10_000_000) ws
+  runMultipleBets betRef brp refScript [(w1, OracleAnswerDatum 1, valueFromLovelace 10_000_000)] ws
+  betRefAddr <- betRefAddress betRef brp
+  GYUTxO {utxoRef} <- head . utxosToList <$> utxosAtAddress betRefAddr Nothing
+  skeleton <- placeBet refScript betRef brp (OracleAnswerDatum 2) (valueFromLovelace 20_000_000) (userAddr user) $ Just utxoRef
+  lastSlot <- enclosingSlotFromTime' . timeFromPlutus $ brpBetUntil brp
+  let validUntil n = asUser user $ buildBetTx betRef skeleton {gytxInvalidAfter = Just $ unsafeAdvanceSlot lastSlot n}
+  void $ validUntil 1
+  mustBeRefused betRef "Must be before `BetUntil` time" $ validUntil 2
+
 -- | Makes a test case for placing multiple bets.
 mkMultipleBetsTest ::
-  GYTxGameMonad m =>
+  (VersionIsGreaterOrEqual v v, GYTxGameMonad m) =>
+  BetRef v ->
   -- | Number of slots for betting
   Integer ->
   -- | Number of slots for revealing
@@ -216,14 +236,14 @@ mkMultipleBetsTest ::
   -- | Wallets available
   Wallets ->
   m ()
-mkMultipleBetsTest betUntil betReveal betStep bets ws = do
+mkMultipleBetsTest betRef betUntil betReveal betStep bets ws = do
   -- Deploy script
-  (brp, refScript) <- runDeployScript betUntil betReveal betStep ws
+  (brp, refScript) <- runDeployScript betRef betUntil betReveal betStep ws
   -- Get the balance
   balanceBefore <- getBalance
   gyLogDebug' "" $ printf "balanceBeforeAllTheseOps: %s" (mconcat balanceBefore)
   -- Run operations
-  runMultipleBets brp refScript bets ws
+  runMultipleBets betRef brp refScript bets ws
   -- Get the balance again
   balanceAfter <- getBalance
   gyLogDebug' "" $ printf "balanceAfterAllTheseOps: %s" (mconcat balanceAfter)
@@ -294,29 +314,30 @@ mkMultipleBetsTest betUntil betReveal betStep bets ws = do
 
 -- | Runner for multiple bets.
 runMultipleBets ::
-  GYTxGameMonad m =>
+  (VersionIsGreaterOrEqual v v, GYTxGameMonad m) =>
+  BetRef v ->
   BetRefParams ->
   -- | Reference script
   GYTxOutRef ->
   [Bet] ->
   Wallets ->
   m ()
-runMultipleBets brp refScript bets ws = go bets True
+runMultipleBets betRef brp refScript bets ws = go bets True
  where
   go [] _ = return ()
   go ((getWallet, dat, bet) : remBets) isFirst = do
     if isFirst
       then do
         gyLogInfo' "" "placing the first bet"
-        void $ runPlaceBet refScript brp dat bet Nothing (getWallet ws)
+        void $ runPlaceBet refScript betRef brp dat bet Nothing (getWallet ws)
         go remBets False
       else do
         gyLogInfo' "" "placing a next bet"
         -- need to get previous bet utxo
-        betRefAddr <- betRefAddress brp
+        betRefAddr <- betRefAddress betRef brp
         GYUTxO {utxoRef} <- head . utxosToList <$> utxosAtAddress betRefAddr Nothing
         gyLogDebug' "" $ printf "previous bet utxo: %s" utxoRef
-        void $ runPlaceBet refScript brp dat bet (Just utxoRef) (getWallet ws)
+        void $ runPlaceBet refScript betRef brp dat bet (Just utxoRef) (getWallet ws)
         go remBets False
 
 -- -----------------------------------------------------------------------------
@@ -326,6 +347,7 @@ runMultipleBets brp refScript bets ws = go bets True
 -- | Runner to build and submit a transaction that deploys the reference script.
 runDeployScript ::
   GYTxGameMonad m =>
+  BetRef v ->
   -- | Bet Until slot
   Integer ->
   -- | Bet Reveal slot
@@ -334,8 +356,8 @@ runDeployScript ::
   GYValue ->
   Wallets ->
   m (BetRefParams, GYTxOutRef)
-runDeployScript betUntil betReveal betStep ws = do
-  (params, script) <- mkScript betUntil betReveal (userPkh $ oracle ws) betStep
+runDeployScript betRef betUntil betReveal betStep ws = do
+  (params, script) <- mkScript betRef betUntil betReveal (userPkh $ oracle ws) betStep
   asUser (admin ws) $ do
     let sAddr = userAddr (holder ws)
     gyLogDebug' "" $ printf "Ref script storage addr: %s" (show sAddr)

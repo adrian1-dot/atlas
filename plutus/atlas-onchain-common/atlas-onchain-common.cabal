@@ -51,6 +51,17 @@ common common
 library
   import: common
   hs-source-dirs: src
+  -- As in @atlas-onchain@, so that its scripts can use these types.
+  ghc-options:
+    -fno-ignore-interface-pragmas
+    -fno-omit-interface-pragmas
+    -fno-full-laziness
+    -fno-spec-constr
+    -fno-specialise
+    -fno-strictness
+    -fno-unbox-strict-fields
+    -fno-unbox-small-strict-fields
+
   exposed-modules:
     GeniusYield.OnChain.BetRef.Types
     GeniusYield.OnChain.GuessRefInputDatum.Types

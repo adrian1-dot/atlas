@@ -35,6 +35,7 @@ module GeniusYield.Test.Utils (
 
 import Control.Monad.Except (ExceptT, runExceptT, tryError)
 import Control.Monad.Random
+import Data.Default (def)
 import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
 
@@ -45,6 +46,7 @@ import Test.Tasty.Runners qualified as Tasty
 import GeniusYield.HTTP.Errors
 import GeniusYield.Imports
 import GeniusYield.Test.FakeCoin
+import GeniusYield.Transaction.Common (GYTxExtraConfiguration (..))
 import GeniusYield.TxBuilder
 import GeniusYield.Types
 
@@ -304,7 +306,7 @@ addRefScript addr sc =
     maybeToEager $ Map.lookup (GYPlutusScript sc) refs
     txBody <-
       lift $
-        buildTxBody $
+        buildTxBodyWithExtraConfiguration def {gytxecEra = format} $
           mustHaveOutput @v
             GYTxOut
               { gyTxOutAddress = addr
@@ -316,6 +318,10 @@ addRefScript addr sc =
     maybeToEager . Map.lookup (GYPlutusScript sc) $ findRefScriptsInBody txBody
  where
   absurdError = someBackendError "Shouldn't happen: no ref in body"
+  -- The Conway format can not have a Plutus V4 script.
+  format = case scriptVersion sc of
+    SingPlutusV4 -> GYDijkstra
+    _older -> GYConway
 
 -- | Adds an input (whose datum we'll refer later) and returns the reference to it.
 addRefInput ::
