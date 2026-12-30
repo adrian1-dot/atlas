@@ -81,13 +81,13 @@ adaOnlyUTxOPure = Map.toList . mapMaybeUTxOs (valueIsPositiveAda . utxoValue)
     _ -> Nothing
 
 {- | Calculate how much balance is the given transaction
-is moving to given pubkeyhash address(es).
+is moving to given pubkeyhash address(es). This includes the inner transactions that it carries.
 -}
 getTxBalance :: GYTxQueryMonad m => GYPubKeyHash -> GYTx -> m GYValue
 getTxBalance pkh tx = do
   let body = getTxBody tx
-      outValue = foldMapUTxOs f $ txBodyUTxOs body
-  utxos <- utxosAtTxOutRefs $ txBodyTxIns body
+      outValue = foldMapUTxOs f $ txBodyAllUTxOs body
+  utxos <- utxosAtTxOutRefs $ txBodyAllTxIns body
   let inValue = foldMapUTxOs f utxos
   return $ outValue `valueMinus` inValue
  where

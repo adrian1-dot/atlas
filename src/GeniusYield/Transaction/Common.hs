@@ -98,6 +98,8 @@ uniqueGuards = nubBy ((==) `on` mintingPolicyIdFromWitness . fst)
 
 This is fully balanced _except_ potentially missing an ada change output, and missing the exact fee.
 Both of these will be set by 'GeniusYield.Transaction.finalizeGYBalancedTx'.
+
+Before coin selection, it also stands for what a skeleton says: without added inputs, change and collateral.
 -}
 data GYBalancedTx v = GYBalancedTx
   { gybtxIns :: ![GYTxInDetailed v]

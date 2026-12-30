@@ -67,7 +67,7 @@ A transaction can carry other, already signed transactions. The network accepts 
 - The bundle has to balance, not each transaction in it. So an inner transaction can be an offer, or leave its fee and minimum ada to others.
 - Inner transactions have no fee, no collateral and no transactions of their own. The outer one pays the fee, and provides the collateral for every script. If a script fails, only the collateral is taken.
 - Every transaction needs an input of its own. Every input must exist before the bundle, and only one part can spend it.
-- Scripts are shared: a script in the witnesses, inputs, reference inputs or outputs of one part can be used by all. None may be in the witnesses if a part carries it as a reference script. Datums are not shared, but the outer transaction may have extra ones for the outputs and reference inputs of the inner ones.
+- Scripts are shared: a script in the witnesses, inputs, reference inputs or outputs of one part can be used by all. None may be in the witnesses if a part carries it as a reference script. Datums are not shared, but the outer transaction may have extra ones for the outputs and reference inputs of the inner ones, unless it runs a V1 to V3 script.
 - An inner transaction can name guards that the outer one must have (`requiredTopLevelGuards`): with a datum for a Plutus script, without one for a key or a simple script. Whoever builds the outer transaction adds them, with the redeemers. Only these guards see the whole bundle.
 - Inner transactions run Plutus V4 and simple scripts only.
 - If the outer transaction runs a V1 to V3 script, it has to balance by itself, the inner ones have to balance each other, and the outer one can not use the features that are new in Dijkstra. The CIP says this in "Using older PlutusV1 - PlutusV3 scripts". Its section "New version" excludes such scripts next to inner transactions, but the ledger implements the former, and `Test.Privnet.PlutusVersions` shows that a node accepts it.
@@ -78,7 +78,8 @@ A transaction can carry other, already signed transactions. The network accepts 
 
 - `GYSubTxBody` and `GYSubTx` (signed), with CBOR and hex functions. They are not a `GYTx`, because they can not be submitted alone.
 - `mustHaveSubTx :: GYSubTx -> GYTxSkeleton v`, for every version, see the rules.
-- `buildSubTxBody given wanted skeleton`: `given` is what the inner transaction leaves over for the others, and `wanted` is what it lacks. Coin selection and change work as usual, as if there were one more output with `given` and one more input with `wanted`. We calculate the script budgets, because they are part of what is signed.
+- `buildSubTxBody given wanted skeleton`: `given` is what the inner transaction leaves over for the others, and `wanted` is what it lacks. Coin selection and change work as usual, as if there were one more output with `given` and one more input with `wanted`. We calculate the script budgets, because they are part of what is signed. A script sees the position of its transaction in the bundle. That is not known yet, so the budget is the one for the first position.
+- `subTxBalance` shows what an inner transaction leaves over or lacks. The builder pays what is missing without asking, so whoever carries the transaction of someone else should check it.
 - `mustHaveTopLevelGuard` for inner transactions, and `mustHaveStartingAccountBalance` for outer ones.
 - `obtainTxBodyContentBuildTx` keeps inner transactions as they are.
 - The mempool functions count the inputs of inner transactions as spent and list their outputs.

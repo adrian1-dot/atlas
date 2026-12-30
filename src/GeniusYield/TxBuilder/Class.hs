@@ -21,6 +21,9 @@ module GeniusYield.TxBuilder.Class (
   buildTxBody,
   buildTxBodyWithExtraConfiguration,
   buildSubTxBody,
+  buildSubTxBodyWithStrategy,
+  buildSubTxBodyWithExtraConfiguration,
+  subTxBalance,
   buildTxBodyParallel,
   buildTxBodyChaining,
   waitNSlots,
@@ -147,7 +150,7 @@ import GeniusYield.Imports hiding (toList)
 import GeniusYield.Transaction
 import GeniusYield.Transaction.BodyContent
 import GeniusYield.Transaction.Common (GYTxDijkstraFeatures (..), GYTxExtraConfiguration)
-import GeniusYield.Transaction.SubTx (subTxRegistersPool)
+import GeniusYield.Transaction.SubTx (subTxRegisteredPools, subTxsBalance)
 import GeniusYield.TxBuilder.Common
 import GeniusYield.TxBuilder.Errors
 import GeniusYield.TxBuilder.Query.Class
@@ -207,16 +210,21 @@ class (Default (TxBuilderStrategy m), GYTxSpecialQueryMonad m, GYTxUserQueryMona
   --     It has no fee. The first value is what it leaves over for the other transactions of the bundle, the second is what it lacks and gets from them. For example, an offer of a token for 10 ada leaves over the token and has an output with the 10 ada, which it lacks.
   --
   --     Inputs are added and change is returned as in 'buildTxBodyWithStrategy'. Scripts that it needs must come from the skeleton, even if another transaction of the bundle has them too.
-  buildSubTxBodyWithStrategy :: forall v. VersionIsGreaterOrEqual v 'PlutusV4 => TxBuilderStrategy m -> GYValue -> GYValue -> GYTxSkeleton v -> m GYSubTxBody
-  default buildSubTxBodyWithStrategy ::
+  --
+  --     The budgets of its scripts are calculated as if it were the first transaction of the bundle. The mappers of the extra configuration are used, but not its era and its UTxO for fees.
+  --
+  --     __Whoever gets hold of the signed transaction can use it__, until one of its inputs is spent or its validity ends. So set an end with 'isInvalidAfter', and use 'mustHaveTopLevelGuard' to limit who can carry it.
+  buildSubTxBodyWithStrategyAndExtraConfiguration :: forall v. VersionIsGreaterOrEqual v 'PlutusV4 => TxBuilderStrategy m -> GYTxExtraConfiguration v -> GYValue -> GYValue -> GYTxSkeleton v -> m GYSubTxBody
+  default buildSubTxBodyWithStrategyAndExtraConfiguration ::
     forall v.
     (MonadRandom m, TxBuilderStrategy m ~ GYCoinSelectionStrategy) =>
     TxBuilderStrategy m ->
+    GYTxExtraConfiguration v ->
     GYValue ->
     GYValue ->
     GYTxSkeleton v ->
     m GYSubTxBody
-  buildSubTxBodyWithStrategy = buildSubTxBodyWithStrategy'
+  buildSubTxBodyWithStrategyAndExtraConfiguration = buildSubTxBodyWithStrategyAndExtraConfiguration'
 
   -- | A multi 'GYTxSkeleton' builder. The result containing built bodies must be in the same order as the skeletons.
   --
@@ -256,9 +264,17 @@ buildTxBody = buildTxBodyWithStrategy def
 buildTxBodyWithExtraConfiguration :: forall v m. GYTxBuilderMonad m => GYTxExtraConfiguration v -> GYTxSkeleton v -> m GYTxBody
 buildTxBodyWithExtraConfiguration = buildTxBodyWithStrategyAndExtraConfiguration def
 
--- | 'buildSubTxBodyWithStrategy' with the default coin selection strategy.
+-- | 'buildSubTxBodyWithStrategyAndExtraConfiguration' with the default coin selection strategy and no extra configuration. The first value is what the transaction leaves over for the others, the second is what it lacks.
 buildSubTxBody :: forall v m. (GYTxBuilderMonad m, VersionIsGreaterOrEqual v 'PlutusV4) => GYValue -> GYValue -> GYTxSkeleton v -> m GYSubTxBody
 buildSubTxBody = buildSubTxBodyWithStrategy def
+
+-- | 'buildSubTxBodyWithStrategyAndExtraConfiguration' with no extra configuration.
+buildSubTxBodyWithStrategy :: forall v m. (GYTxBuilderMonad m, VersionIsGreaterOrEqual v 'PlutusV4) => TxBuilderStrategy m -> GYValue -> GYValue -> GYTxSkeleton v -> m GYSubTxBody
+buildSubTxBodyWithStrategy cstrat = buildSubTxBodyWithStrategyAndExtraConfiguration cstrat def
+
+-- | 'buildSubTxBodyWithStrategyAndExtraConfiguration' with the default coin selection strategy.
+buildSubTxBodyWithExtraConfiguration :: forall v m. (GYTxBuilderMonad m, VersionIsGreaterOrEqual v 'PlutusV4) => GYTxExtraConfiguration v -> GYValue -> GYValue -> GYTxSkeleton v -> m GYSubTxBody
+buildSubTxBodyWithExtraConfiguration = buildSubTxBodyWithStrategyAndExtraConfiguration def
 
 -- | 'buildTxBodyParallelWithStrategy' with the default coin selection strategy.
 buildTxBodyParallel :: forall v m. GYTxBuilderMonad m => [GYTxSkeleton v] -> m GYTxBuildResult
@@ -451,7 +467,7 @@ instance GYTxBuilderMonad m => GYTxBuilderMonad (RandT g m) where
   buildTxBodyWithStrategyAndExtraConfiguration x ec = lift . buildTxBodyWithStrategyAndExtraConfiguration x ec
   buildTxBodyParallelWithStrategy x = lift . buildTxBodyParallelWithStrategy x
   buildTxBodyChainingWithStrategy x = lift . buildTxBodyChainingWithStrategy x
-  buildSubTxBodyWithStrategy x given wanted = lift . buildSubTxBodyWithStrategy x given wanted
+  buildSubTxBodyWithStrategyAndExtraConfiguration x ec given wanted = lift . buildSubTxBodyWithStrategyAndExtraConfiguration x ec given wanted
 
 instance GYTxMonad m => GYTxMonad (RandT g m) where
   signTxBody = lift . signTxBody
@@ -465,7 +481,7 @@ instance GYTxBuilderMonad m => GYTxBuilderMonad (ReaderT env m) where
   buildTxBodyWithStrategyAndExtraConfiguration x ec = lift . buildTxBodyWithStrategyAndExtraConfiguration x ec
   buildTxBodyParallelWithStrategy x = lift . buildTxBodyParallelWithStrategy x
   buildTxBodyChainingWithStrategy x = lift . buildTxBodyChainingWithStrategy x
-  buildSubTxBodyWithStrategy x given wanted = lift . buildSubTxBodyWithStrategy x given wanted
+  buildSubTxBodyWithStrategyAndExtraConfiguration x ec given wanted = lift . buildSubTxBodyWithStrategyAndExtraConfiguration x ec given wanted
 
 instance GYTxMonad m => GYTxMonad (ReaderT env m) where
   signTxBody = lift . signTxBody
@@ -485,7 +501,7 @@ instance GYTxBuilderMonad m => GYTxBuilderMonad (Strict.StateT s m) where
   buildTxBodyWithStrategyAndExtraConfiguration x ec = lift . buildTxBodyWithStrategyAndExtraConfiguration x ec
   buildTxBodyParallelWithStrategy x = lift . buildTxBodyParallelWithStrategy x
   buildTxBodyChainingWithStrategy x = lift . buildTxBodyChainingWithStrategy x
-  buildSubTxBodyWithStrategy x given wanted = lift . buildSubTxBodyWithStrategy x given wanted
+  buildSubTxBodyWithStrategyAndExtraConfiguration x ec given wanted = lift . buildSubTxBodyWithStrategyAndExtraConfiguration x ec given wanted
 
 instance GYTxMonad m => GYTxMonad (Strict.StateT s m) where
   signTxBody = lift . signTxBody
@@ -499,7 +515,7 @@ instance GYTxBuilderMonad m => GYTxBuilderMonad (Lazy.StateT s m) where
   buildTxBodyWithStrategyAndExtraConfiguration x ec = lift . buildTxBodyWithStrategyAndExtraConfiguration x ec
   buildTxBodyParallelWithStrategy x = lift . buildTxBodyParallelWithStrategy x
   buildTxBodyChainingWithStrategy x = lift . buildTxBodyChainingWithStrategy x
-  buildSubTxBodyWithStrategy x given wanted = lift . buildSubTxBodyWithStrategy x given wanted
+  buildSubTxBodyWithStrategyAndExtraConfiguration x ec given wanted = lift . buildSubTxBodyWithStrategyAndExtraConfiguration x ec given wanted
 
 instance GYTxMonad m => GYTxMonad (Lazy.StateT s m) where
   signTxBody = lift . signTxBody
@@ -513,7 +529,7 @@ instance (GYTxBuilderMonad m, Monoid w) => GYTxBuilderMonad (CPS.WriterT w m) wh
   buildTxBodyWithStrategyAndExtraConfiguration x ec = lift . buildTxBodyWithStrategyAndExtraConfiguration x ec
   buildTxBodyParallelWithStrategy x = lift . buildTxBodyParallelWithStrategy x
   buildTxBodyChainingWithStrategy x = lift . buildTxBodyChainingWithStrategy x
-  buildSubTxBodyWithStrategy x given wanted = lift . buildSubTxBodyWithStrategy x given wanted
+  buildSubTxBodyWithStrategyAndExtraConfiguration x ec given wanted = lift . buildSubTxBodyWithStrategyAndExtraConfiguration x ec given wanted
 
 instance (GYTxMonad m, Monoid w) => GYTxMonad (CPS.WriterT w m) where
   signTxBody = lift . signTxBody
@@ -527,7 +543,7 @@ instance (GYTxBuilderMonad m, Monoid w) => GYTxBuilderMonad (Strict.WriterT w m)
   buildTxBodyWithStrategyAndExtraConfiguration x ec = lift . buildTxBodyWithStrategyAndExtraConfiguration x ec
   buildTxBodyParallelWithStrategy x = lift . buildTxBodyParallelWithStrategy x
   buildTxBodyChainingWithStrategy x = lift . buildTxBodyChainingWithStrategy x
-  buildSubTxBodyWithStrategy x given wanted = lift . buildSubTxBodyWithStrategy x given wanted
+  buildSubTxBodyWithStrategyAndExtraConfiguration x ec given wanted = lift . buildSubTxBodyWithStrategyAndExtraConfiguration x ec given wanted
 
 instance (GYTxMonad m, Monoid w) => GYTxMonad (Strict.WriterT w m) where
   signTxBody = lift . signTxBody
@@ -541,7 +557,7 @@ instance (GYTxBuilderMonad m, Monoid w) => GYTxBuilderMonad (Lazy.WriterT w m) w
   buildTxBodyWithStrategyAndExtraConfiguration x ec = lift . buildTxBodyWithStrategyAndExtraConfiguration x ec
   buildTxBodyParallelWithStrategy x = lift . buildTxBodyParallelWithStrategy x
   buildTxBodyChainingWithStrategy x = lift . buildTxBodyChainingWithStrategy x
-  buildSubTxBodyWithStrategy x given wanted = lift . buildSubTxBodyWithStrategy x given wanted
+  buildSubTxBodyWithStrategyAndExtraConfiguration x ec given wanted = lift . buildSubTxBodyWithStrategyAndExtraConfiguration x ec given wanted
 
 instance (GYTxMonad m, Monoid w) => GYTxMonad (Lazy.WriterT w m) where
   signTxBody = lift . signTxBody
@@ -927,6 +943,10 @@ mustHaveStartingAccountBalance addr range = mustHaveDijkstraFeatures mempty {gyt
 
 {- | Carries another transaction, whose owner has signed it already: the network accepts both or none, see [CIP-0118](https://github.com/cardano-foundation/CIPs/tree/master/CIP-0118). The builder adds what the other transaction lacks and takes what it leaves over. The inner transactions run in the order of the skeleton, before this one.
 
+__You pay whatever the inner transaction lacks__, without a warning, and the fee for its size, its scripts and their budgets. If it comes from someone else, look at 'subTxBalance' before you build, and at 'txBodyFee' before you sign.
+
+If the same inner transaction is there twice, it is carried once, with the signatures of both. Its witnesses lose the scripts that another part of the bundle carries. This does not change what its owner signed.
+
 This transaction must also have the guards that the inner one asks for, see 'subTxTopLevelGuards'. Add a key with 'mustBeSignedBy' and a script with 'mustBeGuardedBy'.
 
 If this transaction runs a Plutus V1 to V3 script, it must balance on its own, and so must the inner transactions together.
@@ -1125,17 +1145,32 @@ poolsFor skeletons
  where
   registersPool skeleton =
     any (\(GYTxCert pb _) -> case pb of GYStakePoolRegistrationCertificatePB _ -> True; _anyOther -> False) (gytxCerts skeleton)
-      || any subTxRegistersPool (gytxSubTxs skeleton)
+      || not (all (null . subTxRegisteredPools) $ gytxSubTxs skeleton)
 
--- | The default implementation of 'buildSubTxBodyWithStrategy'.
-buildSubTxBodyWithStrategy' ::
+{- | What an inner transaction leaves over for the others of its bundle. Negative amounts are what it lacks, and gets from them. This includes deposits, refunds, withdrawals, donations and minted tokens.
+
+Whoever carries the transaction pays what it lacks, so check this before you sign.
+-}
+subTxBalance :: GYTxSpecialQueryMonad m => GYSubTx -> m GYValue
+subTxBalance tx = do
+  pp <- maybe (throwError $ GYBuildTxException GYBuildTxDijkstraParametersMissing) pure . protocolParametersInEra Exp.DijkstraEra =<< protocolParams
+  pools <- poolsFor [mustHaveSubTx tx]
+  utxos <- utxosAtTxOutRefs $ subTxTxIns tx
+  forM_ (subTxTxIns tx) $ \ref -> when (isNothing $ utxosLookup ref utxos) $ throwError $ GYQueryUTxOException $ GYNoUtxoAtRef ref
+  utxosApi <- maybe (throwError $ GYBuildTxException GYBuildTxPlutusV4NotSupported) pure $ utxosToExp @Exp.DijkstraEra utxos
+  let Exp.SignedSubTx ltx = subTxToApi tx
+  pure $ subTxsBalance pp pools utxosApi [ltx]
+
+-- | The default implementation of 'buildSubTxBodyWithStrategyAndExtraConfiguration'.
+buildSubTxBodyWithStrategyAndExtraConfiguration' ::
   (GYTxSpecialQueryMonad m, GYTxUserQueryMonad m, MonadRandom m) =>
   GYCoinSelectionStrategy ->
+  GYTxExtraConfiguration v ->
   GYValue ->
   GYValue ->
   GYTxSkeleton v ->
   m GYSubTxBody
-buildSubTxBodyWithStrategy' cstrat given wanted skeleton = do
+buildSubTxBodyWithStrategyAndExtraConfiguration' cstrat ec given wanted skeleton = do
   ss <- systemStart
   eh <- eraHistory
   pp <- protocolParams
@@ -1143,7 +1178,7 @@ buildSubTxBodyWithStrategy' cstrat given wanted skeleton = do
   collateral <- ownCollateral
   addrs <- ownAddresses
   change <- ownChangeAddress
-  buildSubTxCore ss eh pp ps cstrat addrs change collateral given wanted skeleton >>= either (throwError . GYBuildTxException) pure
+  buildSubTxCore ss eh pp ps cstrat addrs change collateral ec given wanted skeleton >>= either (throwError . GYBuildTxException) pure
 
 -- | Update own utxo set by removing any utxos used up in the given tx.
 updateOwnUtxosParallel :: GYTxBody -> GYUTxOs -> GYUTxOs
@@ -1172,24 +1207,25 @@ obtainTxBodyContentBuildTx txBody = fst <$> obtainTxBodyContentBuildTx' txBody
 
 __CAUTION__: This does not account for voting procedures and proposal procedures present inside the original transaction, nor for its network id.
 
-Throws 'GYUnsupportedTxBodyContent' if the transaction has Plutus scripts in its auxiliary data. Inner transactions are kept as they are, because they are signed. The UTxOs returned include their inputs and reference inputs.
+Throws 'GYUnsupportedTxBodyContent' if the transaction has Plutus scripts in its auxiliary data. Inner transactions are kept as they are, because they are signed. The UTxOs returned include their inputs and reference inputs. If you change the content, calculate the fee again: it also pays for the inner transactions.
 A transaction that runs a script which only its own outputs carry throws 'GYNoScriptForHash'.
 -}
 obtainTxBodyContentBuildTx' :: forall m. GYTxSpecialQueryMonad m => GYTxBody -> m (GYTxBodyContent, GYUTxOs)
 obtainTxBodyContentBuildTx' body = case unsignedTx body of
   GYTx era (CApi.ShelleyTx _ ltx) -> do
     pp <- maybe (throwError $ GYBuildTxException GYBuildTxDijkstraParametersMissing) pure . protocolParametersInEra era =<< protocolParams
-    first (GYTxBodyContent era) <$> rebuildTxBodyContent era pp body (Exp.obtainCommonConstraints era $ Exp.UnsignedTx ltx)
+    first (GYTxBodyContent era) <$> rebuildTxBodyContent era pp (txBodySubTxs body) (Exp.obtainCommonConstraints era $ Exp.UnsignedTx ltx)
 
 rebuildTxBodyContent ::
   forall era m.
   (Exp.IsEra era, GYTxSpecialQueryMonad m) =>
   Exp.Era era ->
   Ledger.PParams (LedgerEra era) ->
-  GYTxBody ->
+  -- | Its inner transactions.
+  [GYSubTx] ->
   Exp.UnsignedTx (LedgerEra era) ->
   m (Exp.TxBodyContent (LedgerEra era), GYUTxOs)
-rebuildTxBodyContent era pp body tx@(Exp.UnsignedTx ltx) = Exp.obtainCommonConstraints era $ do
+rebuildTxBodyContent era pp subTxs tx@(Exp.UnsignedTx ltx) = Exp.obtainCommonConstraints era $ do
   let Exp.TxView {tvBody = Exp.BodyView {..}, tvWitnesses = Exp.TxWitnessesView {..}} = Exp.viewUnsignedTx era tx
       Exp.TopTxView {..} = bvTopTxOnlyFields
       spendRefs = map txOutRefFromApi bvIns
@@ -1203,15 +1239,11 @@ rebuildTxBodyContent era pp body tx@(Exp.UnsignedTx ltx) = Exp.obtainCommonConst
   spendUtxos <- utxosAtTxOutRefsWithDatums spendRefs
   let spendUtxosByRef = Map.fromList [(utxoRef utxo, found) | found@(utxo, _) <- spendUtxos]
   resolvedSpendIns <- forM spendRefs $ \ref -> maybe (noUtxoAt ref) pure $ Map.lookup ref spendUtxosByRef
-  resolvedRefIns <- utxosAtTxOutRefs refRefs
-  forM_ refRefs $ \ref -> when (isNothing $ utxosLookup ref resolvedRefIns) $ noUtxoAt ref
+  let otherRefs = refRefs <> concat [subTxTxIns subTx <> subTxTxInsReference subTx | subTx <- subTxs]
+  otherUtxos <- utxosAtTxOutRefs otherRefs
+  forM_ otherRefs $ \ref -> when (isNothing $ utxosLookup ref otherUtxos) $ noUtxoAt ref
 
-  let subTxs = txBodySubTxs body
-      subTxRefs = concat [subTxTxIns subTx <> subTxTxInsReference subTx | subTx <- subTxs]
-  subTxUtxos <- utxosAtTxOutRefs subTxRefs
-  forM_ subTxRefs $ \ref -> when (isNothing $ utxosLookup ref subTxUtxos) $ noUtxoAt ref
-
-  let totalIns = resolvedRefIns <> utxosFromList (map fst resolvedSpendIns) <> subTxUtxos
+  let totalIns = otherUtxos <> utxosFromList (map fst resolvedSpendIns)
       -- Scripts are shared between all transactions of a bundle.
       refScripts = Map.fromList [(hashAnyScript s, (Just utxoRef, s)) | GYUTxO {utxoRef, utxoRefScript = Just s} <- utxosToList totalIns]
       witnessScripts =
@@ -1282,7 +1314,7 @@ rebuildTxBodyContent era pp body tx@(Exp.UnsignedTx ltx) = Exp.obtainCommonConst
       Set.fromList $
         [h | Exp.TxOut out <- bvOuts, Ledger.DatumHash h <- [out ^. Ledger.datumTxOutL]]
           <> [ h'
-             | GYUTxO {utxoOutDatum = GYOutDatumHash h} <- utxosToList $ resolvedRefIns <> utxosFromList (concat [mapMaybe (`utxosLookup` subTxUtxos) (subTxTxInsReference subTx) <> utxosToList (subTxUTxOs subTx) | subTx <- subTxs])
+             | GYUTxO {utxoOutDatum = GYOutDatumHash h} <- mapMaybe (`utxosLookup` otherUtxos) (refRefs <> concatMap subTxTxInsReference subTxs) <> concatMap (utxosToList . subTxUTxOs) subTxs
              , let CApi.ScriptDataHash h' = datumHashToApi h
              ]
     content =

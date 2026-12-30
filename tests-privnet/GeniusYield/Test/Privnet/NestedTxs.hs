@@ -40,7 +40,7 @@ nestedTxsTests setup =
         makerAfter `valueMinus` makerBefore @?= price `valueMinus` offered
         takerAfter `valueMinus` takerBefore @?= offered `valueMinus` price `valueMinus` txBodyFeeValue body
         info "It can not be taken twice"
-        assertThrown (\(_ :: GYTxMonadException) -> True) $ build ctx taker $ mustHaveSubTx offer
+        assertThrown (\case GYQueryUTxOException (GYNoUtxoAtRef _) -> True; _ -> False) $ build ctx taker $ mustHaveSubTx offer
     , onDijkstra "a user without ada for the fee" $ \info ctx -> do
         user <- newTempUserCtx ctx (ctxUserF ctx) (valueFromLovelace 5_000_000) CreateUserConfig {cucGenerateCollateral = False, cucGenerateStakeKey = False}
         payment <- buildInner ctx user (valueFromLovelace 5_000_000) mempty mempty
@@ -62,7 +62,7 @@ nestedTxsTests setup =
         body <- submit ctx (ctxUserF ctx) $ mustHaveSubTx tx
         info $ "Spent by the transaction " <> show (txBodyTxId body)
         info "A script that fails is noticed when the inner transaction is built"
-        assertThrown (\case GYBuildTxException (GYBuildTxBodyErrorAutoBalance _) -> True; _ -> False) $
+        assertThrown (\case GYBuildTxException (GYBuildTxBodyErrorAutoBalance e) -> "TxBodyScriptExecutionError" `isInfixOf` show e; _ -> False) $
           buildInner ctx maker mempty mempty $
             mustBeGuardedBy (inlined alwaysFailsV4) unitRedeemer
     , onDijkstra "two inner transactions that need each other" $ \info ctx -> do

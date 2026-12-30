@@ -120,7 +120,7 @@ data GYBuildTxEnv v = GYBuildTxEnv
   -- ^ own utxos available for use as _additional_ input
   , gyBTxEnvChangeAddr :: !GYAddress
   , gyBTxEnvCollateral :: GYUTxO
-  -- ^ Not strict, because an inner transaction has none.
+  -- ^ Not strict, because an inner transaction has none: 'GeniusYield.TxBuilder.Common.buildSubTxCore' puts an error here, which nothing may evaluate.
   , gyBTxEnvExtraConfiguration :: !(GYTxExtraConfiguration v)
   }
 
@@ -177,7 +177,7 @@ buildUnsignedTxBody env cstrat insOld outsOld refIns mmint wdrls certs lb ub sig
   case innerBalance of
     Left err -> pure $ Left err
     Right balance -> withRetries extraLovelaceStart cstrat $ \stepStrat pessimisticFee -> do
-      stepRes <- balanceTxStep env' mmint wdrls certsFinalised vps pps donation features balance insOld outsOld stepStrat pessimisticFee
+      stepRes <- balanceTxStep selectionEnv mmint wdrls certsFinalised vps pps donation features balance insOld outsOld stepStrat pessimisticFee
       pure $
         first GYBuildTxBalancingError stepRes >>= \(ins, collaterals, outs) ->
           finalizeGYBalancedTx
@@ -209,8 +209,12 @@ buildUnsignedTxBody env cstrat insOld outsOld refIns mmint wdrls certs lb ub sig
   -- Each UTxO can be spent only once in the whole bundle.
   env' = env {gyBTxEnvOwnUtxos = utxosRemoveTxOutRefs (Set.fromList $ concatMap subTxTxIns subTxs) $ gyBTxEnvOwnUtxos env}
 
+  -- The deposit of a pool that an inner transaction registers is in the balance of the inner transactions already.
+  selectionEnv = env' {gyBTxEnvPools = gyBTxEnvPools env <> foldMap subTxRegisteredPools subTxs}
+
   innerBalance
     | null subTxs = Right mempty
+    | gytxecEra (gyBTxEnvExtraConfiguration env) == GYConway = Left GYBuildTxDijkstraFormatNeeded
     | otherwise = do
         pp <- dijkstraParameters env
         utxosApi <- maybe (Left GYBuildTxPlutusV4NotSupported) Right $ utxosToExp @Exp.DijkstraEra subTxUtxos
@@ -480,8 +484,6 @@ isAdaShortfall = \case
   Exp.TxBodyErrorBalanceNegative lovelace _ -> lovelace < 0
   Exp.BalanceIsNegative lovelace _ -> lovelace < 0
   Exp.TxBodyErrorAdaBalanceTooSmall {} -> True
-  -- An inner transaction may need nothing, but it must spend something.
-  Exp.TxBodyErrorEmptyTopLevelInputs -> True
   _otherError -> False
 
 finalizeGYBalancedTx :: GYBuildTxEnv v -> GYBalancedTx v -> Int -> Either GYBuildTxError GYTxBody
@@ -778,17 +780,27 @@ finalizeSubTx ::
   Either GYBuildTxError GYSubTxBody
 finalizeSubTx env surplus tx numSkeletonOuts = do
   pp <- dijkstraParameters env
-  when (null $ gybtxIns tx) $ Left $ GYBuildTxBodyErrorAutoBalance @(LedgerEra Exp.DijkstraEra) Exp.TxBodyErrorEmptyTopLevelInputs
   utxosApi <- maybe (Left GYBuildTxPlutusV4NotSupported) Right $ utxosToExp @Exp.DijkstraEra utxos
-  let content outs = txBodyContent Exp.DijkstraEra env tx {gybtxOuts = outs} pp
+  let content outs = gytxecPreBodyContentMapper ec Exp.DijkstraEra <$> txBodyContent Exp.DijkstraEra env tx {gybtxOuts = outs} pp
       make = first GYBuildTxBodyErrorAutoBalance . makeSubTxBody
   Exp.UnsignedSubTx unbalanced <- make =<< content (gybtxOuts tx)
   outs <- addChange $ subTxsBalance pp (gyBTxEnvPools env) utxosApi [unbalanced] `valueMinus` surplus
   balanced <- content outs
   budgets <- first GYBuildTxBodyErrorAutoBalance . subTxExecutionUnits (gyBTxEnvSystemStart env) (gyBTxEnvEraHistory env) pp utxosApi =<< make balanced
-  Exp.UnsignedSubTx ltx <- make =<< first GYBuildTxBodyErrorAutoBalance (Exp.substituteExecutionUnits budgets balanced)
+  Exp.UnsignedSubTx ltx <- make . gytxecPostBodyContentMapper ec Exp.DijkstraEra =<< first GYBuildTxBodyErrorAutoBalance (Exp.substituteExecutionUnits budgets balanced)
+
+  -- No transaction could carry one above these limits. Its scripts do not count for the size, because the rest of the bundle may carry them.
+  let maxUnits = pp ^. Ledger.ppMaxTxExUnitsL
+      usedUnits = AlonzoTx.totExUnits ltx
+      maxSize = fromIntegral $ pp ^. Ledger.ppMaxTxSizeL
+      size = fromIntegral $ view sizeTxF $ ltx & Ledger.witsTxL . Ledger.scriptTxWitsL .~ mempty
+      units (AlonzoScripts.ExUnits mem steps) = (steps, mem)
+  unless (AlonzoScripts.pointWiseExUnits (<=) usedUnits maxUnits) $ Left $ GYBuildTxExUnitsTooBig (units maxUnits) (units usedUnits)
+  unless (size <= maxSize) $ Left $ GYBuildTxSizeTooBig maxSize size
+
   Right $ subTxBodyFromApi $ Exp.UnsignedSubTx $ withoutScripts Exp.DijkstraEra (carriedScripts Exp.DijkstraEra True utxos ltx) ltx
  where
+  ec = gyBTxEnvExtraConfiguration env
   utxos = utxosFromList (utxoFromTxInDetailed <$> gybtxIns tx) <> gybtxRefIns tx
 
   addChange rest

@@ -8,10 +8,9 @@ Stability   : develop
 What building a transaction with inner transactions needs from the ledger.
 -}
 module GeniusYield.Transaction.SubTx (
-  toSubTxContent,
   makeSubTxBody,
   subTxRunsPlutus,
-  subTxRegistersPool,
+  subTxRegisteredPools,
   subTxsBalance,
   subTxExecutionUnits,
   carriedScripts,
@@ -78,8 +77,8 @@ makeSubTxBody = first Exp.TxBodyErrorMakeUnsignedTx . Exp.makeUnsignedSubTx . to
 subTxRunsPlutus :: GYSubTx -> Bool
 subTxRunsPlutus (subTxToApi -> Exp.SignedSubTx tx) = not $ Map.null $ Ledger.unRedeemers $ tx ^. Ledger.witsTxL . Ledger.rdmrsTxWitsL
 
-subTxRegistersPool :: GYSubTx -> Bool
-subTxRegistersPool tx = or [True | Exp.Certificate (Ledger.RegPoolTxCert _) <- Exp.getSubTxCertificates $ subTxToApi tx]
+subTxRegisteredPools :: GYSubTx -> Set (Api.Hash Api.StakePoolKey)
+subTxRegisteredPools tx = Set.fromList [Api.StakePoolKeyHash $ Ledger.sppId pool | Exp.Certificate (Ledger.RegPoolTxCert pool) <- Exp.getSubTxCertificates $ subTxToApi tx]
 
 -- | A transaction with nothing but these inner ones.
 carrying :: [Ledger.Tx Ledger.SubTx Dijkstra] -> Ledger.Tx Ledger.TopTx Dijkstra
@@ -94,7 +93,7 @@ subTxsBalance pp pools utxos subTxs =
 
 {- | The budgets that the scripts of an inner transaction need. They are part of what its owner signs, so whoever builds the outer transaction can not calculate them.
 
-This runs every script the way the ledger does, with the maximum budget of a transaction.
+This runs every script the way the ledger does, with the maximum budget of a transaction. A script sees the position of its transaction in the bundle, which is not known yet, so here it is the first one.
 -}
 subTxExecutionUnits ::
   SystemStart ->
@@ -111,15 +110,19 @@ subTxExecutionUnits ss eh pp utxos (Exp.UnsignedSubTx tx)
   maxBudget = pp ^. Ledger.ppMaxTxExUnitsL
   redeemers = Ledger.unRedeemers $ tx ^. Ledger.witsTxL . Ledger.rdmrsTxWitsL
 
-  (failures, units) =
-    Map.mapEither id $
-      Map.fromList
-        [ (Api.toScriptIndex Api.AlonzoEraOnwardsDijkstra ix, run purpose runnable info result redeemer)
-        | Ledger.DijkstraStAnnSubTx {dsastLedgerTxInfo = info, dsastTxInfoResult = result} <- Ledger.dsattSubTransactions $ Ledger.mkStAnnTx @Dijkstra epochInfo ss pp utxos mempty $ carrying [tx]
-        , (purpose, runnable) <- Ledger.ltiScriptsUsed info
-        , let ix = Ledger.hoistPlutusPurpose Ledger.toAsIx purpose
-        , Just (redeemer, _) <- [Map.lookup ix redeemers]
-        ]
+  -- A redeemer whose script is not there has no result.
+  (failures, units) = Map.mapEither id $ results <> Map.fromList [(ix, Left $ Api.ScriptErrorRedeemerPointsToUnknownScriptHash ix) | ix <- toIndex <$> Map.keys redeemers]
+
+  toIndex = Api.toScriptIndex Api.AlonzoEraOnwardsDijkstra
+
+  results =
+    Map.fromList
+      [ (toIndex ix, run purpose runnable info result redeemer)
+      | Ledger.DijkstraStAnnSubTx {dsastLedgerTxInfo = info, dsastTxInfoResult = result} <- Ledger.dsattSubTransactions $ Ledger.mkStAnnTx @Dijkstra epochInfo ss pp utxos mempty $ carrying [tx]
+      , (purpose, runnable) <- Ledger.ltiScriptsUsed info
+      , let ix = Ledger.hoistPlutusPurpose Ledger.toAsIx purpose
+      , Just (redeemer, _) <- [Map.lookup ix redeemers]
+      ]
 
   run purpose runnable@(Ledger.SupportedPlutusRunnable script) info result redeemer = do
     let language = Ledger.plutusLanguage script

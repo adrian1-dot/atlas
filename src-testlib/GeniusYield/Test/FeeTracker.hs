@@ -169,7 +169,7 @@ instance GYTxBuilderMonad m => GYTxBuilderMonad (FeeTracker m) where
   buildTxBodyChainingWithStrategy strat = wrapBodyBuilder $ buildTxBodyChainingWithStrategy strat
 
   -- An inner transaction has no fee. The minimum ada that it adds to its outputs is not tracked.
-  buildSubTxBodyWithStrategy strat given wanted = ftLift . buildSubTxBodyWithStrategy strat given wanted
+  buildSubTxBodyWithStrategyAndExtraConfiguration strat ec given wanted = ftLift . buildSubTxBodyWithStrategyAndExtraConfiguration strat ec given wanted
 
 {- | Run an action and ignore any tracked fees.
 Useful for building a tx body without the intent to submit it later. Thereby ignoring all the tracked fees

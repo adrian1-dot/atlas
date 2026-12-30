@@ -31,8 +31,7 @@ import Control.Applicative ((<|>))
 import Control.Lens ((^.))
 import Control.Monad.Except (MonadError (throwError))
 import Control.Monad.Random (MonadRandom)
-import Data.Default (Default (def))
-import Data.List (nub, nubBy)
+import Data.List (nubBy)
 import Data.List.NonEmpty (NonEmpty ((:|)))
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict qualified as Map
@@ -193,7 +192,7 @@ instance Semigroup (GYTxSkeleton v) where
       , gytxProposalProcedures = gytxProposalProcedures x <> gytxProposalProcedures y
       , gytxDonation = gytxDonation x <> gytxDonation y
       , gytxDijkstraFeatures = gytxDijkstraFeatures x <> gytxDijkstraFeatures y
-      , gytxSubTxs = nub $ gytxSubTxs x <> gytxSubTxs y
+      , gytxSubTxs = mergeSubTxs $ gytxSubTxs x <> gytxSubTxs y
       }
    where
     -- we keep only one input per utxo to spend
@@ -406,16 +405,18 @@ buildSubTxCore ::
   GYAddress ->
   -- | Is `Nothing` if there was no 5 ada collateral returned by browser wallet.
   Maybe GYUTxO ->
+  -- | Its era and its UTxO for fees are not used.
+  GYTxExtraConfiguration v ->
   -- | What it leaves over for the other transactions of the bundle.
   GYValue ->
   -- | What it lacks, and gets from them.
   GYValue ->
   GYTxSkeleton v ->
   m (Either GYBuildTxError GYSubTxBody)
-buildSubTxCore ss eh pp ps cstrat addrs change reservedCollateral given wanted skeleton = do
+buildSubTxCore ss eh pp ps cstrat addrs change reservedCollateral ec given wanted skeleton = do
   ownUtxos <- utxosAtAddresses addrs
   tx <- resolveSkeleton pp skeleton
-  let env = mkBuildEnv ss eh pp ps change reservedCollateral def ownUtxos (Set.fromList $ utxosRefs $ gybtxRefIns tx) $ error "absurd: an inner transaction has no collateral"
+  let env = mkBuildEnv ss eh pp ps change reservedCollateral ec ownUtxos (Set.fromList $ utxosRefs $ gybtxRefIns tx) $ error "absurd: an inner transaction has no collateral"
   buildUnsignedSubTxBody env cstrat given wanted tx
 
 {- | Looks up the inputs and reference inputs of a skeleton. The result is as the skeleton says, before coin selection.

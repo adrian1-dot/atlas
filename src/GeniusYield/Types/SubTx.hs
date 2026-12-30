@@ -21,6 +21,8 @@ module GeniusYield.Types.SubTx (
   signGYSubTxBody',
   signGYSubTx,
   signGYSubTx',
+  appendWitnessGYSubTx,
+  mergeSubTxs,
 
   -- * Serialisation
   subTxBodyToCBOR,
@@ -58,17 +60,19 @@ import Cardano.Api qualified as Api
 import Cardano.Api.Experimental qualified as Exp
 import Cardano.Api.Experimental.Era (LedgerEra)
 import Cardano.Ledger.Alonzo.Scripts qualified as Ledger (AlonzoEraScript)
+import Cardano.Ledger.Alonzo.TxWits (addrAlonzoTxWitsL, bootAddrAlonzoTxWitsL)
 import Cardano.Ledger.BaseTypes qualified as Ledger (StrictMaybe (..))
 import Cardano.Ledger.Core qualified as Ledger
 import Cardano.Ledger.Credential qualified as Ledger
 import Cardano.Ledger.Dijkstra.TxBody qualified as Ledger (DijkstraEraTxBody (subTransactionsTxBodyL))
 import Cardano.Ledger.Keys qualified as Ledger
 import Cardano.Ledger.Plutus.Data qualified as Ledger (Data)
-import Control.Lens ((^.))
+import Control.Lens ((%~), (.~), (^.))
 import Data.ByteString qualified as BS
 import Data.ByteString.Base16 qualified as BS16
 import Data.ByteString.Char8 qualified as BS8
 import Data.Foldable (toList)
+import Data.List (partition)
 import Data.Map.Strict qualified as Map
 
 import GeniusYield.Imports hiding (toList)
@@ -128,6 +132,41 @@ signWith (GYSubTx (Exp.SignedSubTx tx)) skeys =
   let body = Exp.UnsignedSubTx tx
    in GYSubTx $ Exp.signSubTx [] (Exp.makeSubTxKeyWitness body <$> skeys) body
 
+-- | Adds the signatures that a wallet returned to the ones that are already there.
+appendWitnessGYSubTx :: GYTxWitness -> GYSubTx -> GYSubTx
+appendWitnessGYSubTx (txWitToLedger -> wits) (GYSubTx (Exp.SignedSubTx tx)) =
+  GYSubTx $
+    Exp.SignedSubTx $
+      tx
+        & Ledger.witsTxL
+        . Ledger.addrTxWitsL
+        %~ (<> wits ^. addrAlonzoTxWitsL)
+          & Ledger.witsTxL
+          . Ledger.bootAddrTxWitsL
+        %~ (<> wits ^. bootAddrAlonzoTxWitsL)
+
+-- | Copies of the same transaction become one, at the position of the first, with the signatures and scripts of all of them.
+mergeSubTxs :: [GYSubTx] -> [GYSubTx]
+mergeSubTxs [] = []
+mergeSubTxs (tx : others) = foldl' merge tx copies : mergeSubTxs different
+ where
+  (copies, different) = partition ((== subTxId tx) . subTxId) others
+
+  merge (GYSubTx (Exp.SignedSubTx a)) (GYSubTx (Exp.SignedSubTx b)) =
+    let wits = b ^. Ledger.witsTxL
+     in GYSubTx $
+          Exp.SignedSubTx $
+            a
+              & Ledger.witsTxL
+              . Ledger.addrTxWitsL
+              %~ (<> wits ^. Ledger.addrTxWitsL)
+                & Ledger.witsTxL
+                . Ledger.bootAddrTxWitsL
+              %~ (<> wits ^. Ledger.bootAddrTxWitsL)
+                & Ledger.witsTxL
+                . Ledger.scriptTxWitsL
+              %~ (<> wits ^. Ledger.scriptTxWitsL)
+
 -- | The inner transaction without signatures.
 unsignedSubTx :: GYSubTxBody -> GYSubTx
 unsignedSubTx (GYSubTxBody (Exp.UnsignedSubTx tx)) = GYSubTx $ Exp.SignedSubTx tx
@@ -139,8 +178,20 @@ unsignedSubTx (GYSubTxBody (Exp.UnsignedSubTx tx)) = GYSubTx $ Exp.SignedSubTx t
 subTxBodyToCBOR :: GYSubTxBody -> BS.ByteString
 subTxBodyToCBOR = Api.serialiseToCBOR . subTxBodyToApi
 
+-- | Signatures are left out, if there are any.
 subTxBodyFromCBOR :: BS.ByteString -> Either String GYSubTxBody
-subTxBodyFromCBOR = bimap show GYSubTxBody . Api.deserialiseFromCBOR Exp.AsUnsignedSubTx
+subTxBodyFromCBOR = bimap show withoutSignatures . Api.deserialiseFromCBOR Exp.AsUnsignedSubTx
+ where
+  withoutSignatures (Exp.UnsignedSubTx tx) =
+    GYSubTxBody $
+      Exp.UnsignedSubTx $
+        tx
+          & Ledger.witsTxL
+          . Ledger.addrTxWitsL
+          .~ mempty
+            & Ledger.witsTxL
+            . Ledger.bootAddrTxWitsL
+          .~ mempty
 
 subTxBodyToHex :: GYSubTxBody -> String
 subTxBodyToHex = BS8.unpack . BS16.encode . subTxBodyToCBOR

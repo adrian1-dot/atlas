@@ -58,13 +58,16 @@
     * The collateral that is reserved for a script transaction follows the Dijkstra parameters for the price of reference scripts.
     * A transaction without a validity flag is read as a Dijkstra transaction, if it is a valid one. Before, it was read as a Conway transaction. `txFromCBORInEra` reads one format only.
 * Nested transactions of the Dijkstra era ([CIP-0118](https://github.com/cardano-foundation/CIPs/tree/master/CIP-0118)): a transaction can carry others that their owners have signed, and the network accepts all of them or none.
-    * `buildSubTxBody` builds an inner transaction. It takes what the transaction leaves over for the others and what it lacks. There is no fee, and the budgets of its scripts are calculated. The result is a `GYSubTxBody`, which `signGYSubTxBody` turns into a `GYSubTx`. Both can be sent to others as hex or CBOR.
-    * `mustHaveSubTx` carries one. The builder balances the bundle, and pays the fee and the collateral for all of it.
+    * `buildSubTxBody` builds an inner transaction. It takes what the transaction leaves over for the others and what it lacks. There is no fee, and the budgets of its scripts are calculated. The result is a `GYSubTxBody`, which `signGYSubTxBody` turns into a `GYSubTx`. Both can be sent to others as hex or CBOR. `appendWitnessGYSubTx` adds the signatures that a wallet returned. `buildUnsignedSubTxBody` is the pure interface.
+    * Whoever gets hold of a signed inner transaction can use it, until one of its inputs is spent or its validity ends. Limit that with `isInvalidAfter` and `mustHaveTopLevelGuard`.
+    * `mustHaveSubTx` carries one. The builder balances the bundle, and pays the fee and the collateral for all of it. It also pays whatever the inner transaction lacks, so check `subTxBalance` if it comes from someone else.
     * `mustHaveTopLevelGuard` asks for a guard in the outermost transaction, and `mustHaveStartingAccountBalance` is a condition on an account before the whole bundle.
     * `txBodySubTxs` lists the inner transactions. `txBodyTxIns`, `txBodyUTxOs` and the other functions of a transaction body do not include them. `txBodyAllTxIns` and `txBodyAllUTxOs` do.
     * Providers that add the mempool to their answers include what inner transactions spend and create.
-    * `obtainTxBodyContentBuildTx'` keeps inner transactions, and also returns the UTxOs of their inputs.
-    * `GYTxSkeleton` has the new field `gytxSubTxs`, and `GYTxBuilderMonad` the new method `buildSubTxBodyWithStrategy`, which has a default. `buildUnsignedTxBody` takes the inner transactions and their UTxOs as two more arguments, and `balanceTxStep` what the rest of the bundle adds.
+    * `obtainTxBodyContentBuildTx'` keeps inner transactions, and also returns the UTxOs of their inputs. For every transaction, it now keeps the datums that belong to its reference inputs. Before, it left them out.
+    * `getTxBalance` includes inner transactions.
+    * `GYTxSkeleton` has the new field `gytxSubTxs`, and `GYTxBuilderMonad` the new method `buildSubTxBodyWithStrategyAndExtraConfiguration`. Its default needs `MonadRandom` and `GYCoinSelectionStrategy`. A monad that wraps another one should pass it on, like the other methods. `GYBalancedTx` has the new fields `gybtxSubTxs` and `gybtxSubTxUtxos`. `buildUnsignedTxBody` takes the inner transactions and their UTxOs as two more arguments, and `balanceTxStep` what the rest of the bundle adds.
+    * New errors: `GYBuildTxOnlyForOutermostTx`, for an inner transaction that carries others or has a condition on a balance before the bundle, and `GYBuildTxTopLevelGuardConflict`, for one that asks for the same guard with two datums.
 * UTxO-RPC: looking up the UTxOs of an address, payment credential or asset gets every page of the result. Before, it returned the first page only when the server split the result.
 * UTxO-RPC: one UTxO with a Plutus V4 reference script no longer fails the lookup for its whole address.
 * Kupo: a reference script that can not be read is now an error. Before, its UTxO was returned without a script, and spending it cost too low a fee.
