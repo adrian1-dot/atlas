@@ -108,16 +108,11 @@ module GeniusYield.TxBuilder.Class (
 ) where
 
 import Cardano.Api qualified as CApi
-import Cardano.Api qualified as CApi.S
+import Cardano.Api.Experimental qualified as Exp
+import Cardano.Api.Experimental.Tx qualified as Exp
 import Cardano.Api.Ledger qualified as Ledger
-import Cardano.Base.Bytes (byteArrayToShortByteString)
-import Cardano.Ledger.Alonzo.Scripts qualified as Ledger
-import Cardano.Ledger.Alonzo.TxWits qualified as Ledger
 import Cardano.Ledger.Api qualified as Ledger
-import Cardano.Ledger.Conway.Scripts qualified as Ledger
-import Cardano.Ledger.Plutus.Language qualified as Ledger
 import Control.Lens ((^.))
-import Control.Monad (zipWithM)
 import Control.Monad.Except (MonadError (..), liftEither)
 import Control.Monad.IO.Class (MonadIO (..))
 import Control.Monad.Random (
@@ -134,15 +129,15 @@ import Control.Monad.Writer.Strict qualified as Strict
 import Data.Default (Default, def)
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromJust, isNothing, maybeToList)
+import Data.Maybe (isNothing, maybeToList)
 import Data.Set qualified as Set
 import Data.Text qualified as Txt
 import Data.Time (diffUTCTime, getCurrentTime)
 import Data.Word (Word64)
-import GHC.IsList (fromList, toList)
 import GHC.Stack (withFrozenCallStack)
 import GeniusYield.Imports hiding (toList)
 import GeniusYield.Transaction
+import GeniusYield.Transaction.BodyContent
 import GeniusYield.Transaction.Common (GYTxExtraConfiguration)
 import GeniusYield.TxBuilder.Common
 import GeniusYield.TxBuilder.Errors
@@ -1064,24 +1059,32 @@ updateOwnUtxosChaining ownAddrs txBody utxos = utxosRemoveTxOutRefs (Set.fromLis
   txOutsOwn = filterUTxOs (\GYUTxO {utxoAddress} -> utxoAddress `Set.member` ownAddrs) txOuts
 
 -- | See 'obtainTxBodyContentBuildTx'' for details.
-obtainTxBodyContentBuildTx :: forall m. GYTxSpecialQueryMonad m => GYTxBody -> m (CApi.TxBodyContent CApi.BuildTx ApiEra)
+obtainTxBodyContentBuildTx :: forall m. GYTxSpecialQueryMonad m => GYTxBody -> m (Exp.TxBodyContent (LedgerEra ApiEra))
 obtainTxBodyContentBuildTx txBody = fst <$> obtainTxBodyContentBuildTx' txBody
 
-{- | Obtain 'TxBodyContent BuildTx ApiEra' from 'GYTxBody'. Also returns the set of UTxOs used as input in this transaction (reference and spending inputs).
+{- | Obtain the 'Exp.TxBodyContent' that builds the given 'GYTxBody'. Also returns the set of UTxOs used as input in this transaction (reference and spending inputs).
 
 __CAUTION__: This does not account for voting procedures and proposal procedures present inside the original transaction.
 -}
-obtainTxBodyContentBuildTx' :: forall m. GYTxSpecialQueryMonad m => GYTxBody -> m (CApi.TxBodyContent CApi.BuildTx ApiEra, GYUTxOs)
-obtainTxBodyContentBuildTx' (txBodyToApi -> txBody@(CApi.ShelleyTxBody _sbe _ltxBody lscripts scriptData _ _)) = do
-  let
-    -- We obtained `TxBodyContent ViewTx`. Now we need to obtain `BuildTx` version of it.
-    txBodyContentViewTx = CApi.getTxBodyContent txBody
+obtainTxBodyContentBuildTx' :: forall m. GYTxSpecialQueryMonad m => GYTxBody -> m (Exp.TxBodyContent (LedgerEra ApiEra), GYUTxOs)
+obtainTxBodyContentBuildTx' body = do
+  let CApi.ShelleyTx _ ltx = txToApi $ unsignedTx body
+  pp <- protocolParams
+  rebuildTxBodyContent (Exp.useEra @ApiEra) pp (Exp.UnsignedTx ltx)
 
-    spendRefs = map (txOutRefFromApi . fst) (CApi.txIns txBodyContentViewTx)
-    refRefs = map txOutRefFromApi $ case CApi.txInsReference txBodyContentViewTx of
-      CApi.TxInsReferenceNone -> []
-      CApi.TxInsReference _ refIns _ -> refIns
-    noUtxoAt = throwError . GYQueryUTxOException . GYNoUtxoAtRef
+rebuildTxBodyContent ::
+  forall era m.
+  (Exp.IsEra era, GYTxSpecialQueryMonad m) =>
+  Exp.Era era ->
+  Ledger.PParams (LedgerEra era) ->
+  Exp.UnsignedTx (LedgerEra era) ->
+  m (Exp.TxBodyContent (LedgerEra era), GYUTxOs)
+rebuildTxBodyContent era pp tx@(Exp.UnsignedTx ltx) = Exp.obtainCommonConstraints era $ do
+  let Exp.TxView {tvBody = Exp.BodyView {..}, tvWitnesses = Exp.TxWitnessesView {..}} = Exp.viewUnsignedTx era tx
+      Exp.TopTxView {..} = bvTopTxOnlyFields
+      spendRefs = map txOutRefFromApi bvIns
+      refRefs = map txOutRefFromApi bvInsReference
+      noUtxoAt = throwError . GYQueryUTxOException . GYNoUtxoAtRef
 
   -- Redeemers point to inputs by their position in the transaction, so none may be missing and the provider's order does not count.
   spendUtxos <- utxosAtTxOutRefsWithDatums spendRefs
@@ -1091,186 +1094,98 @@ obtainTxBodyContentBuildTx' (txBodyToApi -> txBody@(CApi.ShelleyTxBody _sbe _ltx
   forM_ refRefs $ \ref -> when (isNothing $ utxosLookup ref resolvedRefIns) $ noUtxoAt ref
 
   let totalIns = resolvedRefIns <> utxosFromList (map fst resolvedSpendIns)
-      refScripts :: Map GYScriptHash (GYTxOutRef, GYAnyScript) =
-        foldlUTxOs'
-          ( \acc GYUTxO {..} -> case utxoRefScript of
-              Nothing -> acc
-              Just as -> Map.insert (hashAnyScript as) (utxoRef, as) acc
-          )
-          mempty
-          totalIns
-  pp <- protocolParams
-  wdrls' <- case CApi.txWithdrawals txBodyContentViewTx of
-    CApi.TxWithdrawalsNone -> pure CApi.TxWithdrawalsNone
-    CApi.TxWithdrawals wsbe wdrls -> do
-      wdrls' <- zipWithM (curry (wdrlFromApi refScripts)) [0 ..] wdrls
-      pure $ CApi.TxWithdrawals wsbe wdrls'
-  ins' <- zipWithM (curry (inFromApi refScripts)) [0 ..] resolvedSpendIns
-  certs' <- case CApi.txCertificates txBodyContentViewTx of
-    CApi.TxCertificatesNone -> pure CApi.TxCertificatesNone
-    CApi.TxCertificates csbe cs -> do
-      certs' <- zipWithM (curry (certFromApi refScripts)) [0 ..] (toList cs)
-      pure $ CApi.TxCertificates csbe (fromList certs')
-  mints' <- case CApi.txMintValue txBodyContentViewTx of
-    CApi.TxMintNone -> pure CApi.TxMintNone
-    CApi.TxMintValue meo mapPolicyIdAssetWit -> do
-      mints' <- zipWithM (curry (mintFromApi refScripts)) [0 ..] (toList mapPolicyIdAssetWit)
-      pure $ CApi.mkTxMintValue meo mints'
-  pure
-    ( CApi.TxBodyContent
-        { txWithdrawals = wdrls'
-        , txVotingProcedures = Nothing
-        , txValidityUpperBound = CApi.txValidityUpperBound txBodyContentViewTx
-        , txValidityLowerBound = CApi.txValidityLowerBound txBodyContentViewTx
-        , txUpdateProposal = CApi.txUpdateProposal txBodyContentViewTx
-        , txTreasuryDonation = CApi.txTreasuryDonation txBodyContentViewTx
-        , txTotalCollateral = CApi.txTotalCollateral txBodyContentViewTx
-        , txScriptValidity = CApi.txScriptValidity txBodyContentViewTx
-        , txReturnCollateral = CApi.txReturnCollateral txBodyContentViewTx
-        , txProtocolParams = CApi.BuildTxWith $ Just $ CApi.S.LedgerProtocolParameters pp
-        , txProposalProcedures = Nothing
-        , txOuts = CApi.txOuts txBodyContentViewTx
-        , txMintValue = mints'
-        , txMetadata = CApi.txMetadata txBodyContentViewTx
-        , txInsReference = case CApi.txInsReference txBodyContentViewTx of
-            CApi.TxInsReferenceNone -> CApi.TxInsReferenceNone
-            CApi.TxInsReference era refIns _ -> CApi.TxInsReference era refIns (CApi.BuildTxWith mempty)
-        , txInsCollateral = CApi.txInsCollateral txBodyContentViewTx
-        , txIns = ins'
-        , txFee = CApi.txFee txBodyContentViewTx
-        , txExtraKeyWits = CApi.txExtraKeyWits txBodyContentViewTx
-        , txCurrentTreasuryValue = CApi.txCurrentTreasuryValue txBodyContentViewTx
-        , txCertificates = certs'
-        , txAuxScripts = CApi.txAuxScripts txBodyContentViewTx
-        }
-    , totalIns
-    )
+      refScripts = Map.fromList [(hashAnyScript s, (Just utxoRef, s)) | GYUTxO {utxoRef, utxoRefScript = Just s} <- utxosToList totalIns]
+      witnessScripts =
+        Map.fromList
+          [ (hashAnyScript s', (Nothing, s'))
+          | s <- Map.elems $ ltx ^. Ledger.witsTxL . Ledger.scriptTxWitsL
+          , Just s' <- [someScriptFromReferenceApi $ CApi.scriptInEraToRefScript $ CApi.fromShelleyBasedScript (CApi.convert era) s]
+          ]
+      scripts = refScripts <> witnessScripts
+      redeemers = Map.fromList [(redeemerIndex trvPurpose trvIndex, (redeemerFromApi trvData, trvExUnits)) | Exp.TxRedeemerView {..} <- twvRedeemers]
+
+      redeemerFor ix = maybe (throwError $ GYObtainTxBodyContentException $ GYNoRedeemerForPurpose ix) (pure . fst) $ Map.lookup ix redeemers
+
+      scriptFor sh = maybe (throwError $ GYObtainTxBodyContentException $ GYNoScriptForHash sh) (pure . uncurry buildScript) $ Map.lookup sh scripts
+
+      -- Simple scripts have no redeemer, so it is looked up for Plutus scripts only.
+      witnessFor :: GYCredential kr -> CApi.ScriptWitnessIndex -> m (GYTxBuildWitness 'PlutusV1)
+      witnessFor cred ix = case cred of
+        GYCredentialByKey _ -> pure GYTxBuildWitnessKey
+        GYCredentialByScript sh ->
+          scriptFor sh >>= \case
+            GYBuildSimpleScript s -> pure $ GYTxBuildWitnessSimpleScript s
+            GYBuildPlutusScript s -> GYTxBuildWitnessPlutusScript s <$> redeemerFor ix
+
+      -- The era of the transaction supports its own scripts.
+      supported :: Maybe a -> m a
+      supported = maybe (throwError $ GYBuildTxException GYBuildTxPlutusV4NotSupported) pure
+
+  ins <- forM (zip [0 ..] resolvedSpendIns) $ \(ix, (utxo, mdatum)) -> do
+    witness <- maybe (pure GYTxBuildWitnessKey) (`witnessFor` CApi.ScriptWitnessIndexTxIn ix) $ addressToPaymentCredential $ utxoAddress utxo
+    supported $
+      txInToExp @era (isInlineDatum $ utxoOutDatum utxo) $
+        GYTxIn (utxoRef utxo) $ case witness of
+          GYTxBuildWitnessKey -> GYTxInWitnessKey
+          GYTxBuildWitnessSimpleScript s -> GYTxInWitnessSimpleScript s
+          GYTxBuildWitnessPlutusScript s redeemer -> GYTxInWitnessScript s mdatum redeemer
+  withdrawals <- forM (zip [0 ..] bvWithdrawals) $ \(ix, (stakeAddress, amount)) -> do
+    witness <- witnessFor (stakeAddressToCredential $ stakeAddressFromApi stakeAddress) $ CApi.ScriptWitnessIndexWithdrawal ix
+    (stakeAddress,amount,) <$> supported (withdrawalWitnessToExp @era witness)
+  certificates <- forM (zip [0 ..] bvCertificates) $ \(ix, cert) -> do
+    cred <- maybe (throwError $ GYObtainTxBodyContentException $ GYInvalidCertificate cert) (pure . certificateToStakeCredential) $ certificateFromApiMaybe cert
+    witness <- witnessFor cred $ CApi.ScriptWitnessIndexCertificate ix
+    (cert,) <$> supported (certificateWitnessToExp @era witness)
+  mints <- forM (zip [0 ..] $ Map.toAscList bvMintValue) $ \(ix, (policy, assets)) -> do
+    script <- scriptFor $ scriptHashFromApi $ CApi.unPolicyId policy
+    redeemer <- case script of
+      GYBuildSimpleScript _ -> pure unitRedeemer
+      GYBuildPlutusScript _ -> redeemerFor $ CApi.ScriptWitnessIndexMint ix
+    (policy,) . (assets,) <$> supported (mintingWitnessToExp @era script redeemer)
+
+  let outDatumHashes = Set.fromList [h | Exp.TxOut out <- bvOuts, Ledger.DatumHash h <- [out ^. Ledger.datumTxOutL]]
+      content =
+        Exp.defaultTxBodyContent
+          & Exp.setTxIns ins
+          & Exp.setTxInsCollateral ttvInsCollateral
+          & Exp.setTxInsReference (Exp.TxInsReference bvInsReference Set.empty)
+          & Exp.setTxOuts bvOuts
+          & Exp.setTxSupplementalDatums (Map.restrictKeys twvDatums outDatumHashes)
+          & maybe id Exp.setTxTotalCollateral ttvTotalCollateral
+          & maybe id (\(Exp.TxOut out) -> Exp.setTxReturnCollateral $ Exp.TxReturnCollateral out) ttvReturnCollateral
+          & Exp.setTxFee ttvFee
+          & maybe id Exp.setTxValidityLowerBound bvValidityLowerBound
+          & maybe id Exp.setTxValidityUpperBound bvValidityUpperBound
+          & Exp.setTxMetadata bvMetadata
+          & Exp.setTxAuxScripts bvAuxScripts
+          & Exp.setTxExtraKeyWits ttvExtraKeyWits
+          & Exp.setTxProtocolParams pp
+          & Exp.setTxWithdrawals (Exp.TxWithdrawals withdrawals)
+          & Exp.setTxCertificates (Exp.mkTxCertificates era certificates)
+          & Exp.setTxMintValue (Exp.TxMintValue $ Map.fromList mints)
+          & Exp.setTxScriptValidity ttvScriptValidity
+          & maybe id Exp.setTxCurrentTreasuryValue bvCurrentTreasuryValue
+          & (if bvTreasuryDonation == 0 then id else Exp.setTxTreasuryDonation bvTreasuryDonation)
+  content' <- either (throwError . GYBuildTxException . GYBuildTxBodyErrorAutoBalance) pure $ Exp.substituteExecutionUnits (Map.map snd redeemers) content
+  pure (content', totalIns)
  where
-  findScript sh =
-    find
-      ( \case
-          Ledger.NativeScript ts -> CApi.fromAllegraTimelock ts & simpleScriptFromApi & hashSimpleScript & \sh' -> sh' == sh
-          Ledger.PlutusScript ps ->
-            Ledger.withPlutusScript
-              ps
-              ( \ps' ->
-                  scriptHashFromLedger (Ledger.hashPlutusScript ps') == sh
-              )
-      )
-      lscripts
+  redeemerIndex = \case
+    Exp.SpendingScript -> CApi.ScriptWitnessIndexTxIn
+    Exp.MintingScript -> CApi.ScriptWitnessIndexMint
+    Exp.WithdrawingScript -> CApi.ScriptWitnessIndexWithdrawal
+    Exp.CertifyingScript -> CApi.ScriptWitnessIndexCertificate
+    Exp.ProposingScript -> CApi.ScriptWitnessIndexProposing
+    Exp.VotingScript -> CApi.ScriptWitnessIndexVoting
+    Exp.GuardingScript -> CApi.ScriptWitnessIndexGuarding
 
-  resolveRedeemer purp = case scriptData of
-    CApi.TxBodyNoScriptData -> throwError $ GYObtainTxBodyContentException $ GYNoRedeemerForPurpose purp
-    CApi.TxBodyScriptData _aeo _dats reds ->
-      case Map.lookup purp (reds ^. Ledger.unRedeemersL) of
-        Nothing -> throwError $ GYObtainTxBodyContentException $ GYNoRedeemerForPurpose purp
-        Just red -> pure $ bimap (CApi.unsafeHashableScriptData . CApi.fromPlutusData . Ledger.unData) CApi.fromAlonzoExUnits red
-
-  resolveScriptWitness ::
-    forall witRole.
-    Map GYScriptHash (GYTxOutRef, GYAnyScript) ->
-    GYScriptHash ->
-    Ledger.ConwayPlutusPurpose Ledger.AsIx Ledger.ConwayEra ->
-    CApi.ScriptDatum witRole ->
-    m (CApi.BuildTxWith CApi.BuildTx (CApi.ScriptWitness witRole CApi.ConwayEra))
-  resolveScriptWitness refScripts sh purp dat =
-    -- Simple scripts have no redeemer, so it is looked up for Plutus scripts only.
-    case Map.lookup sh refScripts of
-      Nothing ->
-        case findScript sh of
-          Nothing -> throwError $ GYObtainTxBodyContentException $ GYNoScriptForHash sh
-          Just (Ledger.NativeScript ts) ->
-            pure $ CApi.BuildTxWith $ CApi.SimpleScriptWitness CApi.SimpleScriptInConway $ CApi.SScript (CApi.fromAllegraTimelock ts)
-          Just (Ledger.PlutusScript ps) -> do
-            (red, exUnits) <- resolveRedeemer purp
-            pure $
-              CApi.BuildTxWith $
-                ( case ps of
-                    Ledger.ConwayPlutusV1 ps' -> Ledger.plutusBinary ps' & Ledger.unPlutusBinary & byteArrayToShortByteString & scriptFromSerialisedScript @'PlutusV1 & scriptToApiPlutusScriptWitness
-                    Ledger.ConwayPlutusV2 ps' -> Ledger.plutusBinary ps' & Ledger.unPlutusBinary & byteArrayToShortByteString & scriptFromSerialisedScript @'PlutusV2 & scriptToApiPlutusScriptWitness
-                    Ledger.ConwayPlutusV3 ps' -> Ledger.plutusBinary ps' & Ledger.unPlutusBinary & byteArrayToShortByteString & scriptFromSerialisedScript @'PlutusV3 & scriptToApiPlutusScriptWitness
-                )
-                  dat
-                  red
-                  exUnits
-      Just (ref, GYPlutusScript ps) -> do
-        (red, exUnits) <- resolveRedeemer purp
-        pure $ CApi.BuildTxWith $ referenceScriptToApiPlutusScriptWitness ref ps dat red exUnits
-      Just (ref, GYSimpleScript _ss) ->
-        pure $ CApi.BuildTxWith $ CApi.SimpleScriptWitness CApi.SimpleScriptInConway $ CApi.SReferenceScript $ txOutRefToApi ref
-
-  resolveKeyAndScriptWitness ::
-    forall kr witRole.
-    Map GYScriptHash (GYTxOutRef, GYAnyScript) ->
-    GYCredential kr ->
-    CApi.KeyWitnessInCtx witRole ->
-    CApi.ScriptWitnessInCtx witRole ->
-    Ledger.ConwayPlutusPurpose Ledger.AsIx Ledger.ConwayEra ->
-    CApi.ScriptDatum witRole ->
-    m (CApi.BuildTxWith CApi.BuildTx (CApi.Witness witRole CApi.ConwayEra))
-  resolveKeyAndScriptWitness refScripts cred keyWitFor scriptWitFor purp dat = case cred of
-    GYCredentialByKey _ -> pure $ CApi.BuildTxWith $ CApi.KeyWitness keyWitFor
-    GYCredentialByScript sh -> fmap (CApi.ScriptWitness scriptWitFor) <$> resolveScriptWitness refScripts sh purp dat
-
-  inFromApi refScripts (ix, (utxo, mdatum)) = do
-    resolvedKeyAndScriptWitness <-
-      resolveKeyAndScriptWitness
-        refScripts
-        (fromJust $ addressToPaymentCredential $ utxoAddress utxo)
-        CApi.KeyWitnessForSpending
-        CApi.ScriptWitnessForSpending
-        (Ledger.ConwaySpending (Ledger.AsIx ix)) -- Only used if it's a script based credential.
-        ( case utxoOutDatum utxo of
-            GYOutDatumInline _ -> CApi.InlineScriptDatum
-            GYOutDatumNone -> CApi.ScriptDatumForTxIn Nothing
-            GYOutDatumHash _ -> CApi.ScriptDatumForTxIn $ datumToApi' <$> mdatum
-        )
-    pure
-      ( utxoRef utxo & txOutRefToApi
-      , resolvedKeyAndScriptWitness
-      )
-
-  wdrlFromApi refScripts (ix, (stakeAddr, coin, _)) = do
-    resolvedKeyAndScriptWitness <-
-      resolveKeyAndScriptWitness
-        refScripts
-        (stakeAddressToCredential (stakeAddressFromApi stakeAddr))
-        CApi.KeyWitnessForStakeAddr
-        CApi.ScriptWitnessForStakeAddr
-        (Ledger.ConwayRewarding (Ledger.AsIx ix))
-        CApi.NoScriptDatumForStake
-    pure
-      ( stakeAddr
-      , coin
-      , resolvedKeyAndScriptWitness
-      )
-
-  certFromApi refScripts (ix, (cert, _)) = do
-    scred <- case certificateFromApiMaybe cert of
-      Nothing -> throwError $ GYObtainTxBodyContentException $ GYInvalidCertificate cert
-      Just cert' -> pure $ certificateToStakeCredential cert'
-    resolvedKeyAndScriptWitness <-
-      resolveKeyAndScriptWitness
-        refScripts
-        scred
-        CApi.KeyWitnessForStakeAddr
-        CApi.ScriptWitnessForStakeAddr
-        (Ledger.ConwayCertifying (Ledger.AsIx ix))
-        CApi.NoScriptDatumForStake
-    pure
-      ( cert
-      , (\wit -> Just (scred & stakeCredentialToApi, wit)) <$> resolvedKeyAndScriptWitness
-      )
-
-  mintFromApi refScripts (ix, (pid, (pas, _))) = do
-    resolvedScriptWitness <-
-      resolveScriptWitness
-        refScripts
-        (CApi.unPolicyId pid & scriptHashFromApi)
-        (Ledger.ConwayMinting (Ledger.AsIx ix))
-        CApi.NoScriptDatumForMint
-    pure
-      ( pid
-      , pas
-      , resolvedScriptWitness
-      )
+  buildScript :: Maybe GYTxOutRef -> GYAnyScript -> GYBuildScript 'PlutusV1
+  buildScript mref = \case
+    GYSimpleScript s -> GYBuildSimpleScript $ maybe GYBuildSimpleScriptInlined GYBuildSimpleScriptReference mref s
+    GYPlutusScript s -> GYBuildPlutusScript $ case scriptVersion s of
+      SingPlutusV1 -> plutus s
+      SingPlutusV2 -> plutus s
+      SingPlutusV3 -> plutus s
+      SingPlutusV4 -> plutus s
+   where
+    plutus :: v `VersionIsGreaterOrEqual` 'PlutusV1 => GYScript v -> GYBuildPlutusScript 'PlutusV1
+    plutus = maybe GYBuildPlutusScriptInlined GYBuildPlutusScriptReference mref

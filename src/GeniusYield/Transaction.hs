@@ -61,7 +61,8 @@ module GeniusYield.Transaction (
 ) where
 
 import Cardano.Api qualified as Api
-import Cardano.Api qualified as Api.S
+import Cardano.Api.Experimental qualified as Exp
+import Cardano.Api.Experimental.Tx qualified as Exp
 import Cardano.Api.Ledger qualified as Ledger
 import Cardano.Crypto.DSIGN (
   sizeSigDSIGN,
@@ -80,23 +81,22 @@ import Cardano.Ledger.Keys.WitVKey (WitVKey (..))
 import Cardano.Ledger.Shelley.API.Wallet qualified as Shelley
 import Cardano.Slotting.Time (SystemStart)
 import Control.Arrow ((&&&))
-import Control.Lens (view, (^.))
+import Control.Lens (view, (.~), (^.))
 import Control.Monad.Random (MonadRandom)
 import Control.Monad.Trans.Except (runExceptT, throwE)
 import Data.Bifunctor qualified
-import Data.Bifunctor qualified as Data.Binfunctor
 import Data.ByteString.Lazy qualified as LBS
 import Data.Foldable (
   Foldable (foldMap'),
   for_,
  )
-import Data.List (delete)
 import Data.Map qualified as Map
 import Data.Ratio ((%))
 import Data.Semigroup (Sum (..))
 import Data.Set qualified as Set
 import GHC.IsList (IsList (..))
 import GeniusYield.Imports hiding (toList)
+import GeniusYield.Transaction.BodyContent
 import GeniusYield.Transaction.CBOR
 import GeniusYield.Transaction.CoinSelection
 import GeniusYield.Transaction.Common
@@ -176,8 +176,7 @@ buildUnsignedTxBody env cstrat insOld outsOld refIns mmint wdrls certs lb ub sig
         case res of
           {- These errors generally indicate the input selection process selected less ada
           than necessary. Try again with double the extra lovelace amount -}
-          Left (GYBuildTxBodyErrorAutoBalance (Api.TxBodyErrorBalanceNegative lovelace _)) | lovelace < 0 -> buildTxLoop stepStrat (n * 2)
-          Left (GYBuildTxBodyErrorAutoBalance Api.TxBodyErrorAdaBalanceTooSmall {}) -> buildTxLoop stepStrat (n * 2)
+          Left (GYBuildTxBodyErrorAutoBalance err) | isAdaShortfall err -> buildTxLoop stepStrat (n * 2)
           -- @RandomImprove@ may result into many change outputs, where their minimum ada requirements might be unsatisfiable with available ada.
           Left (GYBuildTxBalancingError err@(GYBalancingErrorChangeShortFall _)) ->
             retryIfRandomImprove
@@ -403,8 +402,13 @@ witnessScripts ins mmint wdrls certs vps pps =
     let minted = Set.fromList [policyId | (GYToken policyId _, _) <- valueToList value]
      in [p | (p, _) <- policies, mintingPolicyIdFromWitness p `Set.member` minted]
 
-retColSup :: Api.BabbageEraOnwards ApiEra
-retColSup = Api.BabbageEraOnwardsConway
+-- | The inputs selected do not have enough ADA for the outputs, the fee and the minimum ADA of the change.
+isAdaShortfall :: Exp.TxBodyErrorAutoBalance era -> Bool
+isAdaShortfall = \case
+  Exp.TxBodyErrorBalanceNegative lovelace _ -> lovelace < 0
+  Exp.BalanceIsNegative lovelace _ -> lovelace < 0
+  Exp.TxBodyErrorAdaBalanceTooSmall {} -> True
+  _otherError -> False
 
 finalizeGYBalancedTx :: GYBuildTxEnv v -> GYBalancedTx v -> Int -> Either GYBuildTxError GYTxBody
 finalizeGYBalancedTx
@@ -433,38 +437,29 @@ finalizeGYBalancedTx
     , gybtxDonation = donation
     }
   numSkeletonOuts = do
-    when usesPlutusV4 $ Left GYBuildTxPlutusV4NotSupported
+    body <- maybe (Left GYBuildTxPlutusV4NotSupported) Right mbody
+    utxosApi <- maybe (Left GYBuildTxPlutusV4NotSupported) Right $ utxosToExp @ApiEra utxos
     bc <-
-      gytxecPostBodyContentMapper ec
+      gytxecPostBodyContentMapper ec era
         <$> makeTransactionBodyAutoBalanceWrapper
           collaterals
           ss
           eh
           pp
           ps
-          (utxosToApi utxos)
-          (gytxecPreBodyContentMapper ec body)
+          utxosApi
+          (gytxecPreBodyContentMapper ec era body)
           (maybe changeAddr utxoAddress $ gytxecFeeUtxo ec)
           unregisteredStakeCredsMap
           estimateKeyWitnesses
           numSkeletonOuts
           (isJust $ gytxecFeeUtxo ec)
-    b <- first (GYBuildTxBodyErrorAutoBalance . Api.TxBodyError) $ Api.createTransactionBody Api.ShelleyBasedEraConway bc
-    first GYBuildTxCborSimplificationError $ simplifyGYTxBodyCbor (txBodyFromApi b)
+    Exp.UnsignedTx ltx <- first (GYBuildTxBodyErrorAutoBalance . Exp.TxBodyErrorMakeUnsignedTx) $ Exp.makeUnsignedTx era bc
+    first GYBuildTxCborSimplificationError $ simplifyGYTxBodyCbor $ txBodyFromApi $ Api.getTxBody $ Api.ShelleyTx (Api.convert era) ltx
    where
-    scripts = witnessScripts ins mmint wdrls certs vps pps
+    era = Exp.useEra @ApiEra
 
-    -- cardano-api silently leaves a Plutus V4 reference script out of a Conway transaction, and the fee is then too low.
-    usesPlutusV4 =
-      PlutusV4
-        `elem` ( [buildPlutusScriptVersion s | GYBuildPlutusScript s <- scripts]
-                  <> [ scriptVersion' s
-                     | Just (GYPlutusScript s) <-
-                        map gyTxInDetScriptRef ins
-                          <> map gyTxOutRefS outs
-                          <> map utxoRefScript (utxosToList utxosRefInputs)
-                     ]
-               )
+    scripts = witnessScripts ins mmint wdrls certs vps pps
 
     -- Over-estimate the number of key witnesses required for the transaction.
     -- We do not provide support for byron key witnesses in our estimate as @Api.makeTransactionBodyAutoBalance@ does not consider them, i.e., count of key witnesses returned here are considered as shelley key witnesses by cardano api.
@@ -507,14 +502,6 @@ finalizeGYBalancedTx
       simpleScriptOf (GYBuildSimpleScriptInlined s) = s
       simpleScriptOf (GYBuildSimpleScriptReference _ s) = s
 
-    inRefs :: Api.TxInsReference Api.BuildTx ApiEra
-    inRefs = case inRefs' of
-      [] -> Api.TxInsReferenceNone
-      _ -> Api.TxInsReference Api.BabbageEraOnwardsConway inRefs' (Api.BuildTxWith mempty)
-
-    inRefs' :: [Api.TxIn]
-    inRefs' = [txOutRefToApi r | r <- utxosRefs utxosRefInputs]
-
     ins = insBeforeAddingFeeUtxo <> (case gytxecFeeUtxo ec of Nothing -> mempty; Just feeUtxo -> [utxoToTxInDetailed feeUtxo GYTxInWitnessKey])
 
     -- utxos for inputs
@@ -522,261 +509,153 @@ finalizeGYBalancedTx
     utxosIn = utxosFromList $ utxoFromTxInDetailed <$> ins
 
     -- Map to lookup information for various utxos.
+    -- The value of the collateral is all that matters: it neither runs nor pays for its reference script.
     utxos :: GYUTxOs
-    utxos = utxosIn <> utxosRefInputs <> collaterals
+    utxos = utxosIn <> utxosRefInputs <> utxosFromList [utxo {utxoRefScript = Nothing} | utxo <- utxosToList collaterals]
 
-    outs' :: [Api.S.TxOut Api.S.CtxTx ApiEra]
-    outs' = txOutToApi <$> outs
-
-    ins' :: [(Api.TxIn, Api.BuildTxWith Api.BuildTx (Api.Witness Api.WitCtxTxIn ApiEra))]
-    ins' = [txInToApi (isInlineDatum $ gyTxInDetDatum i) (gyTxInDet i) | i <- ins]
-
-    collaterals' :: Api.TxInsCollateral ApiEra
-    collaterals' = case utxosRefs collaterals of
-      [] -> Api.TxInsCollateralNone
-      orefs -> Api.TxInsCollateral Api.AlonzoEraOnwardsConway $ txOutRefToApi <$> orefs
-
-    -- will be filled by makeTransactionBodyAutoBalance
-    fee :: Api.TxFee ApiEra
-    fee = Api.TxFeeExplicit Api.ShelleyBasedEraConway $ Ledger.Coin 0
-
-    lb' :: Api.TxValidityLowerBound ApiEra
-    lb' =
-      maybe
-        Api.TxValidityNoLowerBound
-        (Api.TxValidityLowerBound Api.AllegraEraOnwardsConway . slotToApi)
-        lb
-
-    ub' :: Api.TxValidityUpperBound ApiEra
-    ub' = Api.TxValidityUpperBound Api.ShelleyBasedEraConway $ slotToApi <$> ub
-
-    extra :: Api.TxExtraKeyWitnesses ApiEra
-    extra = case toList signers of
-      [] -> Api.TxExtraKeyWitnessesNone
-      pkhs -> Api.TxExtraKeyWitnesses Api.AlonzoEraOnwardsConway $ pubKeyHashToApi <$> pkhs
-
-    mint :: Api.TxMintValue Api.BuildTx ApiEra
+    mint :: Maybe (Exp.TxMintValue (LedgerEra ApiEra))
     mint = case mmint of
-      Nothing -> Api.TxMintNone
+      Nothing -> Just $ Exp.TxMintValue mempty
       Just (v, xs) ->
         let policyIdWit = Map.fromList [(mintingPolicyIdFromWitness p, (p, r)) | (p, r) <- xs]
-            mintVal ::
-              Map
-                Api.S.PolicyId
-                ( Api.S.PolicyAssets
-                , Api.S.BuildTxWith
-                    Api.S.BuildTx
-                    (Api.S.ScriptWitness Api.S.WitCtxMint ApiEra)
-                )
-            mintVal =
-              valueToList v
-                & foldl'
-                  ( \acc (asc, amt) -> case asc of
-                      GYLovelace -> error "absurd: trying to mint ada value"
-                      GYToken pid tn -> case Map.lookup pid policyIdWit of
-                        Nothing -> error $ "absurd: policy id " <> show pid <> " not found in wit map " <> show policyIdWit
-                        Just (p, r) ->
-                          Map.insertWith
-                            (\(pa1, btw1) (pa2, _) -> (pa1 <> pa2, btw1))
-                            (mintingPolicyIdToApi pid)
-                            ( Api.PolicyAssets $ Map.singleton (tokenNameToApi tn) (Api.Quantity amt)
-                            , Api.BuildTxWith
-                                ( case p of
-                                    GYBuildPlutusScript s -> gyMintingScriptWitnessToApiPlutusSW s (redeemerToApi r) (Api.ExecutionUnits 0 0)
-                                    GYBuildSimpleScript s -> simpleScriptWitnessToApi s
-                                )
-                            )
-                            acc
-                  )
-                  mempty
-         in Api.TxMintValue Api.MaryEraOnwardsConway mintVal
+            mintOf (asc, amt) = case asc of
+              GYLovelace -> error "absurd: trying to mint ada value"
+              GYToken pid tn -> case Map.lookup pid policyIdWit of
+                Nothing -> error $ "absurd: policy id " <> show pid <> " not found in wit map " <> show policyIdWit
+                Just (p, r) -> do
+                  wit <- mintingWitnessToExp @ApiEra p r
+                  Just (mintingPolicyIdToApi pid, (Api.PolicyAssets $ Map.singleton (tokenNameToApi tn) (Api.Quantity amt), wit))
+         in Exp.TxMintValue . Map.fromListWith (\(pa1, wit) (pa2, _) -> (pa1 <> pa2, wit)) <$> traverse mintOf (valueToList v)
 
-    -- Putting `TxTotalCollateralNone` & `TxReturnCollateralNone` would have them appropriately calculated by `makeTransactionBodyAutoBalance` but then return collateral it generates is only for ada. To support multi-asset collateral input we therefore calculate correct values ourselves and put appropriate entries here to have `makeTransactionBodyAutoBalance` calculate appropriate overestimated fees.
-    (dummyTotCol :: Api.TxTotalCollateral ApiEra, dummyRetCol :: Api.TxReturnCollateral Api.CtxTx ApiEra) =
+    -- Without these two, `makeTransactionBodyAutoBalance` returns the collateral above the need only once the fee is known. We put in the largest values here, so that the first fee is not too low.
+    (dummyTotCol :: Maybe Exp.TxTotalCollateral, dummyRetCol :: Maybe (Exp.TxReturnCollateral (LedgerEra ApiEra))) =
       if mempty == collaterals
-        then
-          (Api.TxTotalCollateralNone, Api.TxReturnCollateralNone)
+        then (Nothing, Nothing)
         else
           ( -- Total collateral must be <= lovelaces available in collateral inputs.
-            Api.TxTotalCollateral retColSup (Ledger.Coin $ fst $ valueSplitAda collateralTotalValue)
+            Just $ Exp.TxTotalCollateral $ Ledger.Coin $ fst $ valueSplitAda collateralTotalValue
           , -- Return collateral must be <= what is in collateral inputs.
-            Api.TxReturnCollateral retColSup $ txOutToApi $ GYTxOut changeAddr collateralTotalValue Nothing Nothing
+            Just $ returnCollateral @ApiEra changeAddr collateralTotalValue
           )
      where
       collateralTotalValue :: GYValue
       collateralTotalValue = foldMapUTxOs utxoValue collaterals
 
-    txMetadata :: Api.TxMetadataInEra ApiEra
-    txMetadata = maybe Api.TxMetadataNone toMetaInEra mbTxMetadata
-     where
-      toMetaInEra :: GYTxMetadata -> Api.TxMetadataInEra ApiEra
-      toMetaInEra gymd =
-        let md = txMetadataToApi gymd
-         in if md == mempty then Api.TxMetadataNone else Api.TxMetadataInEra Api.ShelleyBasedEraConway md
-
-    wdrls' :: Api.TxWithdrawals Api.BuildTx ApiEra
-    wdrls' = if wdrls == mempty then Api.TxWithdrawalsNone else Api.TxWithdrawals Api.ShelleyBasedEraConway $ map txWdrlToApi wdrls
-
-    certs' =
-      if certs == mempty
-        then Api.TxCertificatesNone
-        else
-          let apiCerts = map (Data.Binfunctor.second pure . txCertToApi) certs
-           in Api.TxCertificates Api.ShelleyBasedEraConway (fromList apiCerts)
-
     unregisteredStakeCredsMap = Map.fromList [(stakeCredentialToApi sc, fromIntegral amt) | GYStakeAddressDeregistrationCertificate amt sc <- map gyTxCertCertificate' certs]
 
-    vps' =
-      if vps == mempty
-        then Nothing
-        else
-          let vpsApi =
-                Api.TxVotingProcedures (votingProceduresToLedger (Map.map snd vps)) $
-                  Api.BuildTxWith
-                    ( Map.map fst vps
-                        -- https://github.com/IntersectMBO/cardano-api/issues/722.
-                        & Map.filter
-                          ( \case
-                              GYTxBuildWitnessKey -> False
-                              GYTxBuildWitnessPlutusScript _ _ -> True
-                              GYTxBuildWitnessSimpleScript _ -> True
-                          )
-                        & Map.mapKeys voterToLedger
-                        & Map.map unsafeBuildScriptWitnessToApi
-                    )
-           in Just vpsApi >>= Api.mkFeatured
-    pps' =
-      if pps == mempty
-        then Nothing
-        else
-          let ppsApi =
-                Api.mkTxProposalProcedures
-                  ( map
-                      ( \(propProc, wit) ->
-                          let propProc' = completeProposalProcedure propProc (pp ^. Ledger.ppGovActionDepositL & fromIntegral) & propProcToLedger
-                           in ( propProc'
-                              , case wit of
-                                  GYTxBuildWitnessKey -> Nothing
-                                  w@(GYTxBuildWitnessPlutusScript _ _) -> Just $ unsafeBuildScriptWitnessToApi w
-                                  w@(GYTxBuildWitnessSimpleScript _) -> Just $ unsafeBuildScriptWitnessToApi w
-                              )
-                      )
-                      pps
-                  )
-           in Just ppsApi >>= Api.mkFeatured
+    votes =
+      forM (Map.toList vps) $ \(voter, (wit, procedures)) ->
+        (votingProceduresToLedger $ Map.singleton voter procedures,) <$> votingWitnessToExp @ApiEra wit
 
-    body :: Api.TxBodyContent Api.BuildTx ApiEra
-    body =
-      Api.TxBodyContent
-        { Api.txIns = ins'
-        , Api.txInsCollateral = collaterals'
-        , Api.txInsReference = inRefs
-        , Api.txOuts = outs'
-        , Api.txTotalCollateral = dummyTotCol
-        , Api.txReturnCollateral = dummyRetCol
-        , Api.txFee = fee
-        , Api.txValidityLowerBound = lb'
-        , Api.txValidityUpperBound = ub'
-        , Api.txMetadata = txMetadata
-        , Api.txAuxScripts = Api.TxAuxScriptsNone
-        , Api.txExtraKeyWits = extra
-        , Api.txProtocolParams = Api.BuildTxWith $ Just $ Api.S.LedgerProtocolParameters pp
-        , Api.txWithdrawals = wdrls'
-        , Api.txCertificates = certs'
-        , Api.txUpdateProposal = Api.TxUpdateProposalNone
-        , Api.txMintValue = mint
-        , Api.txScriptValidity = Api.TxScriptValidityNone
-        , Api.txProposalProcedures = pps'
-        , Api.txVotingProcedures = vps'
-        , Api.txCurrentTreasuryValue = Nothing -- FIXME:?
-        , Api.txTreasuryDonation = if donation == 0 then Nothing else Api.mkFeatured (fromIntegral donation)
-        }
+    proposals =
+      forM pps $ \(propProc, wit) ->
+        (propProcToLedger $ completeProposalProcedure propProc (pp ^. Ledger.ppGovActionDepositL & fromIntegral),) <$> proposalWitnessToExp @ApiEra wit
+
+    -- 'Nothing' if the era doesn't support one of the scripts.
+    mbody :: Maybe (Exp.TxBodyContent (LedgerEra ApiEra))
+    mbody = do
+      txIns <- traverse (\i -> txInToExp @ApiEra (isInlineDatum $ gyTxInDetDatum i) (gyTxInDet i)) ins
+      (txOuts, supplementalDatums) <- unzip <$> traverse (txOutToExp @ApiEra) outs
+      mintValue <- mint
+      withdrawals <- forM wdrls $ \GYTxWdrl {..} ->
+        (stakeAddressToApi gyTxWdrlStakeAddress,Ledger.Coin $ toInteger gyTxWdrlAmount,) <$> withdrawalWitnessToExp @ApiEra gyTxWdrlWitness
+      certificates <- forM certs $ \(GYTxCert' cert wit) ->
+        (certificateToApi @ApiEra cert,) <$> maybe (Just Exp.AnyKeyWitnessPlaceholder) (certificateWitnessToExp @ApiEra) wit
+      votes' <- votes
+      proposals' <- proposals
+      Just $
+        Exp.defaultTxBodyContent
+          & Exp.setTxIns txIns
+          & Exp.setTxInsCollateral (txOutRefToApi <$> utxosRefs collaterals)
+          & Exp.setTxInsReference (Exp.TxInsReference (txOutRefToApi <$> utxosRefs utxosRefInputs) Set.empty)
+          & Exp.setTxOuts txOuts
+          & Exp.setTxSupplementalDatums (mconcat supplementalDatums)
+          & maybe id Exp.setTxTotalCollateral dummyTotCol
+          & maybe id Exp.setTxReturnCollateral dummyRetCol
+          & maybe id (Exp.setTxValidityLowerBound . slotToApi) lb
+          & maybe id (Exp.setTxValidityUpperBound . slotToApi) ub
+          & maybe id (Exp.setTxMetadata . txMetadataToApi) mbTxMetadata
+          & Exp.setTxExtraKeyWits (Exp.TxExtraKeyWitnesses $ pubKeyHashToApi <$> toList signers)
+          & Exp.setTxProtocolParams pp
+          & Exp.setTxWithdrawals (Exp.TxWithdrawals withdrawals)
+          & Exp.setTxCertificates (Exp.mkTxCertificates era certificates)
+          & Exp.setTxMintValue mintValue
+          & (if null proposals' then id else Exp.setTxProposalProcedures $ Exp.mkTxProposalProcedures @ApiEra proposals')
+          -- There is one entry for each voter, so there is nothing to merge that could fail.
+          & (if null votes' then id else either (error . ("absurd: " <>) . show) Exp.setTxVotingProcedures $ Exp.mkTxVotingProcedures votes')
+          & (if donation == 0 then id else Exp.setTxTreasuryDonation $ fromIntegral donation)
+
+-- | The output that gives back the collateral which isn't needed.
+returnCollateral :: forall era. Exp.IsEra era => GYAddress -> GYValue -> Exp.TxReturnCollateral (LedgerEra era)
+returnCollateral addr value =
+  Exp.TxReturnCollateral $
+    Exp.obtainCommonConstraints (Exp.useEra @era) $
+      Ledger.mkBasicTxOut (Api.toShelleyAddr $ addressToApi' addr) (Api.toMaryValue $ valueToApi value)
 
 {- | Wraps around 'Api.makeTransactionBodyAutoBalance' just to verify the final ex units and tx size are within limits.
 
 If not checked, the returned txbody may fail during submission.
 -}
 makeTransactionBodyAutoBalanceWrapper ::
+  forall era.
+  Exp.IsEra era =>
   GYUTxOs ->
   SystemStart ->
-  Api.S.EraHistory ->
-  ApiProtocolParameters ->
+  Api.EraHistory ->
+  Ledger.PParams (LedgerEra era) ->
   Set (Api.Hash Api.StakePoolKey) ->
-  Api.S.UTxO ApiEra ->
-  Api.S.TxBodyContent Api.S.BuildTx ApiEra ->
+  Ledger.UTxO (LedgerEra era) ->
+  Exp.TxBodyContent (LedgerEra era) ->
   GYAddress ->
   Map.Map Api.StakeCredential Ledger.Coin ->
   Word ->
   Int ->
   -- | Whether we are using a separate UTxO solely for fees.
   Bool ->
-  Either GYBuildTxError (Api.S.TxBodyContent Api.S.BuildTx ApiEra)
-makeTransactionBodyAutoBalanceWrapper collaterals ss eh pp poolids utxos body changeAddr stakeDelegDeposits nkeys numSkeletonOuts isFeeUtxo = do
+  Either GYBuildTxError (Exp.TxBodyContent (LedgerEra era))
+makeTransactionBodyAutoBalanceWrapper collaterals ss eh pp poolids utxos body changeAddr stakeDelegDeposits nkeys numSkeletonOuts isFeeUtxo = Exp.obtainCommonConstraints (Exp.useEra @era) $ do
   let Ledger.ExUnits
         { exUnitsSteps = maxSteps
         , exUnitsMem = maxMemory
         } = pp ^. Ledger.ppMaxTxExUnitsL
-  let maxTxSize = fromIntegral $ pp ^. Ledger.ppMaxTxSizeL
-      changeAddrApi :: Api.S.AddressInEra ApiEra = addressToApi' changeAddr
+      maxTxSize = fromIntegral $ pp ^. Ledger.ppMaxTxSizeL
+      balance content =
+        Exp.makeTransactionBodyAutoBalance @era
+          ss
+          (Api.toLedgerEpochInfo eh)
+          pp
+          poolids
+          stakeDelegDeposits
+          utxos
+          content
+          (Api.anyAddressInShelleyBasedEra (Api.convert $ Exp.useEra @era) $ addressToApi changeAddr)
+          (Just nkeys)
 
   -- First we obtain the calculated fees to correct for our collaterals.
-  bodyBeforeCollUpdate@(Api.BalancedTxBody _ _ _ (Ledger.Coin feeOld)) <-
-    Api.makeTransactionBodyAutoBalance
-      Api.ShelleyBasedEraConway
-      ss
-      (Api.toLedgerEpochInfo eh)
-      (Api.LedgerProtocolParameters pp)
-      poolids
-      stakeDelegDeposits
-      utxos
-      body
-      changeAddrApi
-      (Just nkeys)
-      & first
-        ( \case
-            e@(Api.TxBodyErrorBalanceNegative lovelace _) | lovelace < 0 -> if isFeeUtxo then GYBuildTxFeeUtxoAdaInsufficient e else GYBuildTxBodyErrorAutoBalance e
-            e@Api.TxBodyErrorAdaBalanceTooSmall {} -> if isFeeUtxo then GYBuildTxFeeUtxoAdaInsufficient e else GYBuildTxBodyErrorAutoBalance e
-            anyOtherBuildError -> GYBuildTxBodyErrorAutoBalance anyOtherBuildError
-        )
+  balancedBeforeCollUpdate@(_, contentBeforeCollUpdate) <-
+    first
+      (\e -> if isFeeUtxo && isAdaShortfall e then GYBuildTxFeeUtxoAdaInsufficient e else GYBuildTxBodyErrorAutoBalance e)
+      (balance body)
 
   -- We should call `makeTransactionBodyAutoBalance` again with updated values of collaterals so as to get slightly lower fee estimate.
-  Api.BalancedTxBody txBodyContent unsignedLTx extraOut _ <-
+  (Exp.UnsignedTx ltx, balancedContent) <-
     if collaterals == mempty
-      then return bodyBeforeCollUpdate
-      else
-        let
-          collateralTotalValue :: GYValue = foldMapUTxOs utxoValue collaterals
-          collateralTotalLovelace :: Integer = fst $ valueSplitAda collateralTotalValue
-          balanceNeeded :: Integer = ceiling $ (feeOld * toInteger (pp ^. ppCollateralPercentageL)) % 100
-         in
-          do
-            (txColl, collRet) <-
-              if collateralTotalLovelace >= balanceNeeded
-                then
-                  return
-                    ( Api.TxTotalCollateral retColSup (Ledger.Coin balanceNeeded)
-                    , Api.TxReturnCollateral retColSup $ txOutToApi $ GYTxOut changeAddr (collateralTotalValue `valueMinus` valueFromLovelace balanceNeeded) Nothing Nothing
-                    )
-                else Left $ GYBuildTxCollateralShortFall (fromInteger balanceNeeded) (fromInteger collateralTotalLovelace)
-
-            -- In this case `makeTransactionBodyAutoBalance` doesn't return
-            -- an error but instead returns `(Api.TxTotalCollateralNone, Api.TxReturnCollateralNone)`
-
-            first GYBuildTxBodyErrorAutoBalance $
-              Api.makeTransactionBodyAutoBalance
-                Api.ShelleyBasedEraConway
-                ss
-                (Api.toLedgerEpochInfo eh)
-                (Api.LedgerProtocolParameters pp)
-                poolids
-                stakeDelegDeposits
-                utxos
-                body {Api.txTotalCollateral = txColl, Api.txReturnCollateral = collRet}
-                changeAddrApi
-                (Just nkeys)
+      then pure balancedBeforeCollUpdate
+      else do
+        let collateralTotalValue :: GYValue = foldMapUTxOs utxoValue collaterals
+            collateralTotalLovelace :: Integer = fst $ valueSplitAda collateralTotalValue
+            Ledger.Coin feeOld = Exp.txFee contentBeforeCollUpdate
+            balanceNeeded :: Integer = ceiling $ (feeOld * toInteger (pp ^. ppCollateralPercentageL)) % 100
+        when (collateralTotalLovelace < balanceNeeded) $
+          Left $
+            GYBuildTxCollateralShortFall (fromInteger balanceNeeded) (fromInteger collateralTotalLovelace)
+        first GYBuildTxBodyErrorAutoBalance $
+          balance $
+            body
+              & Exp.setTxTotalCollateral (Exp.TxTotalCollateral $ Ledger.Coin balanceNeeded)
+              & Exp.setTxReturnCollateral (returnCollateral @era changeAddr $ collateralTotalValue `valueMinus` valueFromLovelace balanceNeeded)
 
   let
-    Api.S.ShelleyTx _ ltx = Api.Tx unsignedLTx []
     -- This sums up the ExUnits for all embedded Plutus Scripts anywhere in the transaction:
     AlonzoScripts.ExUnits
       { AlonzoScripts.exUnitsSteps = steps
@@ -786,7 +665,7 @@ makeTransactionBodyAutoBalanceWrapper collaterals ss eh pp poolids utxos body ch
       let
         -- This low level code is taken verbatim from here: https://github.com/IntersectMBO/cardano-ledger/blob/6db84a7b77e19af58feb2f45dfc50aa70435967b/eras/shelley/impl/src/Cardano/Ledger/Shelley/API/Wallet.hs#L475-L494, as this is what is referred by @cardano-api@ under the hood.
         -- This does not take into account the bootstrap (byron) witnesses.
-        version = eraProtVerLow @ShelleyBasedConwayEra
+        version = eraProtVerLow @(LedgerEra era)
         sigSize = fromIntegral $ sizeSigDSIGN (Proxy @DSIGN)
         dummySig =
           fromRight
@@ -813,10 +692,10 @@ makeTransactionBodyAutoBalanceWrapper collaterals ss eh pp poolids utxos body ch
   -- See: Cardano.Ledger.Shelley.Rules.validateMaxTxSizeUTxO
   unless (txSize <= maxTxSize) $
     Left (GYBuildTxSizeTooBig maxTxSize txSize)
-  if isFeeUtxo
-    then pure txBodyContent
-    else
-      first GYBuildTxCollapseExtraOutError $ collapseExtraOut extraOut txBodyContent numSkeletonOuts
+  pure $
+    if isFeeUtxo
+      then balancedContent
+      else Exp.modTxOuts (collapseExtraOut (length $ Exp.txOuts body) numSkeletonOuts) balancedContent
 
 {- | Collapses the extra out generated in the last step of tx building into
     another change output (If one exists)
@@ -826,33 +705,17 @@ makeTransactionBodyAutoBalanceWrapper collaterals ss eh pp poolids utxos body ch
     outputs are at the start of the txOuts list.
 -}
 collapseExtraOut ::
-  -- | The extra output generated by @makeTransactionBodyAutoBalance@.
-  Api.TxOut Api.S.CtxTx ApiEra ->
-  -- | The body content generated by @makeTransactionBodyAutoBalance@.
-  Api.TxBodyContent Api.S.BuildTx ApiEra ->
+  -- | The number of outputs before balancing. @makeTransactionBodyAutoBalance@ appends its change output to them, if there is anything left over.
+  Int ->
   -- | The number of skeleton outputs we don't want to touch.
   Int ->
-  -- | The updated body with the collapsed outputs
-  Either Api.S.TxBodyError (Api.TxBodyContent Api.S.BuildTx ApiEra)
-collapseExtraOut apiOut@(Api.TxOut _ outVal _ _) bodyContent@Api.TxBodyContent {txOuts} numSkeletonOuts
-  | Api.txOutValueToLovelace outVal == 0 = pure bodyContent
-  | otherwise =
-      case delete apiOut changeOuts of
-        [] -> pure bodyContent
-        ((Api.TxOut sOutAddr sOutVal sOutDat sOutRefScript) : remOuts) ->
-          let
-            nOutVal =
-              Api.TxOutValueShelleyBased Api.ShelleyBasedEraConway $
-                Api.toLedgerValue Api.MaryEraOnwardsConway $
-                  foldMap' Api.txOutValueToValue [sOutVal, outVal]
-
-            -- nOut == new Out == The merging of both apiOut and sOut
-            nOut = Api.TxOut sOutAddr nOutVal sOutDat sOutRefScript
-            -- nOuts == new Outs == The new list of outputs
-            nOuts = skeletonOuts ++ remOuts ++ [nOut]
-           in
-            pure $ bodyContent {Api.txOuts = nOuts}
+  [Exp.TxOut era] ->
+  [Exp.TxOut era]
+collapseExtraOut numOuts numSkeletonOuts txOuts =
+  case (changeOuts, extraOuts) of
+    (Exp.TxOut out : remOuts, [Exp.TxOut extra]) ->
+      skeletonOuts ++ remOuts ++ [Exp.TxOut $ out & Ledger.valueTxOutL .~ ((out ^. Ledger.valueTxOutL) <> (extra ^. Ledger.valueTxOutL))]
+    _nothingToCollapse -> txOuts
  where
-  (skeletonOuts, changeOuts) = splitAt numSkeletonOuts txOuts
-
-type ShelleyBasedConwayEra = Api.S.ShelleyLedgerEra ApiEra
+  (outsBefore, extraOuts) = splitAt numOuts txOuts
+  (skeletonOuts, changeOuts) = splitAt numSkeletonOuts outsBefore

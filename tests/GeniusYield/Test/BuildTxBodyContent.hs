@@ -3,6 +3,7 @@ module GeniusYield.Test.BuildTxBodyContent (
 ) where
 
 import Cardano.Api qualified as Api
+import Cardano.Api.Experimental qualified as Exp
 import Data.Maybe (fromJust)
 import GeniusYield.GYConfig
 import GeniusYield.Imports
@@ -25,7 +26,9 @@ buildTxBodyContentTests config =
         buildBodyContent <- withCfgProviders config mempty $ \provider -> do
           runGYTxQueryMonadIO (cfgNetworkId config) provider $ do
             obtainTxBodyContentBuildTx txBody
-        let txBodyRT = either (error . show) txBodyFromApi $ Api.createTransactionBody Api.ShelleyBasedEraConway buildBodyContent
+        let txBodyRT = case Exp.makeUnsignedTx Exp.ConwayEra buildBodyContent of
+              Left e -> error $ show e
+              Right (Exp.UnsignedTx ltx) -> getTxBody $ txFromApi $ Api.ShelleyTx Api.ShelleyBasedEraConway ltx
         -- Following actually fails as protocol parameters used to build is likely different. But still is useful to make sure that there is no semantic difference.
         txBodyRT @?= txBody
     ]

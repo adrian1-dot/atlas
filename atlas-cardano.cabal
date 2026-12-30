@@ -92,6 +92,7 @@ library
     GeniusYield.Scripts.TestToken
     GeniusYield.Swagger.Utils
     GeniusYield.Transaction
+    GeniusYield.Transaction.BodyContent
     GeniusYield.Transaction.CBOR
     GeniusYield.Transaction.CoinSelection
     GeniusYield.Transaction.CoinSelection.Balance

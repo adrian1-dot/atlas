@@ -20,6 +20,9 @@ module GeniusYield.Transaction.Common (
 ) where
 
 import Cardano.Api qualified as Api
+import Cardano.Api.Experimental qualified as Exp
+import Cardano.Api.Experimental.Era (LedgerEra)
+import Cardano.Api.Experimental.Tx qualified as Exp
 import Cardano.Ledger.Coin qualified as Ledger
 import Data.Default (Default (..))
 import GeniusYield.Imports
@@ -85,10 +88,10 @@ utxoToTxInDetailed utxo witns = GYTxInDetailed (GYTxIn (utxoRef utxo) witns) (ut
 data GYTxExtraConfiguration v = GYTxExtraConfiguration
   { gytxecUtxoInputMapper :: GYUTxO -> GYTxInDetailed v
   -- ^ When coin selection selects additional UTxOs, this function is used to map them to 'GYTxInDetailed'. This in particular is useful, when inputs are selected from a contract based wallet.
-  , gytxecPreBodyContentMapper :: Api.TxBodyContent Api.BuildTx ApiEra -> Api.TxBodyContent Api.BuildTx ApiEra
-  -- ^ This function is called on the 'Api.TxBodyContent' before submitting it to 'makeTransactionBodyAutoBalanceWrapper'.
-  , gytxecPostBodyContentMapper :: Api.TxBodyContent Api.BuildTx ApiEra -> Api.TxBodyContent Api.BuildTx ApiEra
-  -- ^ This function is called on the 'Api.TxBodyContent' after submitting it to 'makeTransactionBodyAutoBalanceWrapper'.
+  , gytxecPreBodyContentMapper :: forall era. Exp.Era era -> Exp.TxBodyContent (LedgerEra era) -> Exp.TxBodyContent (LedgerEra era)
+  -- ^ This function is called on the 'Exp.TxBodyContent' before submitting it to 'makeTransactionBodyAutoBalanceWrapper'.
+  , gytxecPostBodyContentMapper :: forall era. Exp.Era era -> Exp.TxBodyContent (LedgerEra era) -> Exp.TxBodyContent (LedgerEra era)
+  -- ^ This function is called on the 'Exp.TxBodyContent' after submitting it to 'makeTransactionBodyAutoBalanceWrapper'.
   , gytxecFeeUtxo :: Maybe GYUTxO
   -- ^ UTxO to use for fees.
   }
@@ -105,8 +108,8 @@ instance Default (GYTxExtraConfiguration v) where
             , gyTxInDetDatum = utxoOutDatum
             , gyTxInDetScriptRef = utxoRefScript
             }
-      , gytxecPreBodyContentMapper = id
-      , gytxecPostBodyContentMapper = id
+      , gytxecPreBodyContentMapper = const id
+      , gytxecPostBodyContentMapper = const id
       , gytxecFeeUtxo = Nothing
       }
 
@@ -139,9 +142,9 @@ Insufficient funds and similar are considered trivial transaction building error
 -}
 data GYBuildTxError
   = GYBuildTxBalancingError !GYBalancingError
-  | GYBuildTxBodyErrorAutoBalance !(Api.TxBodyErrorAutoBalance ApiEra)
+  | forall era. GYBuildTxBodyErrorAutoBalance !(Exp.TxBodyErrorAutoBalance era)
   | -- | If fee UTxO is provided for in extra build configuration, then this error is raised if it's insufficient to cover for fees and ADA of subsequent change output.
-    GYBuildTxFeeUtxoAdaInsufficient !(Api.TxBodyErrorAutoBalance ApiEra)
+    forall era. GYBuildTxFeeUtxoAdaInsufficient !(Exp.TxBodyErrorAutoBalance era)
   | -- | Execution units required is higher than the maximum as specified by protocol params.
     GYBuildTxExUnitsTooBig
       -- | Tuple of maximum execution steps & memory as given by protocol parameters.
@@ -165,8 +168,8 @@ data GYBuildTxError
   | -- | The transaction runs a Plutus V4 script, or one of its inputs, reference inputs or outputs has one as reference script. The Conway format cannot represent that.
     GYBuildTxPlutusV4NotSupported
   | GYBuildTxCborSimplificationError !CborSimplificationError
-  | GYBuildTxCollapseExtraOutError !Api.TxBodyError
-  deriving stock Show
+
+deriving stock instance Show GYBuildTxError
 
 -------------------------------------------------------------------------------
 -- Transaction Utilities

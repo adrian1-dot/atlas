@@ -1,6 +1,7 @@
 module GeniusYield.Test.GYTxBody (
   alwaysSucceeds,
   buildOwnUtxos,
+  alwaysSucceedsV3,
   feeProtocolParams,
   gyTxBodyTests,
   mockChangeAddress,
@@ -365,9 +366,7 @@ conwayTransactions = LBS8.unlines <$> traverse build examples
       , utxoValue = valueFromLovelace 10_000_000
       }
 
-  -- (program 1.1.0 (lam ctx (con unit ())))
-  alwaysSucceedsV3 :: GYScript 'PlutusV3
-  alwaysSucceedsV3 = fromJust $ scriptFromCBOR "46450101002499"
+-- (program 1.1.0 (lam ctx (con unit ())))
 
 -- | What a test puts into a transaction.
 data TxParts = TxParts
@@ -437,6 +436,9 @@ mockAsset :: GYTokenName -> GYAssetClass
 mockAsset = GYToken "005eaf690cba88f441494e42f5edce9bd7f595c56f99687e2fa0aad4"
 
 -- | A Plutus V2 script that always succeeds.
+alwaysSucceedsV3 :: GYScript 'PlutusV3
+alwaysSucceedsV3 = fromJust $ scriptFromCBOR "46450101002499"
+
 alwaysSucceeds :: GYScript 'PlutusV2
 alwaysSucceeds = fromJust $ scriptFromCBOR "4e4d01000033222220051200120011"
 

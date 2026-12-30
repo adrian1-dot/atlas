@@ -4,8 +4,11 @@ module GeniusYield.Test.TxBuilder (
 ) where
 
 import Cardano.Api qualified as Api
+import Cardano.Api.Experimental qualified as Exp
+import Cardano.Api.Experimental.Tx qualified as Exp
 import Cardano.Slotting.Time (SystemStart (..))
 import Control.Exception (try)
+import Data.Bifunctor (first)
 import Data.Set qualified as Set
 import Data.Time.Clock.POSIX (posixSecondsToUTCTime)
 import Test.Tasty (TestTree, testGroup)
@@ -14,11 +17,13 @@ import Test.Tasty.HUnit (assertFailure, testCase, (@?=))
 import GeniusYield.Providers.Common (mainnetEraHist)
 import GeniusYield.Test.GYTxBody (
   alwaysSucceeds,
+  alwaysSucceedsV3,
   buildOwnUtxos,
   feeProtocolParams,
   mockChangeAddress,
   mockTxOutFromLovelace,
  )
+import GeniusYield.Transaction.CBOR (simplifyTxCbor)
 import GeniusYield.TxBuilder
 import GeniusYield.Types
 
@@ -38,7 +43,7 @@ txBuilderTests =
         body <- spendWallet
         let providers = mockProviders reverse $ utxosFromList wallet
         content <- runGYTxQueryMonadIO GYTestnetPreprod providers $ obtainTxBodyContentBuildTx body
-        map (txOutRefFromApi . fst) (Api.txIns content) @?= txBodyTxIns body
+        map (txOutRefFromApi . fst) (Exp.txIns content) @?= txBodyTxIns body
     , testCase "A transaction is not rebuilt when one of its inputs is missing" $ do
         body <- spendWallet
         let missing = utxoRef $ head wallet
@@ -47,7 +52,22 @@ txBuilderTests =
         case res of
           Left (GYQueryUTxOException (GYNoUtxoAtRef ref)) -> ref @?= missing
           Left e -> assertFailure $ "Unexpected error: " <> show e
-          Right content -> assertFailure $ "Expected an error, but got " <> show (Api.txIns content)
+          Right content -> assertFailure $ "Expected an error, but got " <> show (Exp.txIns content)
+    , testCase "A rebuilt transaction has the same bytes" $ do
+        let providers = mockProviders reverse $ utxosFromList wallet
+            datum = datumFromPlutusData (42 :: Integer)
+            lockedAddress = addressFromValidatorHash GYTestnetPreprod $ scriptHash alwaysSucceedsV3
+        body <-
+          runGYTxBuilderMonadIO GYTestnetPreprod providers [mockChangeAddress] mockChangeAddress Nothing $
+            buildTxBody @'PlutusV3 $
+              mustMint (GYBuildPlutusScript $ GYBuildPlutusScriptInlined alwaysSucceedsV3) unitRedeemer "A" 1
+                <> mustHaveOutput (mkGYTxOut lockedAddress (valueFromLovelace 5_000_000) datum)
+                <> mustHaveOutput (mkGYTxOut lockedAddress (valueFromLovelace 5_000_000) datum) {gyTxOutDatum = Just (datum, GYTxOutUseInlineDatum)}
+                <> isInvalidAfter (slotFromApi 1_000)
+        content <- runGYTxQueryMonadIO GYTestnetPreprod providers $ obtainTxBodyContentBuildTx body
+        case Exp.makeUnsignedTx Exp.ConwayEra content of
+          Left e -> assertFailure $ show e
+          Right (Exp.UnsignedTx tx) -> first show (txToHex <$> simplifyTxCbor (txFromApi $ Api.ShelleyTx Api.ShelleyBasedEraConway tx)) @?= Right (txToHex $ unsignedTx body)
     ]
  where
   wallet = utxosToList $ buildOwnUtxos $ replicate 3 $ valueFromLovelace 100_000_000

@@ -14,13 +14,13 @@ module GeniusYield.Types.Certificate (
   certificateToStakeCredential,
 ) where
 
-import Cardano.Api qualified as Api
+import Cardano.Api.Experimental qualified as Exp (IsEra (..), obtainCommonConstraints)
 import Cardano.Api.Experimental.Certificate qualified as Exp
+import Cardano.Api.Experimental.Era (LedgerEra)
 import Cardano.Ledger.Api qualified as Ledger
 import Cardano.Ledger.BaseTypes qualified as Ledger
 import Cardano.Ledger.Coin qualified as Ledger
 import Cardano.Ledger.Conway.Core qualified as Ledger
-import Cardano.Ledger.Conway.TxCert qualified as Ledger
 import Cardano.Ledger.Keys qualified as Ledger
 import Control.Lens ((^.))
 import GHC.Natural (Natural)
@@ -32,7 +32,7 @@ import GeniusYield.Types.Credential (
   credentialFromLedger,
   credentialToLedger,
   stakeCredentialFromLedger,
-  stakeCredentialToApi,
+  stakeCredentialToLedger,
  )
 import GeniusYield.Types.Delegatee (
   GYDelegatee,
@@ -40,7 +40,6 @@ import GeniusYield.Types.Delegatee (
   delegateeToLedger,
  )
 import GeniusYield.Types.Epoch (GYEpochNo, epochNoFromLedger, epochNoToLedger)
-import GeniusYield.Types.Era
 import GeniusYield.Types.KeyHash
 import GeniusYield.Types.KeyRole
 import GeniusYield.Types.Pool (GYPoolParams (..), poolParamsFromLedger, poolParamsToLedger)
@@ -96,55 +95,43 @@ finaliseCert pp = \case
   Ledger.Coin ppDRepDeposit = pp ^. Ledger.ppDRepDepositL
   ppDRepDeposit' :: Natural = fromIntegral ppDRepDeposit
 
-certificateToApi :: GYCertificate -> Exp.Certificate (Api.ShelleyLedgerEra ApiEra)
-certificateToApi = \case
-  GYStakeAddressRegistrationCertificate dep sc ->
-    Exp.makeStakeAddressRegistrationCertificate @ApiEra (f sc) (fromIntegral dep)
-  GYStakeAddressDeregistrationCertificate ref sc ->
-    Exp.makeStakeAddressUnregistrationCertificate @ApiEra (f sc) (fromIntegral ref)
-  GYStakeAddressDelegationCertificate sc del ->
-    Exp.makeStakeAddressDelegationCertificate @ApiEra (f sc) (g del)
-  GYStakeAddressRegistrationDelegationCertificate dep sc del ->
-    Exp.makeStakeAddressAndDRepDelegationCertificate @ApiEra (f sc) (g del) (fromIntegral dep)
-  GYDRepRegistrationCertificate dep cred manchor ->
-    Exp.makeDrepRegistrationCertificate @ApiEra (credentialToLedger cred) (fromIntegral dep) (anchorToLedger <$> manchor)
-  GYDRepUpdateCertificate cred manchor ->
-    Exp.makeDrepUpdateCertificate @ApiEra (credentialToLedger cred) (anchorToLedger <$> manchor)
-  GYDRepUnregistrationCertificate cred refund ->
-    Exp.makeDrepUnregistrationCertificate @ApiEra (credentialToLedger cred) (fromIntegral refund)
-  GYStakePoolRegistrationCertificate poolParams ->
-    Exp.makeStakePoolRegistrationCertificate @ApiEra (poolParamsToLedger poolParams)
-  GYStakePoolRetirementCertificate poolId epoch ->
-    Exp.makeStakePoolRetirementCertificate @ApiEra (keyHashToApi poolId) (epochNoToLedger epoch)
-  GYCommitteeHotKeyAuthCertificate cold hot ->
-    Exp.makeCommitteeHotKeyAuthorizationCertificate @ApiEra (credentialToLedger cold) (credentialToLedger hot)
-  GYCommitteeColdKeyResignationCertificate cold manchor ->
-    Exp.makeCommitteeColdkeyResignationCertificate @ApiEra (credentialToLedger cold) (anchorToLedger <$> manchor)
+certificateToApi :: forall era. Exp.IsEra era => GYCertificate -> Exp.Certificate (LedgerEra era)
+certificateToApi cert = Exp.obtainCommonConstraints (Exp.useEra @era) $ Exp.Certificate $ case cert of
+  GYStakeAddressRegistrationCertificate dep sc -> Ledger.RegDepositTxCert (f sc) (fromIntegral dep)
+  GYStakeAddressDeregistrationCertificate ref sc -> Ledger.UnRegDepositTxCert (f sc) (fromIntegral ref)
+  GYStakeAddressDelegationCertificate sc del -> Ledger.DelegTxCert (f sc) (g del)
+  GYStakeAddressRegistrationDelegationCertificate dep sc del -> Ledger.RegDepositDelegTxCert (f sc) (g del) (fromIntegral dep)
+  GYDRepRegistrationCertificate dep cred manchor -> Ledger.RegDRepTxCert (credentialToLedger cred) (fromIntegral dep) (h manchor)
+  GYDRepUpdateCertificate cred manchor -> Ledger.UpdateDRepTxCert (credentialToLedger cred) (h manchor)
+  GYDRepUnregistrationCertificate cred refund -> Ledger.UnRegDRepTxCert (credentialToLedger cred) (fromIntegral refund)
+  GYStakePoolRegistrationCertificate poolParams -> Ledger.RegPoolTxCert (poolParamsToLedger poolParams)
+  GYStakePoolRetirementCertificate poolId epoch -> Ledger.RetirePoolTxCert (keyHashToLedger poolId) (epochNoToLedger epoch)
+  GYCommitteeHotKeyAuthCertificate cold hot -> Ledger.AuthCommitteeHotKeyTxCert (credentialToLedger cold) (credentialToLedger hot)
+  GYCommitteeColdKeyResignationCertificate cold manchor -> Ledger.ResignCommitteeColdTxCert (credentialToLedger cold) (h manchor)
  where
-  f = stakeCredentialToApi
+  f = stakeCredentialToLedger
   g = delegateeToLedger
+  h manchor = Ledger.maybeToStrictMaybe (anchorToLedger <$> manchor)
 
-certificateFromApiMaybe :: Exp.Certificate (Api.ShelleyLedgerEra ApiEra) -> Maybe GYCertificate
-certificateFromApiMaybe (Exp.Certificate x) = case x of
-  Ledger.ConwayTxCertDeleg delCert -> case delCert of
-    Ledger.ConwayRegCert sc (Ledger.SJust dep) -> Just $ GYStakeAddressRegistrationCertificate (fromIntegral dep) (f sc)
-    Ledger.ConwayRegCert _ Ledger.SNothing -> Nothing
-    Ledger.ConwayUnRegCert sc (Ledger.SJust ref) -> Just $ GYStakeAddressDeregistrationCertificate (fromIntegral ref) (f sc)
-    Ledger.ConwayUnRegCert _ Ledger.SNothing -> Nothing
-    Ledger.ConwayDelegCert sc del -> Just $ GYStakeAddressDelegationCertificate (f sc) (g del)
-    Ledger.ConwayRegDelegCert sc del dep -> Just $ GYStakeAddressRegistrationDelegationCertificate (fromIntegral dep) (f sc) (g del)
-  Ledger.ConwayTxCertGov govCert -> case govCert of
-    Ledger.ConwayRegDRep cred dep manchor -> Just $ GYDRepRegistrationCertificate (fromIntegral dep) (credentialFromLedger cred) (Ledger.strictMaybeToMaybe (anchorFromLedger <$> manchor))
-    Ledger.ConwayUpdateDRep cred manchor -> Just $ GYDRepUpdateCertificate (credentialFromLedger cred) (Ledger.strictMaybeToMaybe (anchorFromLedger <$> manchor))
-    Ledger.ConwayUnRegDRep cred refund -> Just $ GYDRepUnregistrationCertificate (credentialFromLedger cred) (fromIntegral refund)
-    Ledger.ConwayAuthCommitteeHotKey cold hot -> Just $ GYCommitteeHotKeyAuthCertificate (credentialFromLedger cold) (credentialFromLedger hot)
-    Ledger.ConwayResignCommitteeColdKey cold manchor -> Just $ GYCommitteeColdKeyResignationCertificate (credentialFromLedger cold) (Ledger.strictMaybeToMaybe (anchorFromLedger <$> manchor))
-  Ledger.ConwayTxCertPool poolCert -> case poolCert of
-    Ledger.RegPool poolParams -> Just $ GYStakePoolRegistrationCertificate (poolParamsFromLedger poolParams)
-    Ledger.RetirePool poolId epoch -> Just $ GYStakePoolRetirementCertificate (keyHashFromLedger poolId) (epochNoFromLedger epoch)
+certificateFromApiMaybe :: forall era. Exp.IsEra era => Exp.Certificate (LedgerEra era) -> Maybe GYCertificate
+certificateFromApiMaybe (Exp.Certificate x) = Exp.obtainCommonConstraints (Exp.useEra @era) $ case x of
+  Ledger.RegDepositTxCert sc dep -> Just $ GYStakeAddressRegistrationCertificate (fromIntegral dep) (f sc)
+  Ledger.UnRegDepositTxCert sc ref -> Just $ GYStakeAddressDeregistrationCertificate (fromIntegral ref) (f sc)
+  Ledger.DelegTxCert sc del -> Just $ GYStakeAddressDelegationCertificate (f sc) (g del)
+  Ledger.RegDepositDelegTxCert sc del dep -> Just $ GYStakeAddressRegistrationDelegationCertificate (fromIntegral dep) (f sc) (g del)
+  Ledger.RegDRepTxCert cred dep manchor -> Just $ GYDRepRegistrationCertificate (fromIntegral dep) (credentialFromLedger cred) (h manchor)
+  Ledger.UpdateDRepTxCert cred manchor -> Just $ GYDRepUpdateCertificate (credentialFromLedger cred) (h manchor)
+  Ledger.UnRegDRepTxCert cred refund -> Just $ GYDRepUnregistrationCertificate (credentialFromLedger cred) (fromIntegral refund)
+  Ledger.AuthCommitteeHotKeyTxCert cold hot -> Just $ GYCommitteeHotKeyAuthCertificate (credentialFromLedger cold) (credentialFromLedger hot)
+  Ledger.ResignCommitteeColdTxCert cold manchor -> Just $ GYCommitteeColdKeyResignationCertificate (credentialFromLedger cold) (h manchor)
+  Ledger.RegPoolTxCert poolParams -> Just $ GYStakePoolRegistrationCertificate (poolParamsFromLedger poolParams)
+  Ledger.RetirePoolTxCert poolId epoch -> Just $ GYStakePoolRetirementCertificate (keyHashFromLedger poolId) (epochNoFromLedger epoch)
+  -- The certificates of the Shelley era, which name no deposit.
+  _otherwise -> Nothing
  where
   f = stakeCredentialFromLedger
   g = delegateeFromLedger
+  h manchor = Ledger.strictMaybeToMaybe (anchorFromLedger <$> manchor)
 
 -- | This casts relevant credentials to stake credentials as that's how cardano-api treats these under the hood, which is nonetheless ugly.
 certificateToStakeCredential :: GYCertificate -> GYStakeCredential
