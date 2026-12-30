@@ -75,7 +75,7 @@
 * UTxO-RPC: looking up the UTxOs of an address, payment credential or asset gets every page of the result. Before, it returned the first page only when the server split the result.
 * UTxO-RPC: one UTxO with a Plutus V4 reference script, or with a simple script that asks for a guard, no longer fails the lookup for its whole address. The guard is read from the bytes of the output, because UTxO-RPC v1alpha has no field for it. A server that does not send these bytes still gives an error.
 * Kupo: a reference script that can not be read is now an error. Before, its UTxO was returned without a script, and spending it cost too low a fee.
-* Ogmios: proposals that change the cost models of some Plutus versions only can be read.
+* Ogmios: proposals that change some protocol parameters or the cost models of some Plutus versions can be read. Before, one of them made the whole query fail.
 
 ## 0.14.1
 

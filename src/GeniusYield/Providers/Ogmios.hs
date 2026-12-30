@@ -1,3 +1,5 @@
+{-# LANGUAGE AllowAmbiguousTypes #-}
+
 {- |
 Module      : GeniusYield.Providers.Ogmios
 Description : Ogmios provider for remote node connection.
@@ -44,8 +46,11 @@ import Control.Exception (evaluate)
 import Control.Monad ((<=<))
 import Data.Aeson (Value (Null), object, withArray, withObject, (.:), (.:?), (.=))
 import Data.Aeson qualified as Aeson
+import Data.Aeson.Key qualified as Aeson (fromString)
+import Data.Aeson.KeyMap qualified as Aeson (fromList)
 import Data.Aeson.Types qualified as Aeson
 import Data.ByteString.Lazy qualified as BSL
+import Data.Char (toLower)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (listToMaybe)
 import Data.Ratio (denominator, numerator, (%))
@@ -58,7 +63,9 @@ import Data.Time (NominalDiffTime)
 import Data.Time.Clock.POSIX (posixSecondsToUTCTime)
 import Data.Word (Word16, Word32, Word64)
 import Deriving.Aeson
+import GHC.Generics (C1, D1, Meta (MetaSel), Rep, S1, (:*:))
 import GHC.Int (Int64)
+import GHC.TypeLits (KnownSymbol, symbolVal)
 import GeniusYield.Imports
 import GeniusYield.Providers.Common (
   GYProviderException (..),
@@ -753,7 +760,35 @@ deriving instance Eq ProtocolParameters
 deriving instance Show ProtocolParameters
 
 type ProtocolParametersM = ProtocolParametersHKD Ledger.StrictMaybe
-deriving via (CustomJSON '[FieldLabelModifier '[StripPrefix "protocolParameters", LowerFirst]] ProtocolParametersM) instance FromJSON ProtocolParametersM
+type ProtocolParametersMJSON = CustomJSON '[FieldLabelModifier '[StripPrefix "protocolParameters", LowerFirst]] ProtocolParametersM
+
+-- | Ogmios leaves out the parameters that a proposal does not change. Aeson has no default for a missing 'Ledger.StrictMaybe', so they are filled in as @null@.
+instance FromJSON ProtocolParametersM where
+  parseJSON = withObject "ProtocolParametersM" $ \o -> do
+    let unchanged = Aeson.fromList [(Aeson.fromString $ uncapitalise $ drop (length @[] "protocolParameters") name, Null) | name <- fieldNames @(Rep ProtocolParametersM)]
+    CustomJSON params <- parseJSON @ProtocolParametersMJSON $ Aeson.Object $ o <> unchanged
+    pure params
+   where
+    uncapitalise = \case
+      c : cs -> toLower c : cs
+      [] -> []
+
+-- | The names of the fields of a record, from its generic representation.
+class FieldNames (f :: Type -> Type) where
+  fieldNames :: [String]
+
+instance FieldNames f => FieldNames (D1 c f) where
+  fieldNames = fieldNames @f
+
+instance FieldNames f => FieldNames (C1 c f) where
+  fieldNames = fieldNames @f
+
+instance (FieldNames f, FieldNames g) => FieldNames (f :*: g) where
+  fieldNames = fieldNames @f <> fieldNames @g
+
+instance KnownSymbol name => FieldNames (S1 ('MetaSel ('Just name) u s l) f) where
+  fieldNames = [symbolVal $ Proxy @name]
+
 deriving instance Eq ProtocolParametersM
 deriving instance Show ProtocolParametersM
 

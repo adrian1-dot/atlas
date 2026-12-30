@@ -109,11 +109,13 @@ simpleScriptAPIv2 = validatorToApi giftValidatorV2
 -- utilities
 -------------------------------------------------------------------------------
 
--- | Configs for live providers on preprod, or none without the key of the test wallet. At least one config is needed.
+{- | Configs for live providers on preprod, or none without the key of the test wallet. At least one config is needed.
+UTxO-RPC is not among them, because it has no stake pools, proposals or stake addresses.
+-}
 loadProviderConfigs :: IO [GYCoreConfig]
 loadProviderConfigs = do
   hasWallet <- doesFileExist "preprod-submit-test-wallet.skey"
-  if hasWallet then traverse coreConfigIO =<< filterM doesFileExist ["blockfrost-config.json", "ogmios-config.json", "utxorpc-config.json"] else pure []
+  if hasWallet then traverse coreConfigIO =<< filterM doesFileExist ["blockfrost-config.json", "ogmios-config.json"] else pure []
 
 {- | Useful when tests are run with @cabal run@ from the root of the project,
 not the package.
