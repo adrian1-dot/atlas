@@ -3,7 +3,7 @@ module GeniusYield.Test.Providers.UtxoRpc (
 ) where
 
 import Control.Concurrent (threadDelay)
-import Control.Exception (try)
+import Control.Exception (throwIO, try)
 import Control.Lens ((?~))
 import Control.Monad (forM_)
 import Data.ByteString (ByteString)
@@ -101,6 +101,10 @@ awaitTests =
         awaitOn [[pause 1.5, stage PS.STAGE_CONFIRMED]] >>= (@?= True)
     , testCase "Not confirmed in time" $
         awaitWithin 1 [[stage PS.STAGE_MEMPOOL, pause 5]] >>= (@?= False)
+    , testCase "On chain, although the server does not know its stage" $
+        awaitOnChain (const True) 30 [[stage PS.STAGE_UNSPECIFIED, pause 40]] >>= (@?= True)
+    , testCase "On chain only after a while" $
+        awaitOnChain (> 1) 30 [[stage PS.STAGE_UNSPECIFIED], [stage PS.STAGE_UNSPECIFIED]] >>= (@?= True)
     ]
  where
   stage :: PS.Stage -> (NextElem (Proto PS.WaitForTxResponse) -> IO ()) -> IO ()
@@ -111,19 +115,30 @@ awaitTests =
 
   awaitOn = awaitWithin 30
 
-  -- Whether the transaction is confirmed within these seconds. There is one list for each time that we ask; other calls may take one second.
-  awaitWithin seconds answers = do
+  awaitWithin = awaitOnChain $ const False
+
+  -- Whether the transaction is confirmed within these seconds. The first argument says whether it is on chain, from how often we asked
+  -- for that before. There is one list for each time that we ask; other calls may take one second.
+  awaitOnChain onChain seconds answers = do
     left <- newIORef answers
+    asked <- newIORef (0 :: Int)
     let waitForTx _ send = do
           answer <- atomicModifyIORef' left $ \case
             [] -> ([], [])
             x : xs -> (xs, x)
           mapM_ ($ send) answer
           send NoNextElem
+        readTx _ = do
+          before <- atomicModifyIORef' asked $ \n -> (n + 1, n)
+          if onChain before
+            then pure $ Proto $ defMessage & PQF.tx .~ defMessage
+            else throwIO $ GrpcException GrpcNotFound Nothing Nothing []
+        queries :: Methods IO (ProtobufMethodsOf PQ.QueryService)
+        queries = UnsupportedMethod $ UnsupportedMethod $ UnsupportedMethod $ UnsupportedMethod $ Method (mkNonStreaming readTx) $ UnsupportedMethod $ UnsupportedMethod NoMoreMethods
         methods :: Methods IO (ProtobufMethodsOf PS.SubmitService)
         methods = UnsupportedMethod $ UnsupportedMethod $ UnsupportedMethod $ Method (mkServerStreaming waitForTx) $ UnsupportedMethod NoMoreMethods
         config = ServerConfig {serverInsecure = Just $ InsecureConfig (Just "127.0.0.1") 0, serverSecure = Nothing}
-    server <- mkGrpcServer def $ fromMethods methods
+    server <- mkGrpcServer def $ fromMethods queries <> fromMethods methods
     forkServer def config server $ \running -> do
       port <- getServerPort running
       let utxoRpcConfig = (defaultUtxoRpcConfig "127.0.0.1" (fromIntegral port) False 0) {utxoRpcDefaultTimeout = Just $ Timeout Second $ TimeoutValue 1}

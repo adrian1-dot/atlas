@@ -60,6 +60,7 @@ import Control.Monad (unless, when)
 import Data.Bifunctor (first)
 import Data.Functor ((<&>))
 import Data.Map.Strict qualified as Map
+import Data.Maybe (isJust)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as Text
@@ -158,6 +159,10 @@ type instance ResponseTrailingMetadata (Protobuf QueryService "readEraSummary") 
 type instance RequestMetadata (Protobuf QueryService "searchUtxos") = NoMetadata
 type instance ResponseInitialMetadata (Protobuf QueryService "searchUtxos") = NoMetadata
 type instance ResponseTrailingMetadata (Protobuf QueryService "searchUtxos") = NoMetadata
+
+type instance RequestMetadata (Protobuf QueryService "readTx") = NoMetadata
+type instance ResponseInitialMetadata (Protobuf QueryService "readTx") = NoMetadata
+type instance ResponseTrailingMetadata (Protobuf QueryService "readTx") = NoMetadata
 
 type instance RequestMetadata (Protobuf QueryService "readData") = NoMetadata
 type instance ResponseInitialMetadata (Protobuf QueryService "readData") = NoMetadata
@@ -1889,10 +1894,11 @@ utxoRpcSubmitTx provider uc tx = do
 -- Await tx confirmation
 --------------------------------------------------------------------------------
 
-{- | Await confirmation of a submitted 'GYTxId' via UTxO-RPC's WaitForTx.
+{- | Await confirmation of a 'GYTxId', for 'maxAttempts' times 'checkInterval' in total.
 
-The server reports each stage of the transaction on a stream, so there is nothing to poll: this waits for 'maxAttempts' times
-'checkInterval' in total. If the stream breaks or ends before the transaction is confirmed, it is opened again after 'checkInterval'.
+UTxO-RPC's WaitForTx reports each stage of the transaction on a stream. A server such as Dolos only knows the stages of the
+transactions in its own mempool, so it says nothing about one that was submitted elsewhere, or that was confirmed long ago. So each
+round first asks with ReadTx whether the transaction is on chain, and then follows the stream for a few seconds.
 
 __NOTE:__ UTxO-RPC's 'WaitForTxResponse' only reports a coarse-grained
 'Stage' (acknowledged\/mempool\/network\/confirmed), not a block-depth
@@ -1907,7 +1913,9 @@ utxoRpcAwaitTxConfirmed _provider uc params@GYAwaitTxParameters {..} txId = do
       go = do
         now <- getMonotonicTime
         when (now >= end) $ throwIO $ GYAwaitTxException params
-        confirmed <- utxoRpcCallWithReconnect uc (waitFor $ end - now) `catch` \e -> if isInterruption e then pure False else throwIO e
+        let seconds = min (end - now) $ max 5 $ fromIntegral checkInterval / 1_000_000
+            isConfirmed conn = isOnChain seconds conn >>= \onChain -> if onChain then pure True else waitFor seconds conn
+        confirmed <- utxoRpcCallWithReconnect uc isConfirmed `catch` \e -> if isInterruption e then pure False else throwIO e
         unless confirmed $ threadDelay checkInterval >> go
   go
  where
@@ -1917,6 +1925,20 @@ utxoRpcAwaitTxConfirmed _provider uc params@GYAwaitTxParameters {..} txId = do
       & Submit_Fields.ref
       .~ [Api.serialiseToRawBytes (txIdToApi txId)]
 
+  -- Whether the server has the transaction in a block. Without an answer to that, there is still the stream.
+  isOnChain :: Double -> Connection -> IO Bool
+  isOnChain seconds conn =
+    handle (\e -> if grpcError e == GrpcUnavailable then throwIO e else pure False) $ do
+      response <-
+        nonStreaming
+          conn
+          (rpcWith @(Protobuf QueryService "readTx") def {callTimeout = Just $ milliseconds seconds})
+          (Proto $ defMessage & Query_Fields.hash .~ Api.serialiseToRawBytes (txIdToApi txId))
+      pure $ isJust $ getProto response ^. Query_Fields.maybe'tx
+
+  milliseconds :: Double -> Timeout
+  milliseconds seconds = Timeout Millisecond $ TimeoutValue $ min 99_999_999 $ ceiling $ seconds * 1_000
+
   -- Whether the server says that the transaction is confirmed, before the stream ends and within these seconds.
   waitFor :: Double -> Connection -> IO Bool
   waitFor seconds conn =
@@ -1924,7 +1946,7 @@ utxoRpcAwaitTxConfirmed _provider uc params@GYAwaitTxParameters {..} txId = do
     handle (\e -> if grpcError e == GrpcDeadlineExceeded then pure False else throwIO e)
       $ withRPC
         conn
-        def {callTimeout = Just $ Timeout Millisecond $ TimeoutValue $ min 99_999_999 $ ceiling $ seconds * 1_000}
+        def {callTimeout = Just $ milliseconds seconds}
         (Proxy @(Protobuf ProtoSubmit.SubmitService "waitForTx"))
       $ \call -> do
         -- We leave once the transaction is confirmed, although the server may have more to say.
@@ -1932,11 +1954,11 @@ utxoRpcAwaitTxConfirmed _provider uc params@GYAwaitTxParameters {..} txId = do
         sendFinalInput call $ Proto request
         let untilConfirmed =
               recvOutput call >>= \case
-                StreamElem response | isConfirmed response -> pure True
+                StreamElem response | saysConfirmed response -> pure True
                 StreamElem _ -> untilConfirmed
-                FinalElem response _ -> pure $ isConfirmed response
+                FinalElem response _ -> pure $ saysConfirmed response
                 NoMoreElems _ -> pure False
-            isConfirmed response = getProto response ^. Submit_Fields.stage == ProtoSubmit.STAGE_CONFIRMED
+            saysConfirmed response = getProto response ^. Submit_Fields.stage == ProtoSubmit.STAGE_CONFIRMED
         untilConfirmed
 
   -- The connection broke. Other answers of the server, such as that it does not know the method, stay the same if we ask again.
