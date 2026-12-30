@@ -66,7 +66,8 @@ nestedTxsTests setup =
           buildInner ctx maker mempty mempty $
             mustBeGuardedBy (inlined alwaysFailsV4) unitRedeemer
     , onDijkstra "two inner transactions that need each other" $ \info ctx -> do
-        let [a, b] = [ctxUser2 ctx, ctxUser3 ctx]
+        let a = ctxUser2 ctx
+            b = ctxUser3 ctx
         _ <- submit ctx a $ mintV4 "swap" 1
         let swapped = valueSingleton (tokenV4 "swap") 1
             price = valueFromLovelace 7_000_000
