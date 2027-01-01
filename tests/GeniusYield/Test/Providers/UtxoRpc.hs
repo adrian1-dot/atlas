@@ -95,6 +95,10 @@ eraHistoryTests =
           `gives` [(700, 700, 1), (1_800, 1_800, 3), (2_400, 2_400, 4)]
     , testCase "Slots of an earlier era have another length" $
         [era "byron" (0, 0, 0) $ Just (2_000, 100, 2), era "shelley" (2_000, 100, 2) $ Just (2_000, 100, 2), era "conway" (2_000, 100, 2) Nothing] `gives` [(50, 1_000, 1), (100, 2_000, 2), (700, 2_600, 3)]
+    , testCase "The last era goes on, also if the server knows its end" $
+        [era "conway" (0, 0, 0) $ Just (600, 600, 1)] `gives` [(599, 599, 0), (6_000, 6_000, 10)]
+    , testCase "An era whose end is rounded down" $
+        (`progress` 400) <$> convertEraHistory (genesis 100) [era "conway" (0, 0, 0) $ Just (30, 305, 1), era "unknown" (30, 305, 1) Nothing] @?= Right (Right (39.5, 1))
     , testCase "More entries than there are eras" $
         ([era "conway" (n * 600, n * 600, n) $ Just (n * 600 + 600, n * 600 + 600, n + 1) | n <- [0 .. 19]] <> [era "conway" (12_000, 12_000, 20) Nothing])
           `gives` [(0, 0, 0), (6_100, 6_100, 10), (12_600, 12_600, 21)]
@@ -126,11 +130,18 @@ eraHistoryTests =
         rejected (genesis 1_000) [era "conway" (0, 0, 1) Nothing] noStart
         rejected (genesis 1_000) [defMessage] "an era has no start"
         rejected (genesis 1_000) [era "alonzo" (0, 0, 0) $ Just (600, 600, 1), era "conway" (1_200, 1_200, 2) Nothing] "an era does not end where the next one starts"
+        rejected (genesis 1_000) [conway, era "unknown" (600, 600, 1) Nothing] "an era does not end where the next one starts"
+        -- Three of the six epochs had no block.
+        rejected (genesis 1_000) [era "conway" (0, 0, 0) $ Just (1_800, 3_600, 6), era "dijkstra" (1_800, 3_600, 6) Nothing] "an era is shorter than its slots"
+        let alternating = [era "unknown" (n * 1_200, n * 1_200, n * 3 `div` 2 + n `mod` 2) $ Just ((n + 1) * 1_200, (n + 1) * 1_200, (n + 1) * 3 `div` 2 + (n + 1) `mod` 2) | n <- [0 .. 8]]
+        rejected (genesis 1_000) (alternating <> [era "unknown" (10_800, 10_800, 14) Nothing]) "the lengths of slots or epochs changed too often"
         rejected (genesis 1_000) [era "babbage" (0, 0, 0) $ Just (600, 600, 0), era "conway" (600, 600, 0) Nothing] "the bounds of an era do not fit together"
         rejected (genesis 0) [conway] "genesis has no slot_length"
-        rejected (genesis 50) [conway] "slot_length 50 in genesis could be seconds or milliseconds"
+        forM_ [21, 50, 99] $ \slotLength -> rejected (genesis slotLength) [conway] $ "slot_length " <> show slotLength <> " in genesis could be seconds or milliseconds"
         rejected (genesis 1_000 & PCF.epochLength .~ 0) [conway] "genesis has no epoch_length"
         rejected (genesis 1_000 & PCF.maybe'activeSlotsCoeff .~ Nothing) [conway] "genesis has no active_slots_coeff"
+        rejected (genesis 1_000 & PCF.activeSlotsCoeff . PCF.numerator .~ 0) [conway] "active_slots_coeff in genesis is not above 0"
+        rejected (genesis 1_000 & PCF.startTime .~ 0) [conway] "genesis has no start time"
     ]
  where
   systemStart = 1_798_668_283

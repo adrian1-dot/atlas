@@ -514,7 +514,9 @@ utxoRpcSystemStart provider =
 -- | The start in the Shelley genesis. The one in the Byron genesis has no fractions of a second, which the start of a private network can have.
 systemStartFromGenesis :: Genesis -> Either String UTCTime
 systemStartFromGenesis genesis = case genesis ^. Cardano_Fields.systemStart of
-  "" -> Right $ posixSecondsToUTCTime $ fromIntegral $ genesis ^. startTime
+  ""
+    | genesis ^. startTime == 0 -> Left "genesis has no start time"
+    | otherwise -> Right $ posixSecondsToUTCTime $ fromIntegral $ genesis ^. startTime
   time -> case Aeson.fromJSON $ Aeson.String time of
     Aeson.Success start -> Right start
     Aeson.Error _ -> Left $ "genesis has the system_start " <> show time
@@ -576,9 +578,11 @@ convertEraHistory genesis summaries = do
               , eraPerasRoundLength = NoPerasEnabled
               }
         }
-    -- The lengths of an era that is over follow from its bounds.
+    -- The lengths of an era that is over follow from its bounds. Slots were never shorter than they are now, only longer in Byron. But Dingo
+    -- leaves out the time of epochs without a block (seen in 0.104.0). Up to a second can be missing because of rounding.
     past (start, end)
       | start == end = Right Nothing
+      | time <= fromInteger slots * toRational slotLength - 1 = Left "an era is shorter than its slots"
       | slots > 0 && epochs > 0 && time > 0 && slots `mod` epochs == 0 =
           Right $ Just $ era start (EraEnd end) (fromInteger $ slots `div` epochs) $ fromRational $ time / fromInteger slots
       | otherwise = Left "the bounds of an era do not fit together"
@@ -1168,7 +1172,7 @@ convertPrices value =
 {- | 'Maybe ProtoCardano.CostModels' -> the PlutusV1/V2 fields are still
 sourced live from the response; PlutusV3 is overridden by the caller for some
 networks (see 'utxoRpcGetParameters') since Dolos's derivation of it was wrong on
-both its minibf and gRPC interfaces -- <https://github.com/txpipe/dolos/issues/1274 dolos#1274>.
+both its minibf and gRPC interfaces -- <https://github.com/txpipe/dolos/issues/1329 dolos#1329> for gRPC.
 -}
 convertCostModels ::
   Maybe [Integer] ->

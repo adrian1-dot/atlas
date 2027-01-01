@@ -81,7 +81,8 @@ utxoRpcNetworkEraHistory = \case
 {- | The cost model for Plutus V3 of a network, for the 'GYUtxoRpc' provider. 'Nothing' if we have none: the server has to return it.
 
 Dolos took it from the wrong protocol state, see 'GeniusYield.Providers.Common.preprodPlutusV3CostModel' and
-<https://github.com/txpipe/dolos/issues/1274 dolos#1274>.
+<https://github.com/txpipe/dolos/issues/1329 dolos#1329>. With 'Nothing' and such a server, the network rejects transactions with Plutus V3
+scripts. There is no error before that.
 
 __NOTE:__ must be updated on the next hard fork that changes the PlutusV3 cost model.
 -}
