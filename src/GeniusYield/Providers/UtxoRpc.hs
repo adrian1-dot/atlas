@@ -34,22 +34,29 @@ module GeniusYield.Providers.UtxoRpc (
   convertNativeScriptList,
   convertScriptNOfK,
   convertPParams,
+  convertEraHistory,
+  systemStartFromGenesis,
+  convertCostModels,
   convertPoolVotingThresholds,
   convertProtocolVersion,
   convertDRepVotingThresholds,
 ) where
 
 import Cardano.Api qualified as Api
+import Cardano.Slotting.Slot qualified as CSlot
 import Cardano.Slotting.Time (SystemStart)
 import Control.Lens ((?~))
+import Data.Aeson qualified as Aeson
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Short qualified as SBS
-import Data.Time (NominalDiffTime)
+import Data.Time (NominalDiffTime, UTCTime)
 
 import GHC.Clock (getMonotonicTime)
-import GeniusYield.Providers.Common (GYProviderException (..))
+import GeniusYield.Providers.Common (GYProviderException (..), parseEraHist)
 import GeniusYield.Types
+import Ouroboros.Consensus.Block (GenesisWindow (..))
+import Ouroboros.Consensus.HardFork.History (Bound (..), EraEnd (..), EraParams (..), EraSummary (..), SafeZone (..), pattern NoPerasEnabled)
 
 import Control.Concurrent (MVar, modifyMVarMasked_, newMVar, readMVar, threadDelay)
 import Control.Concurrent.Async (race)
@@ -60,7 +67,7 @@ import Control.Monad (unless, when)
 import Data.Bifunctor (first)
 import Data.Functor ((<&>))
 import Data.Map.Strict qualified as Map
-import Data.Maybe (isJust)
+import Data.Maybe (catMaybes, isJust, listToMaybe)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as Text
@@ -133,7 +140,7 @@ import Proto.Utxorpc.V1alpha.Cardano.Cardano qualified as ProtoCardano
 
 import Cardano.Ledger.Plutus qualified as LedgerPlutus
 import Cardano.Slotting.Time qualified as CTime
-import Data.Time.Clock.POSIX (posixSecondsToUTCTime)
+import Data.Time.Clock.POSIX (posixSecondsToUTCTime, utcTimeToPOSIXSeconds)
 
 import Proto.Utxorpc.V1alpha.Query.Query_Fields qualified as Query_Fields
 
@@ -502,151 +509,112 @@ utxoRpcSystemStart :: UtxoRpc -> IO SystemStart
 utxoRpcSystemStart provider =
   withUtxoRpcConnection (utxoRpcConfig provider) $ \conn -> do
     genesis <- utxoRpcReadGenesis (utxoRpcDefaultTimeout $ utxoRpcConfig provider) conn
-    pure $
-      CTime.SystemStart $
-        posixSecondsToUTCTime $
-          fromIntegral (genesis ^. startTime)
+    either throwInvalid (pure . CTime.SystemStart) $ systemStartFromGenesis genesis
 
-{--------------------------------------------------------------------------------
+-- | The start in the Shelley genesis. The one in the Byron genesis has no fractions of a second, which the start of a private network can have.
+systemStartFromGenesis :: Genesis -> Either String UTCTime
+systemStartFromGenesis genesis = case genesis ^. Cardano_Fields.systemStart of
+  ""
+    | genesis ^. startTime == 0 -> Left "genesis has no start time"
+    | otherwise -> Right $ posixSecondsToUTCTime $ fromIntegral $ genesis ^. startTime
+  time -> case Aeson.fromJSON $ Aeson.String time of
+    Aeson.Success start -> Right start
+    Aeson.Error _ -> Left $ "genesis has the system_start " <> show time
+
+--------------------------------------------------------------------------------
 -- EraHistory
 --------------------------------------------------------------------------------
 
- UTxO-RPC's (Dolos 1.6.0) ReadEraSummary only reflects
- whatever era-boundary records the backing node (Dolos) has itself locally
- processed since it started tracking chain state -- it does not
- reconstruct the full historical era table the way a full node or
- Blockfrost's /network/eras endpoint does. Dolos's own miniBF
- /network/eras route already does this padding (see
- crates/minibf/src/routes/network.rs in the Dolos repo, "Special,
- hardcoded stuff" block); its gRPC/UTxO-RPC (src/serve/grpc/v1alpha/query.rs
- read_era_summary) and Ogmios (src/serve/o7s_unix/statequery.rs) interfaces
- do not. Atlas' era interpreter is a fixed 7-slot (Byron..Conway) structure
- with no partial form, so a live response with fewer summaries can never
- be parsed into one.
+-- | The era history that the server returns. Only for networks whose history we do not know, see 'GeniusYield.GYConfig'.
+utxoRpcEraHistory :: UtxoRpc -> IO Api.EraHistory
+utxoRpcEraHistory provider =
+  withUtxoRpcConnection (utxoRpcConfig provider) $ \conn -> do
+    genesis <- utxoRpcReadGenesis (utxoRpcDefaultTimeout $ utxoRpcConfig provider) conn
+    response <-
+      utxoRpcCallWithReconnect conn $ \c ->
+        nonStreaming
+          c
+          (rpcWith @(Protobuf QueryService "readEraSummary") def {callTimeout = utxoRpcDefaultTimeout (utxoRpcConfig provider)})
+          (Proto (defMessage :: ReadEraSummaryRequest))
+    case getProto response ^. Query_Fields.maybe'summary of
+      Nothing -> throwInvalid "ReadEraSummaryResponse has no summary"
+      Just (ReadEraSummaryResponse'Cardano eras) ->
+        either (throwInvalid . ("era history: " <>)) pure $ convertEraHistory genesis $ eras ^. Cardano_Fields.summaries
 
- Era history for the UtxoRpc provider is, for now, supplied by the caller
- instead (see 'GeniusYield.GYConfig.utxoRpcNetworkEraHistory', a hardcoded
- per-network table) and threaded into 'utxoRpcGetParameters' below.
-
- The code below is kept, commented out, as the long-term replacement: once
- Dolos's read_era_summary (gRPC) is patched to reuse miniBF's padding
- logic, restore this and go back to threading 'utxoRpcEraHistory provider'
- into 'utxoRpcGetParameters' instead of a hardcoded 'Api.EraHistory'.
-
- import Data.Word (Word64)
- import Data.Maybe (fromMaybe)
- import Ouroboros.Consensus.Block.Abstract (GenesisWindow (..))
- import Cardano.Slotting.Slot qualified as CSlot
- import Ouroboros.Consensus.HardFork.History qualified as Ouroboros
- import GeniusYield.Providers.Common (parseEraHist)
- import Proto.Utxorpc.V1alpha.Cardano.Cardano (EraSummary, EraBoundary)
- import Proto.Utxorpc.V1alpha.Cardano.Cardano_Fields (securityParam, maybe'activeSlotsCoeff)
-
- utxoRpcEraHistory :: UtxoRpc -> IO Api.EraHistory
- utxoRpcEraHistory provider =
-   withUtxoRpcConnection (utxoRpcConfig provider) $ \conn -> do
-     genesis <- utxoRpcReadGenesis (utxoRpcDefaultTimeout $ utxoRpcConfig provider) conn
-     genesisWin <- either fail pure (computeGenesisWindow genesis)
-
-     response <-
-       nonStreaming
-         conn
-         (rpcWith @(Protobuf QueryService "readEraSummary") def{ callTimeout = utxoRpcDefaultTimeout (utxoRpcConfig provider) })
-         (Proto (defMessage :: ReadEraSummaryRequest))
-
-     case getProto response ^. Query_Fields.maybe'summary of
-       Nothing ->
-         fail "UTxO-RPC ReadEraSummaryResponse has no summary"
-
-       Just (ReadEraSummaryResponse'Cardano eraSummaries) ->
-         let summs = eraSummaries ^. Cardano_Fields.summaries
-         in maybe
-              (fail "UTxO-RPC returned an unexpected number of era summaries")
-              pure
-              (parseEraHist (mkEra genesis genesisWin) summs)
-
-   where
-     mkBound :: EraBoundary -> Ouroboros.Bound
-     mkBound b =
-       Ouroboros.Bound
-         { Ouroboros.boundTime = CTime.RelativeTime (fromIntegral (b ^. Cardano_Fields.time))
-         , Ouroboros.boundSlot = CSlot.SlotNo (b ^. Cardano_Fields.slot)
-         , Ouroboros.boundEpoch = CSlot.EpochNo (fromIntegral (b ^. Cardano_Fields.epoch))
-         , Ouroboros.boundNextPerasRound = 0
-         }
-
-     -- | The spec doesn't hand us epoch/slot length per era, so: for the
-     -- final (unbounded) era use Genesis' own current-era params, and for
-     -- bounded historical eras derive them from that era's own boundaries.
-     mkEraParams :: Genesis -> Word64 -> EraSummary -> Ouroboros.EraParams
-     mkEraParams genesis genesisWin s =
-       case s ^. Cardano_Fields.maybe'end of
-         Nothing ->
-           Ouroboros.EraParams
-             { Ouroboros.eraEpochSize = CSlot.EpochSize (fromIntegral (genesis ^. Cardano_Fields.epochLength))
-             , Ouroboros.eraSlotLength = CTime.mkSlotLength (fromIntegral (genesis ^. Cardano_Fields.slotLength))
-             , Ouroboros.eraSafeZone = Ouroboros.StandardSafeZone genesisWin
-             , Ouroboros.eraGenesisWin = GenesisWindow genesisWin
-             , Ouroboros.eraPerasRoundLength = Ouroboros.NoPerasEnabled
-             }
-         Just end ->
-           let start' =
-                 fromMaybe
-                   (error "UTxO-RPC bounded era summary has no start boundary")
-                   (s ^. Cardano_Fields.maybe'start)
-
-               slotDelta = end ^. Cardano_Fields.slot - start' ^. Cardano_Fields.slot
-               epochDelta = end ^. Cardano_Fields.epoch - start' ^. Cardano_Fields.epoch
-               timeDelta = end ^. Cardano_Fields.time - start' ^. Cardano_Fields.time
-
-               epochSizeSlots =
-                 if epochDelta == 0
-                   then error "UTxO-RPC era summary has zero epoch delta"
-                   else slotDelta `div` epochDelta
-
-               slotLenSecs =
-                 if slotDelta == 0
-                   then error "UTxO-RPC era summary has zero slot delta"
-                   else fromIntegral timeDelta / fromIntegral slotDelta :: Double
-           in
-             Ouroboros.EraParams
-               { Ouroboros.eraEpochSize = CSlot.EpochSize epochSizeSlots
-               , Ouroboros.eraSlotLength = CTime.mkSlotLength (realToFrac slotLenSecs)
-               , Ouroboros.eraSafeZone = Ouroboros.StandardSafeZone genesisWin
-               , Ouroboros.eraGenesisWin = GenesisWindow genesisWin
-               , Ouroboros.eraPerasRoundLength = Ouroboros.NoPerasEnabled
-               }
-
-     mkEra :: Genesis -> Word64 -> EraSummary -> Ouroboros.EraSummary
-     mkEra genesis genesisWin s =
-       Ouroboros.EraSummary
-         { Ouroboros.eraStart =
-             mkBound $
-               fromMaybe
-                 (error "UTxO-RPC era summary has no start boundary")
-                 (s ^. Cardano_Fields.maybe'start)
-         , Ouroboros.eraEnd =
-             maybe Ouroboros.EraUnbounded (Ouroboros.EraEnd . mkBound) (s ^. Cardano_Fields.maybe'end)
-         , Ouroboros.eraParams = mkEraParams genesis genesisWin s
-         }
-
- -- | Safe zone / genesis window, computed as (ceil) 3k/f from the security
- -- parameter and active slot coefficient, since UTxO-RPC's genesis doesn't
- -- expose it directly.
- computeGenesisWindow :: Genesis -> Either String Word64
- computeGenesisWindow genesis = do
-   activeSlotsRat <-
-     maybe
-       (Left "UTxO-RPC genesis has no active_slots_coeff")
-       (convertRational "active_slots_coeff")
-       (genesis ^. maybe'activeSlotsCoeff)
-
-   let k' = toInteger (genesis ^. securityParam)
-
-   if activeSlotsRat <= 0
-     then Left "UTxO-RPC genesis active_slots_coeff is non-positive"
-     else pure $ ceiling (3 * fromInteger k' / activeSlotsRat)
+{- | Which eras a server lists, and what it calls them, differs. A private network often starts in a late era, and the ones before it are
+missing. But the names do not matter for the conversion between slots, times and epochs, only the bounds and lengths do. So eras that
+follow each other and have the same lengths become one here, and empty ones fill up the start.
 -}
+convertEraHistory :: Genesis -> [ProtoCardano.EraSummary] -> Either String Api.EraHistory
+convertEraHistory genesis summaries = do
+  activeSlots <- maybe (Left "genesis has no active_slots_coeff") (convertRational "active_slots_coeff") $ genesis ^. Cardano_Fields.maybe'activeSlotsCoeff
+  unless (activeSlots > 0) $ Left "active_slots_coeff in genesis is not above 0"
+  unless (genesis ^. Cardano_Fields.epochLength > 0) $ Left "genesis has no epoch_length"
+  slotLength <- slotLengthInGenesis
+  systemStart <- toRational . utcTimeToPOSIXSeconds <$> systemStartFromGenesis genesis
+  listed <- traverse (maybe (Left "an era has no start") Right . (^. Cardano_Fields.maybe'start)) summaries
+  firstStart <- maybe (Left "there are no eras") Right $ listToMaybe listed
+  -- Servers round the start of the network, Dolos to seconds. So all times count from the start of the first era.
+  let firstTime = toInteger $ firstStart ^. Cardano_Fields.time
+      bound = boundFrom firstTime
+      starts = bound <$> listed
+  unless (firstStart ^. Cardano_Fields.slot == 0 && firstStart ^. Cardano_Fields.epoch == 0 && abs (firstTime % 1000 - systemStart) < 1) $
+    Left "the first era does not start at slot 0 and the start time of genesis"
+  let ends = fmap bound . (^. Cardano_Fields.maybe'end) <$> summaries
+  unless (and $ zipWith (==) ends $ Just <$> drop 1 starts) $ Left "an era does not end where the next one starts"
+  let
+    -- Known as 3k/f
+    window = ceiling $ 3 * toRational (genesis ^. Cardano_Fields.securityParam) / activeSlots
+    era start end epochSize slotLength' =
+      EraSummary
+        { eraStart = start
+        , eraEnd = end
+        , eraParams =
+            EraParams
+              { eraEpochSize = CSlot.EpochSize epochSize
+              , eraSlotLength = CTime.mkSlotLength slotLength'
+              , eraSafeZone = StandardSafeZone window
+              , eraGenesisWin = GenesisWindow window
+              , eraPerasRoundLength = NoPerasEnabled
+              }
+        }
+    -- The lengths of an era that is over follow from its bounds. Slots were never shorter than they are now, only longer in Byron. But Dingo
+    -- leaves out the time of epochs without a block (seen in 0.104.0). Up to a second can be missing because of rounding.
+    past (start, end)
+      | start == end = Right Nothing
+      | time <= fromInteger slots * toRational slotLength - 1 = Left "an era is shorter than its slots"
+      | slots > 0 && epochs > 0 && time > 0 && slots `mod` epochs == 0 =
+          Right $ Just $ era start (EraEnd end) (fromInteger $ slots `div` epochs) $ fromRational $ time / fromInteger slots
+      | otherwise = Left "the bounds of an era do not fit together"
+     where
+      slots = toInteger (CSlot.unSlotNo $ boundSlot end) - toInteger (CSlot.unSlotNo $ boundSlot start)
+      epochs = toInteger (CSlot.unEpochNo $ boundEpoch end) - toInteger (CSlot.unEpochNo $ boundEpoch start)
+      time = toRational $ CTime.getRelativeTime (boundTime end) - CTime.getRelativeTime (boundTime start)
+    current = era (last starts) EraUnbounded (fromIntegral $ genesis ^. Cardano_Fields.epochLength) slotLength
+    join' e (next : later) | eraParams e == eraParams next = e {eraEnd = eraEnd next} : later
+    join' e later = e : later
+  eras <- foldr join' [] . (<> [current]) . catMaybes <$> traverse past (zip starts $ drop 1 starts)
+  let start = eraStart $ head eras
+      empty' = (head eras) {eraEnd = EraEnd start}
+  maybe (Left "the lengths of slots or epochs changed too often") Right $ parseEraHist id $ replicate (7 - length eras) empty' <> eras
+ where
+  -- The time is an absolute one, in milliseconds.
+  boundFrom firstTime b =
+    Bound
+      { boundTime = CTime.RelativeTime $ fromRational $ (toInteger (b ^. Cardano_Fields.time) - firstTime) % 1000
+      , boundSlot = CSlot.SlotNo $ b ^. Cardano_Fields.slot
+      , boundEpoch = CSlot.EpochNo $ b ^. Cardano_Fields.epoch
+      , boundNextPerasRound = 0
+      }
+
+  -- UTxO-RPC does not say which unit this has. Dolos sends seconds and Dingo milliseconds. The longest slots that Cardano has had are the
+  -- 20 seconds of Byron.
+  slotLengthInGenesis = case genesis ^. Cardano_Fields.slotLength of
+    0 -> Left "genesis has no slot_length"
+    l
+      | l <= 20 -> Right $ fromIntegral l
+      | l >= 100 -> Right $ fromIntegral l / 1000
+      | otherwise -> Left $ "slot_length " <> show l <> " in genesis could be seconds or milliseconds"
 
 --------------------------------------------------------------------------------
 -- Slot actions
@@ -675,31 +643,25 @@ utxoRpcSlotActions provider conn =
 Atlas caches system start and era history for the lifetime of the provider
 and refreshes protocol parameters at epoch boundaries.
 
-Era history is not sourced from UTxO-RPC (see the note above
-'utxoRpcSlotActions' -- Dolos's gRPC interface does not return the full
-historical era table); the caller supplies it instead.
-
-The PlutusV3 cost model is likewise not sourced from UTxO-RPC's live
-response -- Dolos derives "effective" cost models for the current epoch
-from the wrong protocol state on both its minibf REST and gRPC
-interfaces (see 'convertCostModels' below and
-<https://github.com/txpipe/dolos/issues/1274 dolos#1274>); the caller
-supplies the correct current-network value instead
-('GeniusYield.GYConfig.utxoRpcNetworkPlutusV3CostModel').
+The caller supplies the era history and the cost model for Plutus V3 of a
+network that has known ones, because Dolos does not return the right ones in
+every version. With 'Nothing', they come from the server. See
+'GeniusYield.GYConfig.utxoRpcNetworkEraHistory' and
+'GeniusYield.GYConfig.utxoRpcNetworkPlutusV3CostModel'.
 -}
 utxoRpcGetParameters ::
   UtxoRpc ->
-  Api.EraHistory ->
-  [Integer] ->
+  Maybe Api.EraHistory ->
+  Maybe [Integer] ->
   IO GYGetParameters
 utxoRpcGetParameters provider eraHistory plutusV3CostModel =
   makeGetParameters
     (utxoRpcReadParams provider plutusV3CostModel)
     (utxoRpcSystemStart provider)
-    (pure eraHistory)
+    (maybe (utxoRpcEraHistory provider) pure eraHistory)
     (withUtxoRpcConnection (utxoRpcConfig provider) (utxoRpcGetSlotOfCurrentBlock (utxoRpcDefaultTimeout $ utxoRpcConfig provider)))
 
-utxoRpcReadParams :: UtxoRpc -> [Integer] -> IO ApiProtocolParameters
+utxoRpcReadParams :: UtxoRpc -> Maybe [Integer] -> IO ApiProtocolParameters
 utxoRpcReadParams provider plutusV3CostModel =
   withUtxoRpcConnection
     (utxoRpcConfig provider)
@@ -733,7 +695,7 @@ utxoRpcReadParams provider plutusV3CostModel =
                       pure result
 
 convertPParams ::
-  [Integer] ->
+  Maybe [Integer] ->
   ProtoCardano.PParams ->
   Either String ApiProtocolParameters
 convertPParams plutusV3CostModel pparams = do
@@ -1208,12 +1170,12 @@ convertPrices value =
           }
 
 {- | 'Maybe ProtoCardano.CostModels' -> the PlutusV1/V2 fields are still
-sourced live from Dolos's response; PlutusV3 is overridden by the caller
-(see 'utxoRpcGetParameters') since Dolos's derivation of it is wrong on
-both its minibf and gRPC interfaces -- <https://github.com/txpipe/dolos/issues/1274 dolos#1274>.
+sourced live from the response; PlutusV3 is overridden by the caller for some
+networks (see 'utxoRpcGetParameters') since Dolos's derivation of it was wrong on
+both its minibf and gRPC interfaces -- <https://github.com/txpipe/dolos/issues/1329 dolos#1329> for gRPC.
 -}
 convertCostModels ::
-  [Integer] ->
+  Maybe [Integer] ->
   Maybe ProtoCardano.CostModels ->
   Either String LedgerPlutus.CostModels
 convertCostModels plutusV3CostModel value =
@@ -1233,11 +1195,17 @@ convertCostModels plutusV3CostModel value =
           LedgerPlutus.PlutusV2
           (models ^. Cardano_Fields.maybe'plutusV2)
 
-      v3 <-
-        first show $
-          LedgerPlutus.mkCostModel
+      v3 <- case plutusV3CostModel of
+        Just known ->
+          first show $
+            LedgerPlutus.mkCostModel
+              LedgerPlutus.PlutusV3
+              (fromIntegral <$> known)
+        Nothing ->
+          requiredCostModel
+            "plutus_v3"
             LedgerPlutus.PlutusV3
-            (fromIntegral <$> plutusV3CostModel)
+            (models ^. Cardano_Fields.maybe'plutusV3)
 
       pure $
         LedgerPlutus.mkCostModels $

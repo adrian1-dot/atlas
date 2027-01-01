@@ -32,8 +32,8 @@
 - Not in this plan: v1beta and v1 support. That comes after the upstream Haskell `utxorpc` package offers them
 
 ### 3. Remove the hardcoded chain values (needs Dolos v2)
-- Set aside, the eras stay hardcoded. Era history: restore `utxoRpcEraHistory`, accept 7 or 8 eras, handle preview's zero-length eras
-- Set aside, the copy stays. V3 cost model: compare Dolos v2's answer with the live chain on preprod and mainnet, then drop the copy. Until then the copy is used at protocol version 12 too: if the network updates the V3 cost model, it rejects every V3 script transaction we build from UTxO-RPC parameters
+- [x] Private networks: era history and V3 cost model come from the server. The public networks keep the hardcoded era histories: their past does not change
+- Set aside, the copy stays. V3 cost model: compare Dolos v2's answer with the live chain on preprod and mainnet, then drop the copy. Until then the copy is used at protocol version 12 too: if the network updates the V3 cost model, it rejects every V3 script transaction that we build for preprod and mainnet from UTxO-RPC parameters
 - [x] Simple scripts with a guard over UTxO-RPC: v1alpha has no field for guards, so they are read from the bytes of the output. Not checked against a real server yet
 
 ### 4. Plutus V4, output format selectable
@@ -69,13 +69,7 @@ Filed upstream: `txpipe/dolos#1330`.
 
 ## `ReadEraSummary` doesn't return the full historical era table
 
-Dolos's (as of 1.6.0) `ReadEraSummary` (`src/serve/grpc/v1alpha/query.rs`) only reflects whatever era-boundary records the backing node has itself locally processed since it started tracking chain state -- it does not reconstruct the full historical era table the way a full node or Blockfrost's `/network/eras` endpoint does. Dolos's own miniBF `/network/eras` route (`crates/minibf/src/routes/network.rs`, "Special, hardcoded stuff" block) already does this padding; the gRPC/UTxO-RPC and Ogmios (`src/serve/o7s_unix/statequery.rs`) interfaces do not.
-
-Atlas' era interpreter is a fixed 7-slot (Byron..Conway) structure with no partial form, so a live response with fewer summaries can never be parsed into one. Era history for the UtxoRpc provider is, for now, supplied by the caller instead (`GeniusYield.GYConfig.utxoRpcNetworkEraHistory`, a hardcoded per-network table).
-
-The commented-out `utxoRpcEraHistory` block above `utxoRpcSlotActions` in `UtxoRpc.hs` is the long-term replacement: once Dolos's `read_era_summary` is patched to reuse miniBF's padding logic, restore it and thread `utxoRpcEraHistory provider` into `utxoRpcGetParameters` instead of the hardcoded `Api.EraHistory`.
-
-Filed upstream: `txpipe/dolos#1331`.
+Dolos before 2.0 only lists the eras that it has processed itself, over gRPC and Ogmios. Fixed for the public networks in 2.0.0-beta.1 (`txpipe/dolos#1331`). We do not ask for the eras of mainnet, preprod and Preview: `GeniusYield.GYConfig.utxoRpcNetworkEraHistory` has them, and the past does not change. For any other network, `convertEraHistory` in `UtxoRpc.hs` takes the eras that the server lists. It does not use their names, because Dolos calls every era after protocol version 10 `unknown` (seen in 1.6.7 and 2.0.0-beta.5).
 
 ## `ReadParams` (and minibf's `/epoch/*/parameters`) return the wrong effective PlutusV3 cost model
 
@@ -87,6 +81,6 @@ Dolos derives the "effective" cost models for the current epoch from the wrong p
 | Dolos minibf REST | 10 | 297 (a third, still-wrong value) |
 | Real network | 11 | 350 |
 
-This is upstream `txpipe/dolos#1274` ("minibf: return the effective Plutus cost models from `/epoch/*/parameters` endpoints"), open since 2026-08-26. That issue is minibf-only; the gRPC `ReadParams` symptom above is a separate code path with its own wrong value, filed separately as `txpipe/dolos#1329`. Preprod measurement and the minibf-on-preprod correction were added as a comment on `#1274`.
+This is upstream `txpipe/dolos#1274` ("minibf: return the effective Plutus cost models from `/epoch/*/parameters` endpoints"), closed on 2026-10-19. That issue is minibf-only; the gRPC `ReadParams` symptom above is a separate code path with its own wrong value, filed separately as `txpipe/dolos#1329` and closed on the same day. Both were closed without a confirmed fix: upstream could not reproduce them with 2.0.0-alpha0 and another patch. On Preview, minibf of 2.0.0-beta.6 returns the same Plutus V3 model as Koios, and transactions built with the one from gRPC were accepted. Preprod and mainnet are not compared yet. Preprod measurement and the minibf-on-preprod correction were added as a comment on `#1274`.
 
-Worked around client-side: `preprodPlutusV3CostModel`/`mainnetPlutusV3CostModel` (`Providers/Common.hs`), threaded through `utxoRpcNetworkPlutusV3CostModel` (`GYConfig.hs`) and `convertCostModels` (`UtxoRpc.hs`) to override just the PlutusV3 field -- PlutusV1/V2 are left sourced live from Dolos (not confirmed affected). Once both `dolos#1274` and `dolos#1329` are fixed and released, remove the override and let `convertCostModels` derive PlutusV3 from the live `ReadParams` response like V1/V2 already do.
+Worked around client-side: `preprodPlutusV3CostModel`/`mainnetPlutusV3CostModel` (`Providers/Common.hs`), threaded through `utxoRpcNetworkPlutusV3CostModel` (`GYConfig.hs`) and `convertCostModels` (`UtxoRpc.hs`) to override just the PlutusV3 field on preprod and mainnet. Preview and private networks use the one of the server. PlutusV1/V2 are left sourced live from Dolos (not confirmed affected). Once a Dolos release with the fixes gives the right answer for preprod and mainnet, remove the override and let `convertCostModels` derive PlutusV3 from the live `ReadParams` response like V1/V2 already do.

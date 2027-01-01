@@ -245,7 +245,7 @@ parseEraHist mkEra = \case
 
 {- | Hardcoded era history for preprod.
 
-__NOTE:__ This is only to be used for testing.
+Also used outside of tests, by the 'GeniusYield.GYConfig.GYUtxoRpc' provider.
 
 Also see: "GeniusYield.CardanoApi.EraHistory.showEraHistory"
 -}
@@ -419,23 +419,21 @@ version 11 currently defines it (350 values).
 
 Dolos derives the "effective" cost models for the current epoch from the
 wrong protocol state on both its minibf REST and gRPC/UTxO-RPC interfaces --
-same underlying bug on both, see 'GeniusYield.Providers.UtxoRpc' module note
-and 'TODO.md'. Measured 2026-09-11: Dolos gRPC (\"ReadParams\") returned the
+same underlying bug on both, see @TODO.md@. Measured 2026-09-11: Dolos gRPC (\"ReadParams\") returned the
 genesis-baked 251-parameter, protocol-version-10 model; Dolos minibf
 returned a third, still-wrong 297-parameter answer; only the real network
 (cross-checked via Maestro and Koios) returns the correct 350-parameter,
 protocol-version-11 model below. See upstream
-<https://github.com/txpipe/dolos/issues/1274 dolos#1274> (open, no linked
-fix as of 2026-09-11).
+<https://github.com/txpipe/dolos/issues/1274 dolos#1274> for minibf and
+<https://github.com/txpipe/dolos/issues/1329 dolos#1329> for gRPC.
 
 PlutusV1/V2 are left sourced live from Dolos for now -- not confirmed
 affected by the same bug, unlike V3.
 
 __NOTE:__ must be updated on the next hard fork that changes the PlutusV3
-cost model, same discipline as the era-history tables above. Remove this
-override (and 'mainnetPlutusV3CostModel', which is byte-identical --
-verified 2026-09-11 against Koios mainnet @epoch_params@) once
-@dolos#1274@ ships and is released.
+cost model. Remove this override (and 'mainnetPlutusV3CostModel', which is
+byte-identical -- verified 2026-09-11 against Koios mainnet @epoch_params@)
+once a Dolos release gives the right answer for preprod and mainnet.
 -}
 preprodPlutusV3CostModel :: [Integer]
 preprodPlutusV3CostModel =
