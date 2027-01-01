@@ -80,6 +80,7 @@
 * UTxO-RPC: works on private networks (`GYPrivnet`), such as a local devnet of Dingo. The era history and the cost model for Plutus V3 come from the server there, and for `GYTestnetLegacy`. Mainnet, preprod and Preview keep the era histories that we know. `GYPrivnet` has to be set in code, a configuration file can not name it.
     * On Preview the provider starts now too, with the cost model for Plutus V3 of the server. If that is not the right one, as with older versions of Dolos (`txpipe/dolos#1329`), the network rejects transactions with Plutus V3 scripts.
     * A server that sends the length of slots in milliseconds can not have slots shorter than 0.1 seconds. 21 to 99 are refused, and up to 20 are taken as seconds.
+    * An era history from the server with an era that is shorter than its slots is refused. Dingo 0.104.0 returns one after a hard fork, if an epoch before it had no block.
     * On all networks, the start of the network comes from `system_start` in the genesis, which can have a fraction of a second, and from `start_time` only if that is empty.
     * `utxoRpcGetParameters` and `convertPParams` take a `Maybe` for the values that we know. With `Nothing`, the ones of the server are used.
     * Transactions in the Dijkstra format can not be built with this provider yet, because UTxO-RPC does not have the new parameters.

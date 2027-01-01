@@ -133,6 +133,7 @@ eraHistoryTests =
         rejected (genesis 1_000) [conway, era "unknown" (600, 600, 1) Nothing] "an era does not end where the next one starts"
         -- Three of the six epochs had no block.
         rejected (genesis 1_000) [era "conway" (0, 0, 0) $ Just (1_800, 3_600, 6), era "dijkstra" (1_800, 3_600, 6) Nothing] "an era is shorter than its slots"
+        rejected (genesis 1_000) [era "conway" (0, 0, 0) $ Just (599, 600, 1), era "dijkstra" (599, 600, 1) Nothing] "an era is shorter than its slots"
         let alternating = [era "unknown" (n * 1_200, n * 1_200, n * 3 `div` 2 + n `mod` 2) $ Just ((n + 1) * 1_200, (n + 1) * 1_200, (n + 1) * 3 `div` 2 + (n + 1) `mod` 2) | n <- [0 .. 8]]
         rejected (genesis 1_000) (alternating <> [era "unknown" (10_800, 10_800, 14) Nothing]) "the lengths of slots or epochs changed too often"
         rejected (genesis 1_000) [era "babbage" (0, 0, 0) $ Just (600, 600, 0), era "conway" (600, 600, 0) Nothing] "the bounds of an era do not fit together"
